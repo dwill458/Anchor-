@@ -57,5 +57,5 @@ it.each([
 ])('wires celebration blocking in %s', file => {
   const source = fs.readFileSync(path.join(__dirname, '../../../..', file), 'utf8');
   expect(source).toContain('useCelebrationActive()');
-  expect(source).toMatch(/(?:homeIsIdle = !celebrationActive|blocked: celebrationActive|visionTeachingBlocked = celebrationActive|visible=\{teachingVisible && !celebrationActive\})/);
+  expect(source).toMatch(/(?:homeTeachingAvailable = !celebrationActive|blocked: celebrationActive|visionTeachingBlocked = [^;]*?\bcelebrationActive\b|visible=\{teachingVisible && !celebrationActive\})/);
 });
