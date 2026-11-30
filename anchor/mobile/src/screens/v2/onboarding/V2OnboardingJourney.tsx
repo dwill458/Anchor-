@@ -16,7 +16,6 @@ import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withDelay,
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
@@ -37,7 +36,6 @@ import { V2OnboardingFocusArea } from "./V2OnboardingFocusArea";
 import { OpeningProgressHeader } from "./OpeningProgressHeader";
 import { easeInOutCubic, handoffTimeline, seg } from "./openingHandoff";
 import { categoryHandoffTimeline } from "./categoryHandoff";
-import { Screen2Backdrop } from "./screen2Backdrop";
 import { OnboardingAnalytics } from "@/services/v2/onboardingAnalytics";
 
 /** Screen 3 mounts beneath Screen 2 this long after Screen 2 starts, so it is decoded before Continue. */
@@ -104,15 +102,10 @@ function Welcome({
 
   const pan = useSharedValue(0);
   const push = useSharedValue(0);
-  const dive = useSharedValue(0);
-  const wash = useSharedValue(0);
-  const uiOut = useSharedValue(0);
   const travel = useSharedValue(panDistance);
   useEffect(() => {
     travel.value = panDistance;
   }, [panDistance, travel]);
-  const transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [transitioning, setTransitioning] = useState(false);
 
   // Opening shot: continuous sine drift back and forth across the full panorama.
   // Using direct withRepeat with ReduceMotion.Never to ensure reliable playback on Android.
@@ -150,9 +143,6 @@ function Welcome({
     };
   }, [reduceMotion, pan, push]);
 
-  useEffect(() => () => {
-    if (transitionTimer.current) clearTimeout(transitionTimer.current);
-  }, []);
 
   const panStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: -travel.value * pan.value }],
@@ -161,39 +151,9 @@ function Welcome({
   // push-in crops evenly and the pan range stays inside the artwork.
   const pushStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateY: reduceMotion ? 0 : -12 * dive.value },
-      { scale: reduceMotion ? 1 : HERO_SCALE_START + HERO_SCALE_DRIFT * push.value + 0.085 * dive.value },
+      { scale: reduceMotion ? 1 : HERO_SCALE_START + HERO_SCALE_DRIFT * push.value },
     ],
   }));
-
-  const washStyle = useAnimatedStyle(() => ({ opacity: wash.value }));
-  const uiOutStyle = useAnimatedStyle(() => ({
-    opacity: 1 - uiOut.value,
-    transform: [{ translateY: -6 * uiOut.value }],
-  }));
-
-  const start = () => {
-    if (transitioning) return;
-    setTransitioning(true);
-    // UI steps back first, the panorama keeps drifting left, and Screen 2's own
-    // environment dissolves in over it. Screen 2's first frame is that same backdrop.
-    // Reduce Motion still gets a crossfade, never a hard cut, so bypass Reanimated's system skip.
-    uiOut.value = withTiming(1, { duration: reduceMotion ? 160 : 320, reduceMotion: ReduceMotion.Never });
-    if (!reduceMotion) {
-      dive.value = withTiming(1, { duration: 680, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
-      const forwardDrift = panDistance > 0 ? Math.min(0.04, 28 / panDistance) : 0;
-      pan.value = withTiming(Math.min(1, pan.value + forwardDrift), {
-        duration: 900,
-        easing: Easing.out(Easing.cubic),
-        reduceMotion: ReduceMotion.Never,
-      });
-    }
-    wash.value = withDelay(
-      reduceMotion ? 0 : 120,
-      withTiming(1, { duration: reduceMotion ? 260 : 520, reduceMotion: ReduceMotion.Never }),
-    );
-    transitionTimer.current = setTimeout(onStart, reduceMotion ? 280 : 660);
-  };
 
   return (
     <View style={styles.fullBleed} testID="v2-onboarding-welcome">
@@ -252,7 +212,6 @@ function Welcome({
             paddingTop: Math.max(insets.top, 16) + 14,
             paddingBottom: Math.max(insets.bottom, 16) + 12,
           },
-          uiOutStyle,
         ]}
       >
         {/* Confident, luminous Anchor 2.0 Brand Lockup */}
@@ -276,20 +235,19 @@ function Welcome({
           style={styles.welcomeBottom}
         >
           <Text style={styles.welcomeTitle}>
-            Turn intention{"\n"}into movement.
+            Turn one goal{"\n"}into a picture.
           </Text>
           <Text style={styles.welcomeBody}>
-            A visual goal setting system to help you see it, reinforce it, and move toward what matters.
+            Write down something you want to do. Turn your words into a visual reminder you can return to each day.
           </Text>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Get started"
-            disabled={transitioning}
-            onPress={start}
-            style={[styles.welcomeCta, transitioning && styles.disabled]}
+            accessibilityLabel="Create my first anchor"
+            onPress={onStart}
+            style={styles.welcomeCta}
           >
-            <Text style={styles.welcomeCtaText}>Get started</Text>
+            <Text style={styles.welcomeCtaText}>Create my first anchor</Text>
             <ArrowRight size={20} color="#14162B" strokeWidth={2.2} />
           </Pressable>
 
@@ -353,10 +311,6 @@ function Welcome({
         </Animated.View>
       </Animated.View>
 
-      {/* Handoff: Screen 2's environment, mounted from the start so it is decoded before it shows */}
-      <Animated.View pointerEvents="none" style={[styles.transitionWash, washStyle]}>
-        <Screen2Backdrop width={width} height={height} />
-      </Animated.View>
     </View>
   );
 }
@@ -480,12 +434,9 @@ export function V2OnboardingJourney({ onSignIn, onCreate, onRestore, onDevSkip, 
   if (step === "welcome")
     return (
       <View style={styles.screen}>
-        <View key="prepared-bridge" style={StyleSheet.absoluteFill} pointerEvents="none">
-          <V2OnboardingExplain active={false} reduceMotion={reduceMotion} handoff={handoff} nextReady={false} onContinue={startHandoff} onSkipAnimation={(ms) => OnboardingAnalytics.bridgeSkipped(ms)} />
-        </View>
         <StatusBar style="dark" />
         <Welcome
-          onStart={() => { OnboardingAnalytics.cta("welcome", "start"); setStep("bridge"); }}
+          onStart={() => { OnboardingAnalytics.cta("welcome", "start"); onCreate(); }}
           onSignIn={onSignIn}
           onCreate={onCreate}
           onRestore={onRestore}
@@ -546,7 +497,6 @@ const styles = StyleSheet.create({
   darkScreen: { backgroundColor: colors.ink.base },
   fullBleed: { flex: 1, backgroundColor: "#0E151C", overflow: "hidden" },
   panorama: { position: "absolute", top: 0, left: 0 },
-  transitionWash: { ...StyleSheet.absoluteFill, zIndex: 5 },
   welcomeContentContainer: {
     flex: 1,
     justifyContent: "space-between",
@@ -749,7 +699,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   ctaTextLight: { color: colors.surface },
-  disabled: { opacity: 0.45 },
   summary: { borderTopWidth: 1, borderColor: "#CFC6B8", marginTop: 4 },
   summaryLine: {
     borderBottomWidth: 1,

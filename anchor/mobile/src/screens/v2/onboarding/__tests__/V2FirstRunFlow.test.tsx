@@ -230,16 +230,18 @@ describe('V2FirstRunFlow returning-user sign in', () => {
     expect(AnalyticsService.track).toHaveBeenCalledWith('onboarding_cta_tapped', expect.objectContaining({ step: 'welcome', cta: 'sign_in' }));
   });
 
-  it('explains what Anchor does on Screen 2 before personalization begins', async () => {
+  it('opens the goal prompt directly from Welcome', () => {
     const view = render(<V2FirstRunFlow />);
-    fireEvent.press(screen.getByText('Get started'));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    });
-    expect(mockSetStep).toHaveBeenCalledWith('bridge');
+    fireEvent.press(screen.getByRole('button', { name: 'Create my first anchor' }));
+    expect(mockSetStep).toHaveBeenLastCalledWith('creation');
     expect(AnalyticsService.track).toHaveBeenCalledWith('onboarding_cta_tapped', expect.objectContaining({ step: 'welcome', cta: 'start' }));
     view.rerender(<V2FirstRunFlow />);
+    expect(screen.getByTestId('tactile-creation-entry')).toBeTruthy();
+  });
 
+  it('continues a saved explanation into personalization', async () => {
+    draft.currentStep = 'bridge';
+    const view = render(<V2FirstRunFlow />);
     expect(screen.getByTestId('v2-onboarding-bridge')).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText('02', { includeHiddenElements: true })).toBeNull();
@@ -408,9 +410,10 @@ describe('V2FirstRunFlow first Anchor', () => {
     expect(screen.getByTestId('tactile-creation-entry').props.chosenCategory).toBeUndefined();
   });
 
-  it('returns to the onboarding question on Back', () => {
+  it.each([[undefined, 'welcome'], ['health', 'motivation']])('returns to the entry route for category %s', (category, previous) => {
+    draft.focusCategory = category;
     render(<V2FirstRunFlow />);
     act(() => screen.getByTestId('tactile-creation-entry').props.onBack());
-    expect(mockSetStep).toHaveBeenLastCalledWith('motivation');
+    expect(mockSetStep).toHaveBeenLastCalledWith(previous);
   });
 });

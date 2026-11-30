@@ -117,13 +117,13 @@ android {
         }
         minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion 36
-        versionCode 53
+        versionCode 54
         if (isExpo58Qa) {
             versionCode 1
         } else if (isSqlCipherProductionQa) {
             versionCode (System.getenv('ANCHOR_SQLCIPHER_VERSION_CODE') ?: '42').toInteger()
         }
-        versionName "2.0.1"
+        versionName "2.0.2"
         resValue "string", "app_name", isExpo58Qa ? "Anchor Expo 58 QA" : (isSqlCipherProductionQa ? "Anchor 2.0 SQLCipher QA" : "Anchor: Visual Goal Setting")
         def updateRuntime = "2.0"
         if (isExpo58Qa) {

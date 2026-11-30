@@ -562,8 +562,7 @@ class RevenueCatService {
     }
 
     try {
-      const offerings = await purchases.getOfferings();
-      const offering = this.resolveOfferingFromCollection(offerings);
+      const offering = await this.getCurrentOffering();
       const availablePackages = offering?.availablePackages ?? [];
       const monthlyPackage = availablePackages.find(
         (pkg) => pkg.identifier === REVENUECAT_MONTHLY_PACKAGE_ID
@@ -682,6 +681,8 @@ class RevenueCatService {
     }
 
     try {
+      this.configure();
+      if (!sdkConfigured) throw new Error('[RevenueCat] Billing service could not be configured.');
       const customerInfo = await purchases.restorePurchases();
       const status = deriveTrialStatus(customerInfo);
       return applyStatusWhenEnabled(status, options);
@@ -765,6 +766,8 @@ class RevenueCatService {
       listener(info);
     };
 
+    this.configure();
+    if (!sdkConfigured) return () => {};
     purchases.addCustomerInfoUpdateListener(wrappedListener);
 
     // The native SDK returns void from add; unsubscribe via remove using the
@@ -796,6 +799,8 @@ class RevenueCatService {
   async trackCustomPaywallImpression(offeringId?: string | null): Promise<void> {
     const purchases = getPurchasesModule();
     if (!purchases?.trackCustomPaywallImpression) return;
+    this.configure();
+    if (!sdkConfigured) return;
     await purchases.trackCustomPaywallImpression({
       paywallId: 'anchor_pro_custom_v1',
       offeringId: offeringId ?? null,

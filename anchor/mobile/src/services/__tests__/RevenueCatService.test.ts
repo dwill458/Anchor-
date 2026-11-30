@@ -92,6 +92,15 @@ describe('RevenueCatService', () => {
     });
   });
 
+  it('configures billing before requesting prices on a fresh guest paywall', async () => {
+    let freshService!: typeof RevenueCatService;
+    jest.isolateModules(() => { freshService = require('../RevenueCatService').default; });
+    mockPurchases.getOfferings.mockResolvedValueOnce({ current: { identifier: 'default', availablePackages: [] } });
+    await freshService.getOfferingDisplayMetadata();
+    expect(mockPurchases.configure).toHaveBeenCalledWith({ apiKey: 'test_api_key' });
+    expect(mockPurchases.configure.mock.invocationCallOrder[0]).toBeLessThan(mockPurchases.getOfferings.mock.invocationCallOrder[0]);
+  });
+
   it('logs in and returns trial status snapshot', async () => {
     mockPurchases.logIn.mockResolvedValueOnce({ customerInfo: activeCustomerInfo });
     const status = await RevenueCatService.logIn('user_123');
