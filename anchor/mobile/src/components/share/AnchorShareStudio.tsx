@@ -58,6 +58,9 @@ export function AnchorShareStudio({ visible, onClose, data, initialLayout }: Pro
   const [busy, setBusy] = useState<'save' | 'share' | null>(null);
   const [pill, setPill] = useState<string | null>(null);
   const [previewRoom, setPreviewRoom] = useState(240);
+  const session = useRef(0);
+  const exporting = useRef(false);
+  useEffect(() => () => { session.current += 1; }, [visible]);
   const pillTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const layout: ShareLayoutId = layouts[Math.min(index, layouts.length - 1)];
@@ -90,7 +93,7 @@ export function AnchorShareStudio({ visible, onClose, data, initialLayout }: Pro
       data.visionImageUrl,
       ...(data.visionTiles?.map((t) => t.imageUrl) ?? []),
     ].filter((uri): uri is string => Boolean(uri?.trim()));
-    for (const uri of urisToWarm) {
+    for (const uri of new Set(urisToWarm)) {
       void Image.prefetch(uri).catch(() => undefined);
     }
     enter.value = reduceMotion ? 1 : withTiming(1, { duration: 320 });
@@ -119,7 +122,7 @@ export function AnchorShareStudio({ visible, onClose, data, initialLayout }: Pro
       setVisionBackgroundId(nextBg);
       void v2Haptics.selection();
     },
-    [setVisionBackgroundId, visionBackgroundId],
+    [setVisionBackgroundId],
   );
 
   const previewWidth = Math.max(1, Math.min(width - 88, (previewRoom - 16) / SHARE_ASPECT));
@@ -136,40 +139,37 @@ export function AnchorShareStudio({ visible, onClose, data, initialLayout }: Pro
   const selectLayout = useCallback((next: ShareLayoutId) => selectIndex(layouts.indexOf(next)), [layouts, selectIndex]);
 
   const run = async (kind: 'save' | 'share') => {
-    if (busy) return;
+    if (exporting.current) return;
+    exporting.current = true;
+    const startedIn = session.current;
     setBusy(kind);
     try {
       const uri = await renderPng(layout, showMark, {
         visionBackgroundId: layout === 'vision' ? visionBackgroundId : undefined,
       });
+      if (session.current !== startedIn) return;
       if (kind === 'save') {
         const result = await saveShareExport(uri, layout);
+        if (session.current !== startedIn) return;
         if (result === 'permission-denied') {
           void v2Haptics.warning();
           showPill('Allow photo access to save');
           return;
         }
         void v2Haptics.confirmation();
-        showPill('Saved to Photos');
+        showPill('Image saved to device');
         AnalyticsService.track(AnalyticsEvents.ANCHOR_EXPORT_SAVED, { layout, source: 'share_studio' });
       } else {
-        // Also save to device photo library so the user's export is preserved locally when sharing
-        try {
-          const saveResult = await saveShareExport(uri, layout);
-          if (saveResult === 'saved') {
-            AnalyticsService.track(AnalyticsEvents.ANCHOR_EXPORT_SAVED, { layout, source: 'share_studio_share_action' });
-          }
-        } catch {
-          // Non-blocking: continue to open share sheet even if local save permission was denied
-        }
         await sharePngViaSystemSheet(uri);
         AnalyticsService.track(AnalyticsEvents.ANCHOR_EXPORT_SHARED, { layout });
       }
     } catch (error) {
+      if (session.current !== startedIn) return;
       logger.warn('[ShareStudio] export failed', error);
       void v2Haptics.warning();
       showPill(kind === 'save' ? 'Could not save the image' : 'Could not open sharing');
     } finally {
+      exporting.current = false;
       setBusy(null);
     }
   };
@@ -192,102 +192,96 @@ export function AnchorShareStudio({ visible, onClose, data, initialLayout }: Pro
             >
               <X size={22} color={detailsPalette.cream} strokeWidth={1.8} />
             </Pressable>
-            <Text style={styles.title}>Share Your Anchor</Text>
-            <Text style={styles.sub}>Choose a style to share or save.</Text>
+            <Text style={styles.title}>{layout === 'vision' ? 'Share Vision Board' : 'Share Your Anchor'}</Text>
+            <Text style={styles.sub}>1080 × 1920 PNG</Text>
           </View>
 
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
-          <View testID="share-preview-room" style={styles.pagerWrap} onLayout={({ nativeEvent }) => setPreviewRoom(nativeEvent.layout.height)}>
-            <View style={styles.page}>
-              <AnchorSharePreview
-                layout={layout}
-                data={data}
-                width={previewWidth}
-                showMark={showMark}
-                visionBackgroundId={visionBackgroundId}
-                reduceMotion={reduceMotion}
-                onSwipe={(direction) => selectIndex(index + direction)}
-              />
-            </View>
-            <View style={styles.dots} pointerEvents="none">
-              {layouts.map((id, i) => (
-                <View key={id} style={[styles.dot, i === index && styles.dotActive]} />
-              ))}
-            </View>
-          </View>
-
-          <View style={styles.controls}>
-            <ShareLayoutSelector
-              layouts={layouts}
-              selected={layout}
-              onSelect={selectLayout}
-              data={data}
-              showMark={showMark}
-              visionBackgroundId={visionBackgroundId}
-            />
-
-            {layout === 'vision' ? (
-              <View>
-              <VisionBackgroundPicker
-                selected={visionBackgroundId}
-                onSelect={selectVisionBackground}
-              />
-              {(visionBackgroundSource ?? 'suggested') === 'manual' ? <Pressable accessibilityRole="button" onPress={useSuggestedVisionBackground} style={{minHeight:44,justifyContent:'center',alignSelf:'center'}}><Text style={styles.markHelp}>Use suggested</Text></Pressable> : null}
+            <View testID="share-preview-room" style={styles.pagerWrap} onLayout={({ nativeEvent }) => setPreviewRoom(nativeEvent.layout.height)}>
+              <View style={styles.page}>
+                <AnchorSharePreview
+                  layout={layout}
+                  data={data}
+                  width={previewWidth}
+                  showMark={showMark}
+                  visionBackgroundId={visionBackgroundId}
+                  reduceMotion={reduceMotion}
+                  onSwipe={(direction) => selectIndex(index + direction)}
+                />
               </View>
-            ) : null}
-
-            <View style={styles.markRow}>
-              <View style={styles.markCopy}>
-                <Text style={styles.markLabel}>Show Anchor mark</Text>
-                <Text style={styles.markHelp}>
-                  {isPro ? 'Recommended for sharing' : 'Included with every free export'}
-                </Text>
-              </View>
-              <Switch
-                testID="share-studio-mark-toggle"
-                value={showMark}
-                disabled={!isPro}
-                onValueChange={setMarkPreference}
-                accessibilityLabel="Show Anchor mark"
-                trackColor={{ false: withAlpha(detailsPalette.cream, 0.2), true: detailsPalette.gold }}
-                thumbColor={detailsPalette.cream}
-              />
             </View>
 
-            <View style={styles.actions}>
-              <Pressable
-                testID="share-studio-save"
-                accessibilityRole="button"
-                accessibilityLabel="Save to Photos"
-                disabled={busy !== null}
-                onPress={() => void run('save')}
-                style={({ pressed }) => [styles.secondary, pressed && styles.pressed, busy !== null && styles.disabled]}
-              >
-                <Download size={20} color={detailsPalette.cream} strokeWidth={1.8} />
-                <Text style={styles.secondaryText}>{busy === 'save' ? 'Saving…' : 'Save'}</Text>
-              </Pressable>
-              <Animated.View style={[styles.primaryWrap, shareButtonStyle]}>
-                <Pressable
-                  testID="share-studio-share"
-                  accessibilityRole="button"
-                  accessibilityLabel="Share"
-                  disabled={busy !== null}
-                  onPressIn={() => {
-                    pressScale.value = reduceMotion ? 1 : withTiming(0.97, { duration: 90 });
-                  }}
-                  onPressOut={() => {
-                    pressScale.value = reduceMotion ? 1 : withTiming(1, { duration: 140 });
-                  }}
-                  onPress={() => void run('share')}
-                  style={[styles.primary, busy !== null && styles.disabled]}
-                >
-                  <Share2 size={20} color={detailsPalette.ink} strokeWidth={1.8} />
-                  <Text style={styles.primaryText}>{busy === 'share' ? 'Preparing…' : 'Share'}</Text>
+            <View style={styles.controls}>
+              <ShareLayoutSelector
+                layouts={layouts}
+                selected={layout}
+                onSelect={selectLayout}
+              />
+
+              {layout === 'vision' ? (
+                <View>
+                  <VisionBackgroundPicker selected={visionBackgroundId} onSelect={selectVisionBackground} />
+                  {visionBackgroundSource === 'manual' ? (
+                    <Pressable accessibilityRole="button" onPress={useSuggestedVisionBackground} style={styles.resetBackground}>
+                      <Text style={styles.markHelp}>Use suggested</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <View style={styles.markRow}>
+                <Pressable style={styles.markCopy} accessible={false} disabled={!isPro}
+                  onPress={() => setMarkPreference(previous => !previous)}>
+                  <Text style={styles.markLabel}>Show Anchor mark</Text>
+                  <Text style={styles.markHelp}>
+                    {isPro ? 'Recommended for sharing' : 'Included with every free export'}
+                  </Text>
                 </Pressable>
-              </Animated.View>
+                <Switch
+                  testID="share-studio-mark-toggle"
+                  value={showMark}
+                  disabled={!isPro}
+                  onValueChange={setMarkPreference}
+                  accessibilityLabel="Show Anchor mark"
+                  trackColor={{ false: withAlpha(detailsPalette.cream, 0.2), true: detailsPalette.gold }}
+                  thumbColor={detailsPalette.cream}
+                />
+              </View>
+
             </View>
-          </View>
           </ScrollView>
+          <View style={styles.actions}>
+            <Pressable
+              testID="share-studio-save"
+              accessibilityRole="button"
+              accessibilityLabel="Save image to device"
+              disabled={busy !== null}
+              onPress={() => void run('save')}
+              style={({ pressed }) => [styles.secondary, pressed && styles.pressed, busy !== null && styles.disabled]}
+            >
+              <Download size={20} color={detailsPalette.cream} strokeWidth={1.8} />
+              <Text style={styles.secondaryText}>{busy === 'save' ? 'Saving…' : 'Save image'}</Text>
+            </Pressable>
+            <Animated.View style={[styles.primaryWrap, shareButtonStyle]}>
+              <Pressable
+                testID="share-studio-share"
+                accessibilityRole="button"
+                accessibilityLabel="Share"
+                disabled={busy !== null}
+                onPressIn={() => {
+                  pressScale.value = reduceMotion ? 1 : withTiming(0.97, { duration: 90 });
+                }}
+                onPressOut={() => {
+                  pressScale.value = reduceMotion ? 1 : withTiming(1, { duration: 140 });
+                }}
+                onPress={() => void run('share')}
+                style={[styles.primary, busy !== null && styles.disabled]}
+              >
+                <Share2 size={20} color={detailsPalette.ink} strokeWidth={1.8} />
+                <Text style={styles.primaryText}>{busy === 'share' ? 'Preparing…' : 'Share'}</Text>
+              </Pressable>
+            </Animated.View>
+          </View>
         </Animated.View>
 
         {pill ? (
@@ -315,9 +309,6 @@ const styles = StyleSheet.create({
   bodyContent: { flexGrow: 1 },
   pagerWrap: { flex: 1, minHeight: 240 },
   page: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  dots: { position: 'absolute', bottom: 4, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 6 },
-  dot: { width: 5, height: 5, borderRadius: 3, backgroundColor: withAlpha(detailsPalette.cream, 0.25) },
-  dotActive: { backgroundColor: detailsPalette.cream },
   controls: { flexShrink: 0, gap: 14, paddingTop: 8, paddingBottom: 4 },
   markRow: {
     marginHorizontal: 20,
@@ -330,10 +321,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  resetBackground: { minHeight: 44, justifyContent: 'center', alignSelf: 'center' },
   markCopy: { flex: 1, gap: 2 },
   markLabel: { fontFamily: detailsFonts.uiStrong, fontSize: 15, color: detailsPalette.cream },
   markHelp: { fontFamily: detailsFonts.ui, fontSize: 12, color: detailsPalette.creamMuted },
-  actions: { marginHorizontal: 20, flexDirection: 'row', gap: 12 },
+  actions: { paddingTop: 8, marginHorizontal: 20, flexDirection: 'row', gap: 12 },
   secondary: {
     flex: 1,
     height: 54,

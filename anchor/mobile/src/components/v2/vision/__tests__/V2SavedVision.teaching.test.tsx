@@ -1,4 +1,6 @@
 import React from 'react';
+import { ScrollView } from 'react-native';
+import * as measurements from '@/components/v2/teaching/scrollToTarget';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { useMilestoneCelebrationStore } from '@/stores/v2/milestoneCelebrationStore';
 import { V2SavedVision } from '../V2SavedVision';
@@ -11,14 +13,22 @@ jest.mock('@/components/v2/teaching/ScreenTeaching', () => {
   const { Pressable } = require('react-native');
   return { ScreenTeaching: ({ queue }: any) => queue.steps.map((beat: string) => <React.Fragment key={beat}><Pressable testID={`shown-${beat}`} onPress={() => queue.markShown(beat)} /><Pressable testID={beat} onPress={() => queue.dismiss()} /></React.Fragment>) };
 });
+jest.mock('@/components/v2/teaching/InlineTeaching', () => {
+  const { View } = require('react-native');
+  return { InlineTeaching: ({ beat }: { beat: string }) => <View testID={beat} /> };
+});
+const mockPhotoRect = jest.fn();
 jest.mock('../board/VisionBoard', () => {
   const { Pressable } = require('react-native');
-  return { VisionBoard: ({ onTeachingIdleChange, onDragActive, onReorder }: any) => <>
+  return { VisionBoard: ({ onTeachingIdleChange, onDragActive, onReorder, onMakeLead, teachingTarget }: any) => {
+    teachingTarget.current = mockPhotoRect;
+    return <>
+  <Pressable testID="make-second-lead" onPress={() => onMakeLead('s2')} />
   <Pressable testID="rest" onPress={() => onTeachingIdleChange(true)} />
   <Pressable testID="focus" onPress={() => onTeachingIdleChange(false)} />
   <Pressable testID="drag" onPress={() => { onTeachingIdleChange(false); onDragActive(true); }} />
   <Pressable testID="reorder" onPress={() => { onDragActive(false); onReorder(['s2', 's1']); onTeachingIdleChange(true); }} />
-</> };
+</>; } };
 });
 jest.mock('@/utils/scheduleAfterInteractions', () => ({ scheduleAfterInteractions: (action: () => void) => { action(); return { cancel: jest.fn() }; } }));
 const base = {
@@ -29,6 +39,13 @@ const base = {
 };
 const tiles = [1, 2].map(i => ({ id: `s${i}`, sceneId: `s${i}`, imageUrl: `https://example.com/${i}`, prompt: null, sortOrder: i - 1, isHero: i === 1 }));
 beforeEach(async () => { await bindGuidanceAccount('guest'); guidanceCoordinator.bind('test-reset', null); guidanceCoordinator.bind('guest', { records: {}, discovery: {} }); useMilestoneCelebrationStore.setState({ queue: [], holds: [] }); jest.clearAllMocks(); });
+it('moves a chosen lead into the first board slot and saves the displaced photo in its place', async () => {
+  const onSaveSlots = jest.fn(async () => true);
+  const view = render(<V2SavedVision {...base} tiles={tiles} visionId="lead-test" onSaveSlots={onSaveSlots} />);
+  await act(async () => fireEvent.press(view.getByTestId('make-second-lead')));
+  expect(onSaveSlots).toHaveBeenCalledWith([{ sceneId: 's2', slotIndex: 0 }, { sceneId: 's1', slotIndex: 1 }]);
+});
+
 it('waits for board rest, whispers at one, and counts dismissal as seen', async () => {
   const view = render(<V2SavedVision {...base} tiles={tiles.slice(0, 1)} />);
   expect(view.queryByTestId('vision.first')).toBeNull();
@@ -77,4 +94,29 @@ it('waits for a queued milestone and yields if one starts during teaching', asyn
   expect(nextVisit.queryByTestId('vision.first')).toBeNull();
   nextVisit.unmount();
   useMilestoneCelebrationStore.setState({ queue: [] });
+});
+
+it('scrolls to the saved scene once the board is ready, including a partially hidden print', async () => {
+  const scroll = jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(() => {});
+  const viewport = jest.spyOn(measurements, 'measureTeachingTarget').mockResolvedValue({ x: 0, y: 20, width: 400, height: 700 });
+  mockPhotoRect.mockResolvedValue({ x: 10, y: 600, width: 150, height: 220 });
+  try {
+    const view = render(<V2SavedVision {...base} teachingEnabled={false} tiles={tiles} arrivingSceneId="s2" arrivedFrom={['s1']} />);
+    const scroller = view.UNSAFE_getByType(ScrollView);
+    fireEvent(scroller, 'layout', { nativeEvent: { layout: { height: 700 } } });
+    fireEvent(scroller, 'contentSizeChange', 400, 1500);
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.press(view.getByTestId('rest'));
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    expect(mockPhotoRect).toHaveBeenCalledWith('s2');
+    const offset = scroll.mock.calls[0][0] as { y: number };
+    expect(offset.y).toBeGreaterThan(0);
+    expect(offset.y).toBeLessThanOrEqual(800);
+    fireEvent.press(view.getByTestId('focus'));
+    fireEvent.press(view.getByTestId('rest'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  } finally {
+    scroll.mockRestore();
+    viewport.mockRestore();
+  }
 });

@@ -42,7 +42,10 @@ type Props = {
   onMotionChange?: (moving: boolean) => void;
   teachingThreadRef?: React.RefObject<ViewInstance | null>;
   teachingAnchorRef?: React.RefObject<ViewInstance | null>;
-  teachingCarouselRef?: React.RefObject<ViewInstance | null>;
+
+  tipPosition?: 'artwork' | 'thread';
+  highlightRim?: boolean;
+  tip?: React.ReactNode;
   showTapAnchorChip?: boolean;
   testID?: string;
 };
@@ -125,6 +128,7 @@ function ThreadReading({ thread, accent, active, eager, teachingRef }: { thread:
         · Begins with practice
         </Text>
       )}
+      <Text style={styles.threadLabel}>›</Text>
     </View>
   );
 }
@@ -223,7 +227,7 @@ function TapAnchorChip({ reduceMotion }: { reduceMotion: boolean }) {
   );
 }
 
-function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, heroActive, glowEnabled, offset, spacing, gutter, anchorSize, artworkBoxHeight, constructionSize, thread: realThread, eagerThreadValues, reduceMotion, auraActive, onOpenActive, onOpenProgress, onOpenAllAnchors, teachingThreadRef, teachingAnchorRef, showTapAnchorChip }: {
+function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, heroActive, glowEnabled, offset, spacing, gutter, anchorSize, artworkBoxHeight, constructionSize, thread: realThread, eagerThreadValues, reduceMotion, auraActive, onOpenActive, onOpenProgress, onOpenAllAnchors, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip }: {
   summary: V2HomeAnchorSummary;
   index: number;
   total: number;
@@ -247,6 +251,9 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
   onOpenAllAnchors?: () => void;
   teachingThreadRef?: React.RefObject<ViewInstance | null>;
   teachingAnchorRef?: React.RefObject<ViewInstance | null>;
+  tipPosition?: 'artwork' | 'thread';
+  highlightRim?: boolean;
+  tip?: React.ReactNode;
   showTapAnchorChip?: boolean;
 }) {
   const anchor = summary.anchor;
@@ -382,7 +389,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
         >
           <ConstructionStrokes color={accent} size={constructionSize} />
         </View>
-        <View style={[styles.anchorMount, { width: anchorSize + 14, height: anchorSize + 14, borderRadius: (anchorSize + 14) / 2 }]}>
+        <View style={[styles.anchorMount, slot === 0 && highlightRim && styles.rim, { width: anchorSize + 14, height: anchorSize + 14, borderRadius: (anchorSize + 14) / 2 }]}>
           <Pressable testID={slot === 0 ? 'v2-home-carousel-active' : undefined}
             accessibilityRole={slot === 0 ? 'button' : undefined}
             accessibilityLabel={`${anchor.intentionText}. ${categoryLabel(anchor.category)}. View Anchor details.`}
@@ -423,6 +430,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
         </View>
       </Animated.View>
 
+      {slot === 0 && tipPosition === 'artwork' ? tip : null}
       <Animated.View style={textMotion} pointerEvents={slot === 0 ? 'auto' : 'none'}>
         <View style={styles.intentionBlock}>
         {/* Balanced: at this size a plain greedy wrap leaves one word alone on the second line. */}
@@ -466,6 +474,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
           <ThreadReading thread={thread} accent={accent} active={slot === 0} eager={eagerThreadValues} teachingRef={teachingThreadRef} />
         </Pressable>
       ) : null}
+      {slot === 0 && tipPosition === 'thread' ? tip : null}
       {/* The lineage line owns a row only during the evolved arrival. */}
       <HomeEvolvedFromLine anchor={anchor} active={slot === 0} />
       </Animated.View>
@@ -474,7 +483,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
 }
 
 /** The entire visible hero is one of five mounted items on a shared track. */
-function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef, teachingAnchorRef, teachingCarouselRef, showTapAnchorChip }: Props) {
+function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip }: Props) {
   const eagerThreadValues = useAppPerformanceTier() !== 'low';
   const { width, height, fontScale } = useWindowDimensions();
   const arrival = useHomeArrivalContext();
@@ -494,6 +503,7 @@ function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, o
     platform: Platform.OS,
     width, height, fontScale, evolvedScene, topInset: insets.top, bottomInset: insets.bottom,
   });
+  const [tipHeight, setTipHeight] = useState(52);
   const arrivalActive = Boolean(arrival?.active);
   const renderHero = useCallback((summary: V2HomeAnchorSummary, index: number, slot: CarouselSlot, offset: SharedValue<number>, spacing: number) => {
     const heroActive = slot === 0 && carouselCentered && !arrivalActive;
@@ -501,11 +511,12 @@ function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, o
       <AnchorHeroItem summary={summary} index={index} total={anchors.length} slot={slot} isSelectedCenterSlot={slot === 0} heroActive={heroActive} glowEnabled={!arrivalActive} offset={offset} spacing={spacing} gutter={layout.gutter}
         anchorSize={layout.anchorSize} artworkBoxHeight={layout.artworkBoxHeight} constructionSize={layout.constructionSize}
         thread={index === selectedIndex && thread ? thread : summary.thread} eagerThreadValues={eagerThreadValues} reduceMotion={Boolean(reduceMotion)} auraActive={auraActive}
-        onOpenActive={onOpenActive} onOpenProgress={onOpenProgress} onOpenAllAnchors={onOpenAllAnchors} teachingThreadRef={teachingThreadRef} teachingAnchorRef={teachingAnchorRef} showTapAnchorChip={showTapAnchorChip} />
+        onOpenActive={onOpenActive} onOpenProgress={onOpenProgress} onOpenAllAnchors={onOpenAllAnchors} teachingThreadRef={teachingThreadRef} teachingAnchorRef={teachingAnchorRef} tipPosition={tipPosition} highlightRim={highlightRim}
+        tip={slot === 0 && tip ? <View onLayout={e => setTipHeight(e.nativeEvent.layout.height)}>{tip}</View> : undefined} showTapAnchorChip={showTapAnchorChip} />
     );
-  }, [anchors.length, arrivalActive, auraActive, carouselCentered, eagerThreadValues, layout.anchorSize, layout.artworkBoxHeight, layout.constructionSize, layout.gutter, onOpenActive, onOpenAllAnchors, onOpenProgress, reduceMotion, selectedIndex, showTapAnchorChip, teachingAnchorRef, teachingThreadRef, thread]);
-  return <View ref={teachingCarouselRef} collapsable={false} testID={testID}>
-    <V2HomeAnchorCarousel testID="v2-home-carousel" anchors={anchors} selectedIndex={selectedIndex} heroHeight={layout.trackHeight} anchorSize={layout.anchorSize}
+  }, [anchors.length, arrivalActive, auraActive, carouselCentered, eagerThreadValues, layout.anchorSize, layout.artworkBoxHeight, layout.constructionSize, layout.gutter, onOpenActive, onOpenAllAnchors, onOpenProgress, reduceMotion, selectedIndex, showTapAnchorChip, teachingAnchorRef, teachingThreadRef, thread, tip, tipPosition, highlightRim]);
+  return <View testID={testID}>
+    <V2HomeAnchorCarousel testID="v2-home-carousel" anchors={anchors} selectedIndex={selectedIndex} heroHeight={layout.trackHeight + (tip ? tipHeight : 0)} anchorSize={layout.anchorSize}
       onSelect={onSelect} onOpenActive={onOpenActive} reduceMotion={reduceMotion} frozen={frozen} onMotionChange={handleMotionChange} onCentered={setCarouselCentered} renderHero={renderHero} />
   </View>;
 }
@@ -530,6 +541,7 @@ const styles = StyleSheet.create({
   construction: {
     position: 'absolute',
   },
+  rim: { borderWidth: 2, borderColor: '#A38045' },
   anchorMount: {
     padding: 6,
     borderWidth: StyleSheet.hairlineWidth,
@@ -591,6 +603,11 @@ const styles = StyleSheet.create({
     marginTop: 3,
   },
   threadRow: {
+    alignSelf: 'center',
+    paddingHorizontal: 9,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#BBAC92',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

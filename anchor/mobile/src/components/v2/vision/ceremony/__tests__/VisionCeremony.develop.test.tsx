@@ -86,6 +86,7 @@ describe('Vision ceremony: Develop', () => {
     mockJob = job('QUEUED', []);
     const view = setup();
     await startDevelop(view);
+    const frame = view.getByTestId('vision-ceremony-slot-0');
     const first = [rect(view, 0), rect(view, 1)];
     expect(first[0].left).toBeLessThan(first[1].left);
     expect(first[0].top).toBe(first[1].top);
@@ -93,6 +94,7 @@ describe('Vision ceremony: Develop', () => {
     mockJob = job('COMPLETE'); view.refresh();
     await load(view, 2);
     expect(view.getByText(copy.chooseBody)).toBeTruthy();
+    expect(view.getByTestId('vision-ceremony-slot-0')).toBe(frame);
     expect([rect(view, 0), rect(view, 1)]).toEqual(first);
   });
 

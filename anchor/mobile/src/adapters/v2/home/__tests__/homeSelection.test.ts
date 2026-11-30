@@ -25,7 +25,7 @@ jest.mock('@/services/AuthHydrationService', () => ({
  */
 describe('useV2HomeModel selection identity', () => {
   beforeEach(() => {
-    useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'D' } as never });
+    useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'D' } as never, isGuest: false });
     useCourseStore.setState({ accountId: 'user-1', activeCourse: null, courses: [], initializationStatus: 'ready' });
     useAnchorStore.setState({
       anchors: [
@@ -68,6 +68,23 @@ describe('useV2HomeModel selection identity', () => {
     expect(result.current.selectedAnchor?.id).toBe('c');
     expect(result.current.anchorList[2].isSelected).toBe(true);
     expect(result.current.anchorList[0].isSelected).toBe(false);
+  });
+
+  it('updates the mounted Home avatar when a guest replaces or removes their photo', () => {
+    useAuthStore.setState({ user: null, isGuest: true });
+    useProfileStore.setState({ ownerUserId: null, photo: 'file:///old.jpg' });
+    try {
+      const { result } = renderHook(() => useV2HomeModel());
+      expect(result.current.profilePictureUrl).toBe('file:///old.jpg');
+
+      act(() => useProfileStore.getState().updateProfile({ photo: 'file:///new.jpg' }));
+      expect(result.current.profilePictureUrl).toBe('file:///new.jpg');
+
+      act(() => useProfileStore.getState().updateProfile({ photo: null }));
+      expect(result.current.profilePictureUrl).toBeNull();
+    } finally {
+      act(() => useProfileStore.getState().resetProfile());
+    }
   });
 
   it('keeps the hero Anchor and the dependent context on the same Anchor', () => {

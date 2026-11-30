@@ -96,6 +96,9 @@ export type VisionBoardProps = {
   /** Reads the current UI-thread canvas projection once at Begin, including photo focus. */
   captureFrame?: React.MutableRefObject<(() => { x: number; y: number; width: number; height: number; sceneWidth?: number; sceneHeight?: number }) | null>;
   testID?: string;
+  leadSceneId?: string;
+  showLeadLabel?: boolean;
+  onMakeLead?: (sceneId: string) => void;
   onTeachingIdleChange?: (idle: boolean) => void;
   teachingTarget?: React.MutableRefObject<((sceneId: string | null) => Promise<TeachingRect | null>) | null>;
 };
@@ -108,7 +111,7 @@ export type VisionBoardProps = {
  */
 export function VisionBoard({
   tiles, arrangement, notes = [], onNotePresentationChange, onNoteEdit, onNoteDelete, onCaptionEdit, intention, annotation = '', category, art, width, reduceMotion, busy = false, canRegenerate, arrivingSceneId, arrivingNoteId,
-  onReplace, onRegenerate, onRemove, onEditVision, onReorder, onAddImage, onDragActive, captureFrame, testID = 'vision-board', onTeachingIdleChange, teachingTarget, boardLayout, onLayoutPress, onInteractionChange,onScrollLockChange, controlsDocked = false,
+  onReplace, onRegenerate, onRemove, onEditVision, onReorder, onAddImage, onDragActive, captureFrame, testID = 'vision-board', leadSceneId, showLeadLabel, onMakeLead, onTeachingIdleChange, teachingTarget, boardLayout, onLayoutPress, onInteractionChange,onScrollLockChange, controlsDocked = false,
 }: VisionBoardProps) {
   const [arrange, setArrange] = useState<ArrangeState>({ kind: 'off' });
   const {height:screenHeight}=useWindowDimensions(),safeArea=useSafeAreaInsets();
@@ -197,7 +200,7 @@ export function VisionBoard({
       const note=(sharedComposition?composition.notes:notes).find(note=>note.id===sceneId);
       if(note){const p=note.presentation,w=p.width*scene.width*p.scale,h=p.height*scene.height*p.scale;
         return projectTeachingSlot({x:p.x*scene.width-w/2,y:p.y*scene.height-h/2,width:w,height:h,rotation:p.rotation,zIndex:20},scene,viewport,rest,origin);}
-      return slot ? projectTeachingSlot(slot, scene, viewport, rest, origin) : origin;
+      return slot ? projectTeachingSlot(slot, scene, viewport, rest, origin) : null;
     };
     return () => { teachingTarget.current = null; };
   }, [teachingTarget, focus, dragging, cameraAtRest, teachingMovingObjects, order, slotRects, rest, scene, viewport,sharedComposition,composition.notes,notes]);
@@ -392,12 +395,18 @@ export function VisionBoard({
   const handleSetAsProfilePhoto = async (imageUrl: string | null | undefined) => {
     if (!imageUrl) return;
     try {
-      const user = useAuthStore.getState().user;
-      const currentPhoto = useProfileStore.getState().photo;
-      const persisted = user?.id
-        ? await persistProfilePhoto({ userId: user.id, photoUri: imageUrl, previousPhotoUri: currentPhoto })
-        : imageUrl;
-      useProfileStore.getState().updateProfile({ photo: persisted });
+      const { user, accountRevision } = useAuthStore.getState();
+      const ownerUserId = user?.id ?? null;
+      const profile = useProfileStore.getState();
+      const persisted = await persistProfilePhoto({
+        userId: ownerUserId ?? 'guest',
+        photoUri: imageUrl,
+        previousPhotoUri: profile.ownerUserId === ownerUserId ? profile.photo : null,
+      });
+      const current = useAuthStore.getState();
+      if (current.accountRevision !== accountRevision || (current.user?.id ?? null) !== ownerUserId) return;
+      if (useProfileStore.getState().ownerUserId !== ownerUserId) profile.syncFromUser(user);
+      profile.updateProfile({ ownerUserId, photo: persisted });
       Alert.alert('Profile photo updated', 'This Vision photo is now your profile picture.');
     } catch {
       Alert.alert('Update failed', 'Could not set this image as your profile photo.');
@@ -429,6 +438,9 @@ export function VisionBoard({
     return next;
   },[arrangement?.focals,repositioningId,repositionDraft]);
   useEffect(() => { if (!focus) setRepositioningId(null); }, [focus]);
+  const leadSlot = slotRects[order.indexOf(leadSceneId ?? '')];
+  const leadBounds = showLeadLabel && leadSlot && !focus && !dragging
+    ? projectTeachingSlot(leadSlot, scene, viewport, rest, { x: 0, y: 0, ...viewport }) : null;
   const selectedNote=(sharedComposition?composition.notes:notes).find(note=>note.id===selectedNoteId);
   const noteActionsPosition=selectedNote?{left:Math.max(8,Math.min(viewport.width-282,selectedNote.presentation.x*viewport.width-132)),top:Math.max(8,selectedNote.presentation.y*viewport.height-selectedNote.presentation.height*viewport.height*selectedNote.presentation.scale/2-48)}:undefined;
 
@@ -486,6 +498,10 @@ export function VisionBoard({
         />
       </Animated.View>
 
+      {leadBounds && <View pointerEvents="none" style={[styles.leadLabel, {
+        left: Math.max(4, Math.min(viewport.width - 100, leadBounds.x + 10)),
+        top: Math.max(4, leadBounds.y + 12),
+      }]}><Text style={styles.leadText}>Lead photo</Text></View>}
       {!dragging && ghosts.map(ghost => (
         <Pressable key={ghost.slot} testID={`${testID}-ghost-${ghost.slot}`} accessibilityRole="button" accessibilityLabel={`Add a picture here: ${ghost.prompt}`}
           onPress={() => { v2Haptics.selection(); onAddImage?.({ slot: ghost.slot, prompt: ghost.prompt }); }}
@@ -540,6 +556,10 @@ export function VisionBoard({
       {focus ? (
         <Animated.View style={[styles.controls,sharedComposition&&visibleRegion&&{bottom:Math.max(12,viewport.height+annotationExtra+controlExtra-visibleRegion.bottom+12)},controlsStyle]} pointerEvents="box-none">
           {/* The line written at Keep, under the focused photo; it fades in with the focus controls. */}
+          {focusedTile && !repositioningId && onMakeLead && count > 1 && (focusedTile.sceneId === leadSceneId
+            ? <Text style={styles.focusedCaption}>Lead photo · Shown on Home</Text>
+            : <Pressable accessibilityRole="button" style={styles.leadAction} disabled={busy}
+                onPress={() => { onMakeLead(focusedTile.sceneId); clearFocus(); }}><Text style={styles.leadText}>Make lead</Text></Pressable>)}
           {focusedTile?.caption?.trim() ? <Text testID="vision-board-focused-caption" numberOfLines={1} ellipsizeMode="tail" style={styles.focusedCaption}>
             {focusedTile.caption.trim()}</Text> : null}
           {focus.kind === 'photo' && !canRegenerate && !busy ? (
@@ -609,6 +629,9 @@ function ControlButton({ label, icon, onPress, disabled, hint }: {
 const INK_GLASS = 'rgba(14,21,28,0.95)';
 
 const styles = StyleSheet.create({
+  leadLabel: { position: 'absolute', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: '#262C29' },
+  leadAction: { alignSelf: 'center', minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 22, backgroundColor: '#262C29' },
+  leadText: { color: '#FFF8EB', fontFamily: typography.bodyMedium, fontSize: 13 },
   viewport: { overflow: 'hidden', alignSelf: 'center' },
   scene: { position: 'absolute' },
   empty: { position: 'absolute', top: spacing[2], left: spacing[4], right: spacing[4], alignItems: 'center' },

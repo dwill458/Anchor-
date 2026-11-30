@@ -34,6 +34,7 @@ import { chartPreviewCourses } from '@/components/chart/__fixtures__/chartPrevie
 import { playCreationSound } from '@/services/CreationSounds';
 import { HOME_ARRIVAL_SOUND_PLAYED_KEY, resetHomeArrivalSoundClaimForTests } from '../V2HomeScreen';
 import { homeArrivalCelebrationId } from '@/components/v2/home/homeArrival';
+import { bindGuidanceAccount, guidanceCoordinator } from '@/hooks/v2/guidance/guidanceRuntime';
 import { useHomeArrivalStore } from '@/stores/v2/homeArrivalStore';
 import { useCelebrationStore } from '@/stores/v2/celebrationStore';
 
@@ -141,6 +142,18 @@ const oneAnchor = () =>
   });
 
 describe('Home structure', () => {
+  it('opens Chart for the selected checklist anchor without a pending Details lesson', async () => {
+    useAnchorStore.setState({ anchors: [makeAnchor({ id: 'first' }), makeAnchor({ id: 'selected' })], currentAnchorId: 'selected' });
+    useCourseStore.setState({ courses: [], activeCourse: null });
+    await bindGuidanceAccount('user-1');
+    guidanceCoordinator.bind('user-1', { records: {}, discovery: {}, hadPracticeBeforeGuidance: false });
+    const onOpenChart = jest.fn();
+    renderHome({ onOpenChart });
+    fireEvent.press(screen.getByTestId('v2-getting-started-step-chart'));
+    expect(onOpenChart).toHaveBeenCalledWith('selected');
+    expect(guidanceCoordinator.pending()).toBeNull();
+  });
+
   it('plays the first post-onboarding Home arrival once ever', async () => {
     const storage = new Map<string, string>();
     (AsyncStorage.getItem as jest.Mock).mockImplementation(async (key: string) => storage.get(key) ?? null);

@@ -12,8 +12,8 @@ import { VISION_PHOTO } from './material/visionMaterialTokens';
  *   Progress thumbnails are photos.
  */
 
-/** Most prints a home or details card draws, and the most thumbnails Progress shows. */
-export const VISION_PREVIEW_PRINT_LIMIT = 3;
+/** Maximum thumbnails in the compact Progress row. */
+export const VISION_PROGRESS_THUMB_LIMIT = 3;
 
 export type VisionPreviewCardVariant = 'home' | 'details' | 'progress';
 
@@ -41,7 +41,7 @@ export function visionItemCountLabel(count: number): string {
  * "+N" for the thumbnail row: photographs beyond the visible ones. Never shown
  * when the total fits in the visible slots (3 photos -> 0, 8 photos -> 5).
  */
-export function visionPreviewOverflow(photoTotal: number, visible = VISION_PREVIEW_PRINT_LIMIT): number {
+export function visionPreviewOverflow(photoTotal: number, visible = VISION_PROGRESS_THUMB_LIMIT): number {
   const total = safeCount(photoTotal);
   const shown = safeCount(visible);
   return total > shown ? total - shown : 0;
@@ -120,8 +120,8 @@ function tiltedHalfWidth(width: number, rotation: number): number {
  * stage (less a gutter) by scaling every print together, so a narrow card shrinks the prints rather than clipping them
  * or crowding the centre. The featured print stays the largest and in front.
  */
-export function visionHomePrintSlots(printCount: number, stageWidth: number): VisionPrintSlot[] {
-  const count = Math.min(VISION_PREVIEW_PRINT_LIMIT, Math.max(0, Math.floor(printCount)));
+function visionHomePrintSlots(printCount: number, stageWidth: number): VisionPrintSlot[] {
+  const count = printCount;
   if (count === 0) return [];
   const gutter = Math.min(0.08, HOME_STAGE_GUTTER / Math.max(1, stageWidth));
   if (count === 1) return [{ x: 0.22, y: 0.05, width: 0.56, rotation: -1.5, zIndex: 3 }];
@@ -147,10 +147,38 @@ export function visionHomePrintSlots(printCount: number, stageWidth: number): Vi
   return slots;
 }
 
-/** Slots for up to three prints; a count above three uses the three-print layout. Given a stage width, Home's spread. */
+/** Larger boards pair the featured print with two centered rows of supporting photos. */
+function visionGallerySlots(count: number): VisionPrintSlot[] {
+  const supporting = count - 1;
+  const columns = Math.ceil(supporting / 2);
+  const gap = 0.018;
+  const margin = 0.025;
+  const featuredScale = 1.75;
+  const width = (1 - 2 * margin - columns * gap) / (featuredScale + columns);
+  const height = width * printHeightRatio();
+  const featuredWidth = featuredScale * width;
+  const top = 0.035;
+  const slots: VisionPrintSlot[] = [{
+    x: margin, y: top + (2 * height + gap - featuredWidth * printHeightRatio()) / 2,
+    width: featuredWidth, rotation: -2, zIndex: 2,
+  }];
+  for (let index = 0; index < supporting; index++) {
+    const row = Math.floor(index / columns);
+    const rowCount = row === 0 ? columns : supporting - columns;
+    const column = index % columns + (columns - rowCount) / 2;
+    slots.push({
+      x: margin + featuredWidth + gap + column * (width + gap),
+      y: top + row * (height + gap),
+      width, rotation: index % 2 === 0 ? 2 : -2, zIndex: 1,
+    });
+  }
+  return slots;
+}
+
 export function visionPrintSlots(printCount: number, stageWidth?: number): VisionPrintSlot[] {
-  if (stageWidth !== undefined) return visionHomePrintSlots(printCount, stageWidth);
-  const count = Math.min(VISION_PREVIEW_PRINT_LIMIT, Math.max(0, Math.floor(printCount)));
+  const count = safeCount(printCount);
+  if (count > 3) return visionGallerySlots(count);
+  if (stageWidth !== undefined) return visionHomePrintSlots(count, stageWidth);
   if (count === 0) return [];
   return PRINT_SLOTS[count as 1 | 2 | 3];
 }

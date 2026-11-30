@@ -385,6 +385,12 @@ class RevenueCatService {
     if (!purchases.getOfferings) {
       throw new Error('[RevenueCat] Billing service is misconfigured or unavailable on this platform.');
     }
+    // getOfferings throws UninitializedPurchasesError if the SDK was never configured (e.g. the
+    // paywall opens before login). configure() is idempotent.
+    this.configure();
+    if (!sdkConfigured) {
+      throw new Error('[RevenueCat] Billing service is misconfigured or unavailable on this platform.');
+    }
 
     const offerings = await purchases.getOfferings();
     const currentOffering = this.resolveOfferingFromCollection(offerings);
@@ -486,6 +492,10 @@ class RevenueCatService {
     const purchases = getPurchasesModule();
     if (!purchases?.getCustomerInfo) {
       return applyTrialStatus(DEFAULT_TRIAL_STATUS);
+    }
+    this.configure();
+    if (!sdkConfigured) {
+      return this.getCurrentStatus();
     }
 
     try {

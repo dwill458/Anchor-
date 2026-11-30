@@ -11,7 +11,7 @@ export type GuidanceRecord = {
   outcomeAt?: string; outcomeDetail?: string; variant?: string;
 };
 export type GuidancePending = 'vision' | 'chart';
-export type DiscoverySignal = GuidanceId | 'thread.explainer_opened' | 'progress.opened' | 'creation.opened';
+export type DiscoverySignal = GuidanceId | 'thread.explainer_opened' | 'progress.opened' | 'creation.opened' | 'anchor.second_created';
 export type GuidanceData = {
   records: Record<string, GuidanceRecord>;
   discovery: Record<string, string>;
@@ -150,6 +150,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     snapshot: () => active,
     diagnostics: () => ({ loaded, foreground, locks: [...locks], hosts: [...hosts.values()].map(({ key, ready, candidates }) => ({ key, ready, candidates })), visits: [...visits], quiet: [...quiet], bubbles, chartAllowance }),
     data: () => data,
+    hasDiscovered: (key: string, signal: DiscoverySignal) => account === key && Boolean(data.discovery[signal]),
     requested: () => requestedId,
     pending: () => pendingStep,
     consumePending: () => { const current = pendingStep; pendingStep = null; return current; },

@@ -492,6 +492,12 @@ export const useAuthStore = create<AuthState>()(
           useTeachingStore.getState().reset();
         }
         if (previousUserId !== nextUserId) {
+          if (previousUserId) {
+            // Move reminders belong to the account that planned them: sign-out or a switch cancels them.
+            void import('@/services/notifications/chartMoveReminders')
+              .then((module) => module.cancelAllMoveReminders(previousUserId))
+              .catch(() => undefined);
+          }
           if (sqlCipherEnabled()) useSessionStore.getState().reset();
           inFlightFinalizePendingFirstAnchor = null;
           useCourseStore.getState().bindAccount(nextUserId);

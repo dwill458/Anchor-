@@ -232,7 +232,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const pendingGeneration = useRef<{ text: string; refs?: VisionReferenceAttachment[]; options?: VisionSceneRequestOptions } | null>(null);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const foregroundRef = useRef(foreground); foregroundRef.current = foreground;
-  const [litWords, setLitWords] = useState(0), [readDone, setReadDone] = useState(false), [waitBeat, setWaitBeat] = useState(0);
+  const [readDone, setReadDone] = useState(false), [waitBeat, setWaitBeat] = useState(0);
   const [revealStarted, setRevealStarted] = useState(false), [keyboardH, setKeyboardH] = useState(0);
   // DEFERRED: replaced by VisionEntrance (Oct 2026). Ask no longer measures its copy and footer; the entrance lays itself out.
   // const [askCopyH, setAskCopyH] = useState(150), [askFooterH, setAskFooterH] = useState(190);
@@ -340,12 +340,11 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     // Keep completed reading so a developed sibling cannot cancel its replacement timer.
     if (readingAttempt.current === generationAttempt && readDone) return;
     readingAttempt.current = generationAttempt;
-    setLitWords(reduced ? words.length : 0); setReadDone(false); setWaitBeat(0);
+    setReadDone(false); setWaitBeat(0);
     const interval = Math.min(CEREMONY.wordLightMaxMs, CEREMONY.wordLightTotalMs / Math.max(1, words.length));
-    const scheduled = reduced ? [] : words.map((_, i) => setTimeout(() => {
-      setLitWords(i + 1);
-      if ((i + 1) % 3 === 0 && AppState.currentState === 'active') playCreationSound('distillTick', .12);
-    }, interval * (i + 1)));
+    const scheduled = reduced ? [] : Array.from({ length: Math.floor(words.length / 3) }, (_, i) => setTimeout(() => {
+      if (AppState.currentState === 'active') playCreationSound('distillTick', .12);
+    }, interval * 3 * (i + 1)));
     scheduled.push(setTimeout(() => setReadDone(true), reduced ? 180 : Math.min(160 * words.length, 2600)));
     [9000, 20000, 40000].forEach((ms, i) => scheduled.push(setTimeout(() => setWaitBeat(i + 1), ms)));
     return () => scheduled.forEach(clearTimeout);
@@ -555,8 +554,6 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const sealLine = useSharedValue(0);
   const sealLineStyle = useAnimatedStyle(() => ({ opacity: sealLine.value, transform: [{ scaleX: sealLine.value }] }));
   const boardRise = useSharedValue(height), ripple = useSharedValue(0), stamp = useSharedValue(1), breath = useSharedValue(0);
-  const wordExit = useSharedValue(0);
-  useEffect(() => { wordExit.value = withTiming(reading ? 0 : 1, { duration: ceremonyDuration(900, reduced) }); }, [reading, reduced]);
   useEffect(() => {
     if (reduced || lowPerformance || !foreground || beat !== 'develop') { cancelAnimation(breath); breath.value = 0; return; }
     breath.value = withRepeat(withSequence(withTiming(1, { duration: 1300 }), withTiming(0, { duration: 1300 })), -1);
@@ -636,7 +633,6 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const boardStyle = useAnimatedStyle(() => ({ transform: [{ translateY: boardRise.value }] }));
   const stampStyle = useAnimatedStyle(() => ({ transform: [{ scale: stamp.value }], opacity: 1 - breath.value * .25 }));
   const rippleStyle = useAnimatedStyle(() => ({ opacity: reduced ? 0 : (1 - ripple.value) * .8, transform: [{ scale: .6 + ripple.value * 2.6 }] }));
-  const wordsStyle = useAnimatedStyle(() => ({ opacity: 1 - wordExit.value, transform: [{ translateY: reduced ? 0 : -30 * wordExit.value }] }));
 
   // Ask reads top-down: copy, 28pt, frame (at most 30% of usable height), 32pt, buttons. The footer
   // pins to the bottom only when that stack would overlap it, and the frame shrinks to keep the gap.
@@ -787,7 +783,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       : Array.from({ length: 2 }, (_, index) => {
         const item = state.slots[index];
         const uri = item?.imageUrl ?? undefined;
-        return <VisionPrintSlot key={item?.assetId ?? `generated-print-${index}`} placement={printPlacement(index)} pointerEvents={beat === 'ask' || beat === 'describe' ? 'none' : 'auto'} testID={`vision-ceremony-slot-${index}`}>
+        return <VisionPrintSlot key={index} placement={printPlacement(index)} pointerEvents={beat === 'ask' || beat === 'describe' ? 'none' : 'auto'} testID={`vision-ceremony-slot-${index}`}>
           <Animated.View style={[styles.fill, { zIndex: 1 }, index === chosen ? liftStyle : undefined, conversationChoose && !refineCandidate ? { opacity: 0 } : undefined]} pointerEvents={index === chosen || beat === 'choose' || beat === 'keep' ? 'auto' : 'none'}>
             <VisionPrint uri={uri} developing={beat === 'develop'} revealMs={2400} inkRevealMs={2400} revealed={beat !== 'ask' && beat !== 'describe' && !reading}
               empty={beat === 'ask' || beat === 'describe'} active={foreground} showCaption={twoUpCaption || (showCaption && index === chosen)} caption={caption} pinned={false}
@@ -845,8 +841,6 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       {beat === 'develop' || beat === 'choose' ? <>
         {/* DEFERRED: the "Your vision" eyebrow over the title at usable * .13. */}
         {!ownPhoto ? <View style={[styles.copy, { top: insets.top + 56 }]}><Text accessibilityRole="header" style={styles.title}>{beat === 'choose' ? copy.choose : copy.future}</Text></View> : null}
-        {/* DEFERRED: the word-lighting block (the description's words lighting one by one). The rail below replaces it; the reading timer and its ticks still run.
-        {!ownPhoto && beat === 'develop' ? <Animated.View style={[styles.words, { top: insets.top + usable * .31 }, wordsStyle]}><Text style={styles.wordText}>{words.map((word, i) => <Text key={i} style={{ opacity: i < litWords ? 1 : .18 }}>{word} </Text>)}</Text></Animated.View> : null} */}
         {beat === 'develop' && !ownPhoto ? <Pressable testID="vision-develop-leave" accessibilityRole="button" accessibilityLabel={copy.leave} hitSlop={8}
           onPress={() => { Keyboard.dismiss(); latest.current.onBack(); }} style={[styles.leave, { top: insets.top + 10 }]}><Text style={styles.leaveText}>{copy.leave}</Text></Pressable> : null}
         {beat === 'develop' && !ownPhoto && !developFailed ? <View testID="vision-develop-rail" style={[styles.rail, { top: railTop }]}>
@@ -1010,7 +1004,6 @@ const styles = StyleSheet.create({
   link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' }, linkText: { fontFamily: 'Inter-Medium', fontSize: 13, color: '#C4BDCF', textDecorationLine: 'underline', textAlign: 'center' },
   note: { fontFamily: 'Inter-Regular', fontSize: 12, lineHeight: 18, color: '#ADAABC', textAlign: 'center' },
   error: { fontFamily: 'Inter-Regular', fontSize: 13, color: '#F4EDE0', textAlign: 'center', lineHeight: 18 },
-  words: { position: 'absolute', left: 30, right: 30 }, wordText: { fontFamily: VISION_SERIF_ITALIC, fontSize: 25, lineHeight: 33, color: '#F4EDE0', textAlign: 'center' },
   status: { fontFamily: VISION_SERIF_ITALIC, fontSize: 21, color: '#F4EDE0', textAlign: 'center' },
   leave: { position: 'absolute', right: 18, minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   leaveText: { fontFamily: 'Inter-Medium', fontSize: 13, color: '#ADAABC' },

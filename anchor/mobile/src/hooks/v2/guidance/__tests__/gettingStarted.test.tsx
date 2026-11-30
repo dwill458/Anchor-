@@ -78,7 +78,7 @@ describe('Getting started derivation & card lifecycle', () => {
     const stepById = (id: string) => hook.result.current.steps.find(s => s.id === id)!;
 
     // Step 1 uses recommended duration; Step 2 is locked before practice
-    expect(stepById('practice').description).toBe('Tap Today above · 3 min');
+    expect(stepById('practice').description).toBe('Today’s recommendation · 3 min');
     expect(stepById('progress').locked).toBe(true);
     expect(stepById('progress').description).toBe(GETTING_STARTED_COPY.steps.progress.beforeVisionDesc);
 
@@ -114,10 +114,12 @@ describe('Getting started derivation & card lifecycle', () => {
     });
     expect(stepById('chart').done).toBe(true);
 
-    // Step 6 flips when creation is opened (or 2nd anchor exists)
+    // Opening creation alone leaves the task available until a second anchor exists.
     act(() => {
       discoverGuidance(accountId, 'creation.opened');
     });
+    expect(stepById('another').done).toBe(false);
+    act(() => useAnchorStore.setState({ anchors: [{ id: 'a1', userId: accountId }, { id: 'a2', userId: accountId }] as never }));
     await waitFor(() => expect(stepById('another').done).toBe(true));
     expect(hook.result.current.allComplete).toBe(true);
     expect(hook.result.current.completedCount).toBe(6);

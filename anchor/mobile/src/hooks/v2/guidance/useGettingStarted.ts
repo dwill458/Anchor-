@@ -9,7 +9,6 @@ import {
   bindGuidanceAccount,
   dismissGettingStartedGuidance,
   guidanceCoordinator,
-  requestGuidance,
 } from './guidanceRuntime';
 import { useAuthStore } from '@/stores/authStore';
 import { useSessionStore } from '@/stores/sessionStore';
@@ -35,7 +34,6 @@ export type UseGettingStartedOptions = {
   hasChartOnSelected?: boolean;
   recommendedDurationSeconds?: number;
   isFocused?: boolean;
-  onScrollToToday?: () => void;
 };
 
 const STEP_ORDER: readonly GettingStartedStepId[] = [
@@ -112,11 +110,7 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
       discovery['chart.next_move'] ||
       activeAnchorIds.some(id => Boolean(peekAnchorChart(id)?.chart)),
   );
-  const anotherDone = Boolean(
-    activeAnchorIds.length >= 2 ||
-      discovery['creation.opened'] ||
-      records['home.create_anchor']?.outcome === 'action_performed',
-  );
+  const anotherDone = activeAnchorIds.length >= 2;
 
   const steps = useMemo<GettingStartedStepState[]>(() => {
     const doneByStep: Record<GettingStartedStepId, boolean> = {
@@ -234,7 +228,7 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
   }, [completedCount, isFocused, totalCount, visible]);
 
   const showMe = useCallback(
-    (stepId: GettingStartedStepId) => {
+    (stepId: GettingStartedStepId, open: () => void) => {
       const step = steps.find(item => item.id === stepId);
       if (!step || step.done || step.locked) return;
       showMeIssuedRef.current.add(stepId);
@@ -243,23 +237,9 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
       } catch {
         /* analytics must never break Getting started */
       }
-      const hasVision = Boolean(options.hasVisionOnSelected ?? visionDone);
-      if (stepId === 'practice') {
-        options.onScrollToToday?.();
-        requestGuidance(account, 'today.recommended');
-      } else if (stepId === 'progress') {
-        requestGuidance(account, hasVision ? 'home.progress_moved' : 'home.progress_section');
-      } else if (stepId === 'anchor') {
-        requestGuidance(account, 'home.open_anchor');
-      } else if (stepId === 'vision') {
-        requestGuidance(account, 'home.open_anchor', { pending: 'vision' });
-      } else if (stepId === 'chart') {
-        requestGuidance(account, 'home.open_anchor', { pending: 'chart' });
-      } else if (stepId === 'another') {
-        requestGuidance(account, 'home.create_anchor');
-      }
+      open();
     },
-    [account, options, steps, visionDone],
+    [steps],
   );
 
   const dismiss = useCallback(() => {

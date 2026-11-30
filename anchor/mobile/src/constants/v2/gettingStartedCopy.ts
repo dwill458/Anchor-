@@ -7,7 +7,7 @@ export function formatGettingStartedPracticeDesc(durationSeconds?: number): stri
   const label = seconds < 60
     ? `${Math.max(1, Math.round(seconds))} sec`
     : `${Math.max(1, Math.round(seconds / 60))} min`;
-  return `Tap Today above · ${label}`;
+  return `Today’s recommendation · ${label}`;
 }
 
 export function formatGettingStartedProgressDesc(hasVision: boolean): string {
@@ -24,7 +24,7 @@ export const GETTING_STARTED_COPY = {
     doneSub: 'Bring this card back any time from Settings → Replay app tips.',
   },
   actions: {
-    showMe: 'Show me',
+    step: { practice: 'Begin', progress: 'View', anchor: 'Open', vision: 'Add', chart: 'Build', another: 'Create' },
     afterPractice: 'After practice',
     hide: 'Hide',
     close: 'Close',
@@ -36,7 +36,7 @@ export const GETTING_STARTED_COPY = {
   steps: {
     practice: {
       title: 'Finish your first practice',
-      defaultDesc: 'Tap Today above · 1 min',
+      defaultDesc: 'Today’s recommendation · 1 min',
     },
     progress: {
       title: 'See your progress',
@@ -45,19 +45,19 @@ export const GETTING_STARTED_COPY = {
     },
     anchor: {
       title: 'Open your anchor',
-      desc: 'Tap the circle at the top of Home',
+      desc: 'See this anchor’s details',
     },
     vision: {
       title: 'Add a Vision',
-      desc: "On your anchor's page. Gives your future a picture.",
+      desc: "Give this anchor a picture of the future.",
     },
     chart: {
       title: 'Build a Chart',
-      desc: "On your anchor's page. Waypoints and your next move.",
+      desc: "Plan this anchor’s waypoints and next move.",
     },
     another: {
       title: 'Make another anchor',
-      desc: 'Tap + at the top of Home when another goal calls.',
+      desc: 'Start with another intention.',
     },
   },
 } as const;

@@ -4,6 +4,7 @@ import type { GuidanceId } from '@/constants/v2/guidanceRegistry';
 import type { GuidancePresentation } from '@/stores/v2/guidanceCoordinator';
 import { bindGuidanceAccount, guidanceCoordinator, mountGuidanceRuntime, prepareChartGuidance } from './guidanceRuntime';
 import { scheduleAfterInteractions } from '@/utils/scheduleAfterInteractions';
+import { consumeColdStart } from '@/utils/coldStart';
 
 export type GuidanceHostOptions = { screenId: string; variant?: string; accountId: string | null; eligible: readonly GuidanceId[]; blocked: boolean; isFocused: boolean; contextKey?: string; targetKey?: string; targetRevision?: number | string; presentWhenReady?: boolean };
 export function useGuidanceHost(options: GuidanceHostOptions) {
@@ -27,6 +28,8 @@ export function useGuidanceHost(options: GuidanceHostOptions) {
     let cancelled = false;
     settled.current = false;
     let interaction: ReturnType<typeof scheduleAfterInteractions> | undefined;
+    // First host after app launch skips the post-transition settle wait.
+    const coldStart = consumeColdStart('guidance-host');
     const host = { key, visitKey, variant: live.current.variant, targetRevision: live.current.targetRevision, account, ready: false, candidates: options.eligible,
       present: setPresentation, hide: () => setPresentation(null) };
     const unregister = guidanceCoordinator.register(host);
@@ -36,7 +39,7 @@ export function useGuidanceHost(options: GuidanceHostOptions) {
       const markHostReady = () => {
         if (!cancelled) { settled.current = true; guidanceCoordinator.update({ ...host, targetRevision: live.current.targetRevision, candidates: live.current.eligible, ready: live.current.isFocused && !live.current.blocked }); }
       };
-      if (options.presentWhenReady) markHostReady();
+      if (options.presentWhenReady || coldStart) markHostReady();
       else interaction = scheduleAfterInteractions(markHostReady);
     }).catch(() => { /* An unreadable migration input also fails closed. */ });
     return () => { cancelled = true; interaction?.cancel(); unregister(); };

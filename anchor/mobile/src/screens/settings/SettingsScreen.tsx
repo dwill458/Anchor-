@@ -68,7 +68,8 @@ import { apiClient, type AccountBoundRequestConfig } from '@/services/ApiClient'
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { AuthService } from '@/services/AuthService';
 import { forceEntranceAfterSignOut } from '@/services/forceEntranceAfterSignOut';
-import { prepareProfilePhotoUpload } from '@/services/ProfileMediaService';
+import { persistProfilePhoto, prepareProfilePhotoUpload } from '@/services/ProfileMediaService';
+import { useProfilePhoto } from '@/hooks/useProfilePhoto';
 import { useVisionAppearanceReference } from '@/hooks/v2/vision';
 import { useAuthStore } from '@/stores/authStore';
 import { useProfileStore } from '@/stores/profileStore';
@@ -137,10 +138,9 @@ export const SettingsScreen: React.FC = () => {
   const axiom = useProfileStore((s) => s.axiom);
   const timezone = useProfileStore((s) => s.timezone);
   const mono = useProfileStore((s) => s.mono);
-  const photo = useProfileStore((s) => s.photo);
   const memberSince = useProfileStore((s) => s.memberSince);
   const updateProfile = useProfileStore((s) => s.updateProfile);
-  const syncFromUser = useProfileStore((s) => s.syncFromUser);
+  const { photo, avatar: profilePhotoUri, mockIdentity } = useProfilePhoto();
   const visionAppearance = useVisionAppearanceReference();
 
   const dailyPracticeGoal = useSettingsStore((s) => s.dailyPracticeGoal ?? 1);
@@ -148,7 +148,6 @@ export const SettingsScreen: React.FC = () => {
   const focusVoice = useSettingsStore((s) => s.sessionAudioDefaults?.focus?.guidanceVoice);
   const hapticIntensity = useSettingsStore((s) => s.hapticIntensity);
   const soundEffectsEnabled = useSettingsStore((s) => s.soundEffectsEnabled);
-  const devMockIdentity = useSettingsStore((s) => s.devMockIdentity);
   const lastBackupAt = useLastBackupAt();
   const storedNotificationState = useStoredNotificationState(activeSubscreen);
 
@@ -163,19 +162,12 @@ export const SettingsScreen: React.FC = () => {
   // Subscription / RevenueCat
   const { isSubscribed, isTrialActive, daysRemaining } = useTrialStatus();
 
-  useEffect(() => {
-    syncFromUser(user);
-  }, [syncFromUser, user]);
-
   const appVersion = Constants.expoConfig?.version ?? '1.0.0';
   const firebaseEmail = isAuthenticated ? AuthService.getCurrentFirebaseUser?.()?.email?.trim() ?? '' : '';
   const accountEmail = user?.email?.trim() || profileEmail || firebaseEmail;
 
-  const mockIdentity = __DEV__ && devMockIdentity;
-  const resolvedName = mockIdentity
-    ? DEV_MOCK_IDENTITY.displayName
-    : name || user?.displayName || user?.email?.split('@')[0] || 'Practitioner';
-  const profilePhotoUri = mockIdentity ? DEV_MOCK_IDENTITY.profilePictureUrl : photo || user?.profilePictureUrl || null;
+  const profileName = name || user?.displayName || user?.email?.split('@')[0] || 'Practitioner';
+  const resolvedName = mockIdentity ? DEV_MOCK_IDENTITY.displayName : profileName;
   const memberSinceDate = memberSince ? new Date(memberSince) : user?.createdAt ? new Date(user.createdAt) : null;
   const memberSinceLabel =
     memberSinceDate && !Number.isNaN(memberSinceDate.getTime())
@@ -263,18 +255,23 @@ export const SettingsScreen: React.FC = () => {
     photo: string | null;
     usePhotoInVision?: boolean;
   }) => {
+    const { accountRevision } = useAuthStore.getState();
+    const photoChanged = updates.photo !== photo;
     if (!user) {
-      updateProfile({ name: updates.name, photo: updates.photo });
+      const savedPhoto = photoChanged && updates.photo
+        ? await persistProfilePhoto({ userId: 'guest', photoUri: updates.photo })
+        : updates.photo;
+      const current = useAuthStore.getState();
+      if (current.user || current.accountRevision !== accountRevision) return;
+      updateProfile({ ownerUserId: null, name: updates.name, photo: savedPhoto });
       return;
     }
 
-    const { accountRevision } = useAuthStore.getState();
     const isCurrentAccount = () => {
       const current = useAuthStore.getState();
       return current.user?.id === user.id && current.accountRevision === accountRevision;
     };
     const config: AccountBoundRequestConfig = { anchorAuthGuard: isCurrentAccount };
-    const photoChanged = updates.photo !== profilePhotoUri;
     const photoFields = photoChanged
       ? updates.photo ? await prepareProfilePhotoUpload(updates.photo) : { profilePictureUrl: null }
       : {};
@@ -363,8 +360,8 @@ export const SettingsScreen: React.FC = () => {
   if (activeSubscreen === 'profile') {
     return (
       <EditProfileSubscreen
-        name={resolvedName}
-        photo={profilePhotoUri}
+        name={profileName}
+        photo={photo}
         onBack={() => setActiveSubscreen('main')}
         onSave={handleSaveProfile}
       />

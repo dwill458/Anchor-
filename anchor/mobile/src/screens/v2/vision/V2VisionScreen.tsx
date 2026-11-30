@@ -18,7 +18,7 @@ import { VisionAddSceneEntry } from '@/components/v2/vision/VisionAddSceneEntry'
 import { readPhotoSize } from '@/hooks/v2/vision/visionPhotoFitProcessing';
 import { playCreationSound } from '@/services/CreationSounds';
 import { VisionImageArrivalProvider, useVisionImageArrival } from '@/components/v2/vision/VisionImageArrival';
-import { V2SavedVision } from '@/components/v2/vision/V2SavedVision';
+import { V2SavedVision, type VisionShareBoard } from '@/components/v2/vision/V2SavedVision';
 import { V2Button, V2EmptyState, V2Screen, V2TopBar } from '@/components/v2';
 import { pickVisionPhoto, uploadVisionPhoto, useV2Vision, type PickedVisionPhoto, type VisionPhotoPick, type VisionPhotoSource } from '@/hooks/v2/vision';
 import { useAnchorStore } from '@/stores/anchorStore';
@@ -29,7 +29,6 @@ import type { V2VisualizeHandoff, V2VisionTile, VisionNotePresentation, VisionNo
 import { toChartSummary } from '@/adapters/v2/chart/chartV2Model';
 import { useAnchorChart } from '@/hooks/v2/chart/useAnchorChart';
 import { VISION_BOARD_MAX_IMAGES } from '@/components/v2/vision/board/visionBoardLayouts';
-import { newestVisionScene } from '@/hooks/v2/teaching/visionTeaching';
 import { useTrialStatus } from '@/hooks/useTrialStatus';
 import revenueCatService from '@/services/RevenueCatService';
 import { AnchorShareStudio } from '@/components/share/AnchorShareStudio';
@@ -100,7 +99,7 @@ function VisionScreenContent(props: V2VisionScreenProps) {
   const chartSummary = useMemo(() => toChartSummary(anchorChart.data?.chart), [anchorChart.data?.chart]);
   const [mode, setMode] = useState<'view' | 'create' | 'ready' | 'addScene'>(props.initialMode ?? route.params?.initialMode ?? 'view');
   const [sealingBusy, setSealingBusy] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [shareBoard, setShareBoard] = useState<VisionShareBoard | null>(null);
   const sealingBusyRef = useRef(false);
   const handleSealingChange = useCallback((active: boolean) => {
     sealingBusyRef.current = active;
@@ -561,7 +560,6 @@ function VisionScreenContent(props: V2VisionScreenProps) {
     <V2SavedVision
       teachingEnabled
       teachingBlocked={photoPickerOpen || model.loading || Boolean(arrival?.url)}
-      teachingSceneId={savedSceneId ?? newestVisionScene(model.vision?.scenes ?? [])}
       testID={props.testID ?? 'v2-vision-screen'}
       visionId={model.vision?.id}
       boardLayout={model.vision?.boardLayout ?? 'CLASSIC'}
@@ -592,12 +590,10 @@ function VisionScreenContent(props: V2VisionScreenProps) {
       error={actionError ?? model.error}
       onRetrySave={()=>{setActionError(null);void model.refresh();}}
       onBack={handleBack}
-      onShare={anchor ? async () => {
-        // Vision reads contain short-lived signed image URLs. A freshly mounted
-        // Share Studio starts new native Image requests, so give it the latest
-        // URLs before composing the export instead of reusing an old board cache.
-        await model.refresh();
-        if (alive.current) setShareOpen(true);
+      onShare={anchor ? board => {
+        setShareBoard(board);
+        // Refresh signed URLs independently so the studio opens immediately.
+        void model.refresh().catch(() => undefined);
       } : undefined}
       onVisualize={sourceFrame => {
         // One Visualize: every entry reaches the same setup, where the duration is chosen.
@@ -640,7 +636,7 @@ function VisionScreenContent(props: V2VisionScreenProps) {
   // Paint the board's cream behind the saved board and ink behind the ceremony, so a mode change never
   // shows a frame of the other colour (one of the flashes seen on device, Oct 7).
   const onBoard = mode === 'view' && !pendingPhoto && model.state.state === 'ready';
-  useMilestonePresentationHold(milestoneFocus.isFocused && (!onBoard || shareOpen || addSheetOpen || photoPickerOpen || Boolean(picker.state) || Boolean(fitRequest) || Boolean(arrival?.setActive) || Boolean(arrival?.url)));
+  useMilestonePresentationHold(milestoneFocus.isFocused && (!onBoard || Boolean(shareBoard) || addSheetOpen || photoPickerOpen || Boolean(picker.state) || Boolean(fitRequest) || Boolean(arrival?.setActive) || Boolean(arrival?.url)));
   useEffect(() => {
     if (!onBoard || !milestoneFocus.isFocused || !model.vision?.id || arrival?.setActive || arrival?.url) return;
     if (milestoneArrival > requestedMilestoneArrival.current) {
@@ -654,10 +650,13 @@ function VisionScreenContent(props: V2VisionScreenProps) {
     }
   }, [anchorId, onBoard, milestoneFocus.isFocused, model.vision?.id, route.params?.savedNoteId]);
   return <View style={{ flex: 1, backgroundColor: onBoard ? colors.canvas : '#14162B' }}>{renderContent()}
-    {shareOpen && anchor ? <AnchorShareStudio visible onClose={() => setShareOpen(false)} initialLayout="vision"
-      data={buildShareExportData(anchor, { visionTiles: model.tiles, visionNotes: model.vision?.notes ?? [],
-        visionBoardLayout: model.vision?.boardLayout ?? 'CLASSIC',
-        visionLayoutWidth:windowWidth-24,
+    {shareBoard && anchor ? <AnchorShareStudio visible onClose={() => setShareBoard(null)} initialLayout="vision"
+      data={buildShareExportData(anchor, { visionTiles: shareBoard.tiles.map(tile => ({
+          ...tile,
+          imageUrl: model.tiles.find(current => current.sceneId === tile.sceneId)?.imageUrl ?? tile.imageUrl,
+        })), visionNotes: model.vision?.notes ?? [],
+        visionBoardLayout: shareBoard.layout,
+        visionLayoutWidth: shareBoard.width,
         visionAnnotation: model.vision?.title ?? '' })} /> : null}
     {picker.state ? <VisionPickerHolding anchorArt={anchorArt} retrying={picker.state === 'retry'} onRetry={picker.retry} onBack={picker.dismiss} /> : null}
     {onBoard ? <VisionAddSceneEntry anchorId={anchorId} onResume={() => { setAddRequest(null); setMode('addScene'); }} visible={addSheetOpen} onClose={() => setAddSheetOpen(false)} anchorIntention={anchorIntention}

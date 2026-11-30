@@ -1,6 +1,7 @@
 import React from 'react';
 import { Alert, DeviceEventEmitter, Image } from 'react-native';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { useProfileStore } from '@/stores/profileStore';
 
 const mockUpdateSetting = jest.fn(() => Promise.resolve());
 const mockRequestPermissions = jest.fn(() => Promise.resolve(true));
@@ -183,6 +184,24 @@ const { SettingsScreen } = require('../SettingsScreen');
 delete process.env.EXPO_PUBLIC_SFX_DEBUG;
 
 describe('SettingsScreen', () => {
+  it('keeps a guest photo when Settings opens and refreshes it when the saved photo changes', () => {
+    const user = mockAuthStoreState.user;
+    Object.assign(mockAuthStoreState, { user: null, isAuthenticated: false, isGuest: true });
+    useProfileStore.setState({ ownerUserId: null, photo: 'file:///old.jpg' });
+    const view = render(<SettingsScreen />);
+    const displayedPhotos = () => view.UNSAFE_getAllByType(Image).map(image => image.props.source?.uri);
+    try {
+      expect(displayedPhotos()).toContain('file:///old.jpg');
+      act(() => useProfileStore.getState().updateProfile({ photo: 'file:///new.jpg' }));
+      expect(displayedPhotos()).toContain('file:///new.jpg');
+      expect(displayedPhotos()).not.toContain('file:///old.jpg');
+    } finally {
+      view.unmount();
+      Object.assign(mockAuthStoreState, { user, isAuthenticated: true, isGuest: false });
+      useProfileStore.getState().resetProfile();
+    }
+  });
+
   it('keeps the selected photo after a failed upload and preserves account fields when retry succeeds', async () => {
     const { apiClient } = require('@/services/ApiClient');
     const savedUrl = 'https://example.test/avatar.jpg';

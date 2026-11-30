@@ -4,7 +4,7 @@ it('offers Today before the first completed practice without auto-offering the A
   expect(homeTeachingBeats(ready)).toEqual(['home.today']);
 });
 it('offers the Thread Strength glow beat after the first completed practice', () => {
-  expect(homeTeachingBeats({ ...ready, hasCompletedPractice: true })).toEqual(['home.glow']);
+  expect(homeTeachingBeats({ ...ready, hasCompletedPractice: true })).toEqual(['home.glow', 'home.progress']);
 });
 it('offers nothing without an Anchor', () => {
   expect(homeTeachingBeats({ ...ready, hasAnchor: false })).toEqual([]);
@@ -13,8 +13,13 @@ it('orders Home beats by priority: glow, progress moved, swipe, then Today', () 
   expect(homeTeachingBeats({ ...ready, hasCompletedPractice: true, hasVision: true, anchorCount: 2 })).toEqual([
     'home.glow',
     'home.thread',
-    'home.swipe',
   ]);
+});
+it('offers switching only on the second saved anchor arrival', () => {
+  const context = { ...ready, secondAnchorArrival: true, anchorCount: 2 };
+  expect(homeTeachingBeats(context)).toEqual(['home.swipe']);
+  for (const count of [0, 1, 3, 67]) expect(homeTeachingBeats({ ...context, anchorCount: count })).not.toContain('home.swipe');
+  expect(homeTeachingBeats({ ...context, secondAnchorArrival: false, requestedBeat: 'home.swipe' })).not.toContain('home.swipe');
 });
 it('includes a requested Show me beat first', () => {
   expect(homeTeachingBeats({ ...ready, requestedBeat: 'home.anchor' })).toEqual(['home.anchor', 'home.today']);

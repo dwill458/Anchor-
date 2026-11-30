@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { Trash2 } from 'lucide-react-native';
+import { Search, Trash2, X } from 'lucide-react-native';
 import { V2Button, V2EmptyState, V2Screen, V2SegmentedControl, V2TopBar } from '@/components/v2';
-import { V2AnchorGalleryGrid } from '@/components/v2/anchors';
+import { categoryLabel, V2AnchorGalleryGrid } from '@/components/v2/anchors';
 import { Reveal } from '@/components/v2/motion';
 import { useV2AnchorLibrary, type AnchorLibraryFilter } from '@/hooks/v2/anchors';
-import { colors, spacing, typography } from '@/theme/v2';
+import { colors, radii, spacing, typography } from '@/theme/v2';
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { del } from '@/services/ApiClient';
 import type { V2DailyShellParamList } from '@/screens/v2/home/dailyShell';
@@ -77,14 +77,22 @@ export function V2AnchorLibraryScreen() {
     navigation.navigate('V2AnchorDetails', { anchorId });
   }, [entries, navigation, selectionMode]);
 
-  const selectableAnchors = useMemo(
-    () => allAnchors.filter((anchor) => anchor.isReleased || !anchor.archivedAt),
-    [allAnchors],
-  );
+  const [query, setQuery] = useState('');
+  const searchTerm = query.trim().toLowerCase();
+  const visibleEntries = useMemo(() => searchTerm
+    ? entries.filter(({ anchor }) =>
+        anchor.intentionText.toLowerCase().includes(searchTerm) ||
+        categoryLabel(anchor.category).toLowerCase().includes(searchTerm))
+    : entries, [entries, searchTerm]);
+  const selectableAnchors = useMemo(() => visibleEntries.map(({ anchor }) => anchor), [visibleEntries]);
   const selectedEntries = useMemo(
     () => selectableAnchors.filter((anchor) => selectedAnchorIds.has(anchor.localId ?? anchor.id)),
     [selectableAnchors, selectedAnchorIds],
   );
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setSelectedAnchorIds(new Set());
+  };
 
   const toggleSelectionMode = useCallback(() => {
     setSelectionMode((current) => !current);
@@ -119,60 +127,78 @@ export function V2AnchorLibraryScreen() {
 
   return (
     <V2Screen testID="v2-anchor-library-screen">
+      <Reveal order={0} style={styles.topBar}>
+        <V2TopBar
+          title={selectionMode ? 'Select Anchors' : 'Your Anchors'}
+          onBackPress={() => navigation.goBack()}
+          utility={__DEV__ ? (
+            <V2Button
+              size="compact"
+              variant="tertiary"
+              accessibilityLabel={selectionMode ? 'Cancel Anchor selection' : 'Select multiple Anchors'}
+              onPress={toggleSelectionMode}
+            >
+              {selectionMode ? 'Cancel' : 'Select'}
+            </V2Button>
+          ) : undefined}
+        />
+      </Reveal>
+      {selectionMode ? (
+        <View style={styles.selectionHeader}>
+          <Text style={styles.selectionCount}>{selectedEntries.length} selected</Text>
+          <V2Button
+            size="compact"
+            variant="tertiary"
+            accessibilityLabel={selectedAnchorIds.size === selectableAnchors.length && selectableAnchors.length > 0 ? 'Deselect all Anchors' : 'Select all Anchors'}
+            onPress={toggleAllSelection}
+          >
+            {selectedAnchorIds.size === selectableAnchors.length && selectableAnchors.length > 0 ? 'Deselect all' : 'Select all'}
+          </V2Button>
+        </View>
+      ) : null}
+      <Reveal order={1}>
+        <View style={styles.search}>
+          <Search size={18} color={colors.text.secondary} />
+          <TextInput
+            accessibilityLabel="Search Anchors by intention or category"
+            placeholder="Search by intention or category"
+            placeholderTextColor={colors.text.secondary}
+            value={query}
+            onChangeText={changeQuery}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            style={styles.searchInput}
+          />
+          {query.length > 0 && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => changeQuery('')} style={styles.clear}>
+              <X size={18} color={colors.text.secondary} />
+            </Pressable>
+          )}
+        </View>
+        <View style={styles.filter}>
+          <V2SegmentedControl
+            accessibilityLabel="Filter Anchors"
+            value={filter}
+            onChange={(value) => {
+              setSelectedAnchorIds(new Set());
+              setFilter(value as AnchorLibraryFilter);
+            }}
+            options={options}
+          />
+        </View>
+      </Reveal>
       <V2AnchorGalleryGrid
-        entries={entries}
+        entries={visibleEntries}
         animateArrival={animateArrival}
         onSelectAnchor={handleSelectAnchor}
         selectionMode={selectionMode}
         selectedAnchorIds={selectedAnchorIds}
-        header={
-          <>
-            <Reveal order={0}>
-              <V2TopBar
-                title={selectionMode ? 'Select Anchors' : 'Your Anchors'}
-                onBackPress={() => navigation.goBack()}
-                utility={__DEV__ ? (
-                  <V2Button
-                    size="compact"
-                    variant="tertiary"
-                    accessibilityLabel={selectionMode ? 'Cancel Anchor selection' : 'Select multiple Anchors'}
-                    onPress={toggleSelectionMode}
-                  >
-                    {selectionMode ? 'Cancel' : 'Select'}
-                  </V2Button>
-                ) : undefined}
-              />
-            </Reveal>
-            {selectionMode ? (
-              <View style={styles.selectionHeader}>
-                <Text style={styles.selectionCount}>{selectedEntries.length} selected</Text>
-                <V2Button
-                  size="compact"
-                  variant="tertiary"
-                  accessibilityLabel={selectedAnchorIds.size === selectableAnchors.length && selectableAnchors.length > 0 ? 'Deselect all Anchors' : 'Select all Anchors'}
-                  onPress={toggleAllSelection}
-                >
-                  {selectedAnchorIds.size === selectableAnchors.length && selectableAnchors.length > 0 ? 'Deselect all' : 'Select all'}
-                </V2Button>
-              </View>
-            ) : null}
-            <Reveal order={1}>
-              <View style={styles.filter}>
-                <V2SegmentedControl
-                  accessibilityLabel="Filter Anchors"
-                  value={filter}
-                  onChange={(value) => setFilter(value as AnchorLibraryFilter)}
-                  options={options}
-                />
-              </View>
-            </Reveal>
-          </>
-        }
         emptyState={
           <V2EmptyState
-            title="No Anchors here"
+            title={searchTerm ? "No matching Anchors" : "No Anchors here"}
             message={
-              filter === 'released'
+              searchTerm ? 'Try another intention or category.' : filter === 'released'
                 ? 'Released Anchors will appear here. Nothing has been released yet.'
                 : 'Create an Anchor to start your collection.'
             }
@@ -200,7 +226,11 @@ export function V2AnchorLibraryScreen() {
 }
 
 const styles = StyleSheet.create({
-  filter: { marginTop: spacing[4], marginBottom: spacing[7] },
+  topBar: { paddingTop: spacing[5] },
+  search: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing[3], backgroundColor: colors.surface, borderColor: colors.border.default, borderWidth: 1, borderRadius: radii.md, marginTop: spacing[3] },
+  searchInput: { ...typography.bodyMD, color: colors.text.primary, minHeight: 44, flex: 1, paddingHorizontal: spacing[2] },
+  clear: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  filter: { marginVertical: spacing[3] },
   selectionHeader: { marginTop: spacing[2], flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   selectionCount: { ...typography.labelMD, color: colors.text.secondary },
   // The global DEV pill floats 36dp above the safe-area bottom. Keep this

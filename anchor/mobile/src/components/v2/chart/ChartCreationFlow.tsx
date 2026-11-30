@@ -714,7 +714,7 @@ export function ChartCreationFlow({
     <ChartInkScreen testID={testID ?? 'chart-creation'} paper={paper} onLayout={onScreenLayout}>
       {/* DEFERRED: <ChartTopBar title={title} onBack={phase === 'generating' || exploring ? undefined : goBack} identity={identity} tone={paper ? 'dark' : 'light'} /> */}
       {phase === 'ask' || phase === 'review' ? null : <Animated.View style={introStyle}><ChartMapHeader
-        inline tone={paper ? 'paper' : 'ink'}
+        intention={identity.intention} inline tone={paper ? 'paper' : 'ink'}
         categoryLabel={(identity.category ?? 'custom').toUpperCase()}
         category={identity.category} accent={panelAccent(identity.category)}
         visionImageUrl={null} hasVision={false}

@@ -41,8 +41,16 @@ import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { beginGuidanceAction } from '@/hooks/v2/guidance/guidanceActions';
 import { discoverGuidance } from '@/hooks/v2/guidance/guidanceRuntime';
 import { visionTeachingBeats } from '@/hooks/v2/teaching/visionTeaching';
+import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
+import { moveToSlot, swapScenes } from './board/visionBoardSlots';
 import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
-import { scrollToTarget, type TeachingRect } from '@/components/v2/teaching/scrollToTarget';
+import { measureTeachingTarget, scrollToTarget, type TeachingRect } from '@/components/v2/teaching/scrollToTarget';
+
+export type VisionShareBoard = {
+  tiles: V2VisionTile[];
+  layout: VisionBoardLayout;
+  width: number;
+};
 
 type Props = {
   boardLayout?: VisionBoardLayout;
@@ -76,7 +84,7 @@ type Props = {
   onUpdateSceneCaption?: (sceneId: string, caption: string | null) => Promise<boolean>;
   error?: string | null;
   onBack: () => void;
-  onShare?: () => void;
+  onShare?: (board: VisionShareBoard) => void;
   onVisualize: (frame?: { x: number; y: number; width: number; height: number; sceneWidth?: number; sceneHeight?: number }) => void;
   visualizeReady?: boolean;
   preparationIssue?: string | null;
@@ -103,7 +111,6 @@ type Props = {
   testID?: string;
   teachingEnabled?: boolean;
   teachingBlocked?: boolean;
-  teachingSceneId?: string | null;
 };
 
 const PAGE_GUTTER = spacing[5];
@@ -118,7 +125,7 @@ export function V2SavedVision({
   boardLayout, onUpdateBoardLayout, onSaveSlots, mutationFeedback, onRetrySave, chartSummary = null, visualizeReady = true, preparationIssue, onRetryVisualize, onUseAvailableImages,
   anchorIntention, anchorCategory, anchorImageUrl, anchorArt, description, annotation = '', onUpdateAnnotation, onUpdateSceneCaption, tiles, notes = [], onNotePresentationChange, onNoteEdit, onNoteDelete, error, initialEdit = false,
   onBack, onShare, onVisualize, onChart, onUpdateDescription, onReorder, onRemove,
-  onAddPhoto, onAddGenerate, onAddImage, visionId, onSyncPresentation, justAdded, arrivingSceneId, arrivingNoteId, onReplace, onRegenerate, canGenerateMore, onArchive, arrivedFrom = null, testID = 'v2-vision-screen', teachingEnabled = false, teachingBlocked = false, teachingSceneId = null,
+  onAddPhoto, onAddGenerate, onAddImage, visionId, onSyncPresentation, justAdded, arrivingSceneId, arrivingNoteId, onReplace, onRegenerate, canGenerateMore, onArchive, arrivedFrom = null, testID = 'v2-vision-screen', teachingEnabled = false, teachingBlocked = false,
 }: Props) {
   const canvasRef = useRef<ViewInstance>(null);
   const canvasCapture = useRef<(() => { x: number; y: number; width: number; height: number; sceneWidth?: number; sceneHeight?: number }) | null>(null);
@@ -222,7 +229,7 @@ export function V2SavedVision({
   const [pinnedBelow,setPinnedBelow]=useState<string|null>(null);
   const shownArrivals=useRef(new Set<string>());
   useEffect(()=>{
-    const id=arrivingNoteId??arrivingSceneId;
+    const id=arrivingNoteId;
     if(!id||!boardIdle||boardInteracting||mode!=='view'||shownArrivals.current.has(id))return;
     const timer=setTimeout(()=>{void teachingTarget.current?.(id).then(rect=>{
       if(!rect)return;
@@ -232,7 +239,7 @@ export function V2SavedVision({
       });
     });},700);
     return()=>clearTimeout(timer);
-  },[arrivingSceneId,arrivingNoteId,boardIdle,boardInteracting,mode,dock.viewportRef]);
+  },[arrivingNoteId,boardIdle,boardInteracting,mode,dock.viewportRef]);
   const revealPinned=async()=>{
     if(!pinnedBelow)return;
     const rect=await teachingTarget.current?.(pinnedBelow);
@@ -263,7 +270,7 @@ export function V2SavedVision({
   // then lays the new one into the same place: the board never recounts.
   const [replaceTarget, setReplaceTarget] = useState<{ oldId: string; index: number; knownIds: string[] } | null>(null);
   // Arriving back from image generation, the board starts as it was and then recomposes.
-  const [arrivalSettled, setArrivalSettled] = useState(!arrivedFrom?.length);
+  const [arrivalSettled, setArrivalSettled] = useState(Boolean(arrivingSceneId) || !arrivedFrom?.length);
   useEffect(() => {
     if (arrivalSettled) return;
     const timer = setTimeout(() => setArrivalSettled(true), ARRIVAL_RECOMPOSE_DELAY_MS);
@@ -285,7 +292,37 @@ export function V2SavedVision({
     }
     return list;
   }, [arrivalSettled, arrivedFrom, localOrder, pendingRemovals, replaceTarget, tiles,captionDrafts]);
-  const visionTeachingBlocked = celebrationActive || layoutSheetOpen || boardInteracting || !teachingEnabled || teachingBlocked || teachingFocus.transitioning ||
+  const [handledPhoto, setHandledPhoto] = useState<string | null>(null);
+  const pendingPhoto = arrivingSceneId && arrivingSceneId !== handledPhoto ? arrivingSceneId : null;
+  const photoOnBoard = boardTiles.some(tile => tile.sceneId === pendingPhoto);
+  const flightActive = Boolean(imageArrival?.url || imageArrival?.setActive);
+  useEffect(() => {
+    if (!pendingPhoto || !photoOnBoard || !boardIdle || flightActive || contextualBlocked) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout>;
+    const reveal = async () => {
+      const [photo, viewport] = await Promise.all([
+        teachingTarget.current?.(pendingPhoto), measureTeachingTarget(dockViewportRef.current),
+      ]);
+      if (cancelled) return;
+      const metrics = teachingScrollMetrics.current;
+      if (!photo || !viewport || !metrics.viewport || !metrics.content || !teachingScrollRef.current) {
+        retry = setTimeout(() => { void reveal(); }, 120);
+        return;
+      }
+      const top = viewport.y + insets.top + 12;
+      const bottom = viewport.y + metrics.viewport - insets.bottom - 78;
+      if (photo.y < top || photo.y + photo.height > bottom) {
+        const centerOffset = photo.y + photo.height / 2 - (top + bottom) / 2;
+        const y = Math.max(0, Math.min(metrics.content - metrics.viewport, metrics.y + centerOffset));
+        teachingScrollRef.current.scrollTo({ y, animated: !reduceMotion });
+      }
+      setHandledPhoto(pendingPhoto);
+    };
+    void reveal();
+    return () => { cancelled = true; clearTimeout(retry); };
+  }, [pendingPhoto, photoOnBoard, boardIdle, flightActive, contextualBlocked, insets.top, insets.bottom, reduceMotion]);
+  const visionTeachingBlocked = Boolean(pendingPhoto) || celebrationActive || layoutSheetOpen || boardInteracting || !teachingEnabled || teachingBlocked || teachingFocus.transitioning ||
     !arrivalSettled || Boolean(imageArrival?.url) || !boardIdle || dragging || busy || menuOpen || addSheetOpen ||
     nativeAlertOpen || mode !== 'view' || manageImages || teachingScrolling;
   useEffect(() => {
@@ -293,15 +330,6 @@ export function V2SavedVision({
   }, [teachingEnabled, boardTiles.length, visionTeachingBlocked, teachingAccountId]);
   const teachingQueue = useTeachingQueue({ screenId: 'vision', accountId: teachingAccountId, contextKey: visionId ?? undefined,
     eligible: visionTeachingBeats(boardTiles.length), cap: 2, blocked: visionTeachingBlocked, isFocused: teachingFocus.isFocused });
-  const getTeachingPhotoRect = useCallback(async () => {
-    teachingControlledScroll.current = true;
-    try {
-      await scrollToTarget(canvasRef, teachingScrollRef, () => ({ y: teachingScrollMetrics.current.y, max: Math.max(0, teachingScrollMetrics.current.content - teachingScrollMetrics.current.viewport), viewportTop: 0 }), reduceMotion);
-      const sceneId = teachingSceneId ?? arrivingSceneId ?? boardTiles[boardTiles.length - 1]?.sceneId ?? null;
-      return await teachingTarget.current?.(sceneId) ?? null;
-    } finally { teachingControlledScroll.current = false; }
-  }, [teachingSceneId, arrivingSceneId, boardTiles, reduceMotion]);
-
   const saveText = async () => {
     if (draft.trim().length < VISION_DESCRIPTION_MIN_CHARS || busy) { setNotice(`Describe your Vision in at least ${VISION_DESCRIPTION_MIN_CHARS} characters.`); return; }
     setBusy(true);
@@ -357,6 +385,26 @@ export function V2SavedVision({
   }, [boardTiles, localOrder, onReorder, teachingAccountId]);
 
   reorderRef.current = reorder;
+  const leadId = arrangement?.slotMap.find(Boolean) ?? boardTiles[0]?.sceneId;
+  const getTeachingPhotoRect = useCallback(async () => {
+    teachingControlledScroll.current = true;
+    try {
+      if (!arrivingSceneId) await scrollToTarget(canvasRef, teachingScrollRef, () => ({ y: teachingScrollMetrics.current.y, max: Math.max(0, teachingScrollMetrics.current.content - teachingScrollMetrics.current.viewport), viewportTop: 0 }), reduceMotion);
+      const sceneId = leadId ?? null;
+      return await teachingTarget.current?.(sceneId) ?? null;
+    } finally { teachingControlledScroll.current = false; }
+  }, [arrivingSceneId, leadId, reduceMotion]);
+  const makeLead = (sceneId: string) => {
+    if (sceneId === leadId) return;
+    if (arrangement && arrangement.slotMap.includes(sceneId)) {
+      const move = moveToSlot(arrangement.slotMap, sceneId, 0);
+      if (move.kind === 'moved') arrangement.onArrange(move.map);
+      if (move.kind === 'occupied') arrangement.onArrange(swapScenes(arrangement.slotMap, sceneId, move.occupant));
+      return;
+    }
+    reorder([sceneId, ...boardTiles.filter(tile => tile.sceneId !== sceneId).map(tile => tile.sceneId)]);
+  };
+  const leadTip = teachingQueue.ready && teachingQueue.steps[0] === 'vision.second';
 
   const remove = useCallback((sceneId: string) => {
     if (boardTiles.length <= 1) {
@@ -432,7 +480,7 @@ export function V2SavedVision({
           onLayout={event => { teachingScrollMetrics.current.viewport = event.nativeEvent.layout.height; }}
           onContentSizeChange={(_width, height) => { teachingScrollMetrics.current.content = height; dock.measure(); }}
           onScroll={event => { teachingScrollMetrics.current.y = event.nativeEvent.contentOffset.y; dock.onScroll(event.nativeEvent.contentOffset.y); }} scrollEventThrottle={64}
-          onScrollBeginDrag={() => setTeachingScrolling(true)}
+          onScrollBeginDrag={() => { if (pendingPhoto) setHandledPhoto(pendingPhoto); setTeachingScrolling(true); }}
           onScrollEndDrag={() => { measureCanvas(); setTeachingScrolling(false); }}
           onMomentumScrollBegin={() => { if (!teachingControlledScroll.current) setTeachingScrolling(true); }}
           onMomentumScrollEnd={() => { measureCanvas(); setTeachingScrolling(false); }} scrollEnabled={!dragging&&!focusLocked} contentContainerStyle={{ paddingBottom: mode === 'view' ? 0 : insets.bottom + spacing[6] }}
@@ -445,8 +493,12 @@ export function V2SavedVision({
             </View>
             {mode === 'view' ? (
               <View ref={dock.boardRef} collapsable={false} onLayout={dock.measure} style={styles.boardWrap}>
+                {leadTip && <InlineTeaching beat="vision.second" light queue={teachingQueue} reveal={getTeachingPhotoRect} />}
                 <View ref={canvasRef} collapsable={false} onLayout={measureCanvas}><VisionBoard
                   tiles={boardTiles}
+                  leadSceneId={leadId ?? undefined}
+                  showLeadLabel={leadTip}
+                  onMakeLead={makeLead}
                   boardLayout={previewLayout??boardLayout}
                   onLayoutPress={onUpdateBoardLayout?()=>{setLayoutSheetOpen(true);setPreviewLayout(boardLayout??'CLASSIC');}:undefined}
                   onInteractionChange={setBoardInteracting}
@@ -521,8 +573,13 @@ export function V2SavedVision({
                       <Text style={styles.chartPosition}>Image {index + 1} of {boardTiles.length}</Text>
                       {tile.caption?.trim() ? <Text testID={`vision-edit-caption-${tile.sceneId}`} numberOfLines={1} ellipsizeMode="tail"
                         style={{ fontFamily: VISION_SERIF_ITALIC, fontSize: 15, color: colors.text.primary }}>{tile.caption.trim()}</Text> : null}
+                      {tile.sceneId === leadId ? <Text style={styles.chartLinkText}>Lead photo · Shown on Home</Text> :
+                        <Pressable accessibilityRole="button" accessibilityLabel={`Make image ${index + 1} lead`}
+                          style={{ minHeight: 44, justifyContent: 'center' }}
+                          onPress={() => makeLead(tile.sceneId)}>
+                          <Text style={styles.chartLinkText}>Make lead</Text>
+                        </Pressable>}
                       <Pressable accessibilityRole="button" accessibilityLabel={`Manage image ${index + 1}`} onPress={() => Alert.alert('Vision image', undefined, [
-                        { text: 'Make primary', onPress: () => reorder([tile.sceneId, ...boardTiles.filter(t => t.sceneId !== tile.sceneId).map(t => t.sceneId)]) },
                         // DEFERRED: Replace locks at Seal (decision Oct 2026); remove + add remains.
                         ...(canGenerateMore && tile.sourceType === 'AI_GENERATED' ? [{ text: 'Regenerate', onPress: () => onRegenerate(tile.sceneId) }] : []),
                         { text: 'Remove', style: 'destructive', onPress: () => remove(tile.sceneId) },
@@ -611,14 +668,25 @@ export function V2SavedVision({
         }}
         onClose={() => setCaptionSceneId(null)}
       /> : null}
-      <ScreenTeaching screen="vision" queue={teachingQueue} reducedMotion={reduceMotion} targets={{ 'vision.second': { getRect: getTeachingPhotoRect } }} />
+      {!leadTip && <ScreenTeaching screen="vision" queue={teachingQueue} reducedMotion={reduceMotion} targets={{}} />}
       <VisionAddSheet visible={addSheetOpen} onClose={closeAddSheet} onChoose={chooseAdd} />
       {menuOpen && mode === 'view' && (
         <>
           <Pressable testID="vision-menu-dismiss" style={StyleSheet.absoluteFill} accessible={false} onPress={() => setMenuOpen(false)} />
           <View accessibilityViewIsModal style={[styles.menu, { top: insets.top + 50 }]}>
             {onShare ? <Pressable accessibilityRole="button" accessibilityLabel="Share Vision"
-              onPress={() => { setMenuOpen(false); onShare(); }} style={styles.menuItem}>
+              onPress={() => {
+                setMenuOpen(false);
+                onShare({
+                  layout: previewLayout ?? boardLayout ?? 'CLASSIC',
+                  width: boardWidth,
+                  tiles: arrangement ? boardTiles.map(tile => ({
+                    ...tile,
+                    slotIndex: arrangement.slotMap.indexOf(tile.sceneId),
+                    focal: arrangement.focals[tile.sceneId] ?? null,
+                  })) : boardTiles,
+                });
+              }} style={styles.menuItem}>
               <Text style={styles.chartLinkText}>Share Vision</Text>
             </Pressable> : null}
             <Pressable accessibilityRole="button" accessibilityLabel="Edit Vision" onPress={() => { setMenuOpen(false); setMode('edit'); }} style={styles.menuItem}>

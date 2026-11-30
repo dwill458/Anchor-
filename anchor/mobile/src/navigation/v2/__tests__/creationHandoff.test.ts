@@ -86,6 +86,15 @@ describe('handOffToHome', () => {
     expect(navigation.setOptions).toHaveBeenCalledWith({ animation: 'none', gestureEnabled: false });
   });
 
+  it('marks the successful arrival of a second active anchor, including a remapped local id', () => {
+    mockAnchors.push({ id: 'existing' }, { id: 'server-2', localId: handoff.anchorId });
+    prepareHomeArrival(handoff);
+    expect(useHomeArrivalStore.getState().arrival?.secondAnchorCreated).toBe(true);
+    mockAnchors.push({ id: 'third' });
+    prepareHomeArrival(handoff);
+    expect(useHomeArrivalStore.getState().arrival?.secondAnchorCreated).toBe(false);
+  });
+
   it('accepts a Home measurement that lands after Home stopped waiting', () => {
     const { markRect: _unused, ...saved } = handoff;
     const id = prepareHomeArrival(saved);

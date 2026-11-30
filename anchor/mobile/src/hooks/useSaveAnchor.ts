@@ -226,6 +226,25 @@ export function useSaveAnchor(input: SaveAnchorInput, routing: SaveAnchorRouting
       return { status: 'blocked' };
     }
 
+    // The server rejects an Anchor with no letters (400 "distilledLetters: Array must contain at
+    // least 1 element"). That input is an unfinished or unbuildable structure, not a retryable
+    // network failure, so stop here rather than re-POSTing it on every tap or foreground.
+    const hasLetters = Array.isArray(distilledLetters) && distilledLetters.length > 0;
+    const hasStructure = typeof baseSigilSvg === 'string' && baseSigilSvg.trim().length > 0;
+    if (!hasLetters || !hasStructure) {
+      logger.warn('[AnchorReveal] Save blocked: Anchor structure is not ready', {
+        has_letters: hasLetters,
+        has_structure: hasStructure,
+      });
+      FrictionAnalytics.flowError('anchor_creation', 'anchor_reveal', 'structure_not_ready', {
+        category,
+        has_letters: hasLetters,
+        has_structure: hasStructure,
+      });
+      Alert.alert('Your Anchor is not ready yet', 'Give it a moment to finish forming, then try again.');
+      return { status: 'blocked' };
+    }
+
     creationInFlightRef.current = true;
     setIsSaving(true);
 

@@ -63,7 +63,7 @@ import { discoverGuidance, guidanceCoordinator, requestGuidance } from '@/hooks/
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
 import { DETAILS_BEATS_PER_VISIT, detailsTeachingBeats } from '@/hooks/v2/teaching/detailsTeaching';
-import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
+import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
 import { useDevThreadStrengthStore, useThreadStrengthPreview } from '@/stores/devThreadStrengthStore';
 import { measureTeachingTarget, scrollToTarget, waitForScrollSettle } from '@/components/v2/teaching/scrollToTarget';
 
@@ -728,6 +728,8 @@ export function V2AnchorDetailsScreen() {
   const exportActions = useAnchorExportActions(anchor, {
     visionImageUrl: visionTile?.imageUrl ?? null,
     visionTiles: vision.tiles,
+    visionBoardLayout: vision.vision?.boardLayout ?? undefined,
+    visionLayoutWidth: width - 24,
     visionNotes: vision.state.state === 'ready' ? vision.state.raw.notes ?? [] : [],
     visionAnnotation: vision.vision?.title ?? null,
     stateLabel: typeof shareStateValue === 'number' ? threadQualitativeLabel(shareStateValue, false) : null,
@@ -1244,6 +1246,8 @@ export function V2AnchorDetailsScreen() {
                   onEditVision={() => openVision({ edit: true })}
                   onRetry={vision.refresh}
                 />
+                {teachingQueue.ready && teachingQueue.steps[0] === 'details.vision' && <InlineTeaching
+                  beat="details.vision" queue={teachingQueue} reveal={() => getTeachingRect(visionTeachingRef)} />}
                 </View>
 
                 <View ref={chartTeachingRef} collapsable={false}>
@@ -1255,6 +1259,8 @@ export function V2AnchorDetailsScreen() {
                   onRetry={anchorChart.refresh}
                   onOpenChart={openChart}
                 />
+                {teachingQueue.ready && teachingQueue.steps[0] === 'details.chart' && <InlineTeaching
+                  beat="details.chart" queue={teachingQueue} reveal={() => getTeachingRect(chartTeachingRef)} />}
                 </View>
 
                 <RecentPractice entries={detail.recentPractice} onViewAll={openProgress} />
@@ -1300,10 +1306,6 @@ export function V2AnchorDetailsScreen() {
         </Animated.View>
 
         <ThreadStrengthExplainerSheet visible={explainerOpen} onClose={() => setExplainerOpen(false)} strength={threadValue} accentColor={accent} />
-        <ScreenTeaching screen="details" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
-          'details.vision': { getRect: () => getTeachingRect(visionTeachingRef), ring: false },
-          'details.chart': { getRect: () => getTeachingRect(chartTeachingRef), ring: false },
-        }} />
         <AnchorOptionsMenu
           visible={menuOpen}
           onClose={() => setMenuOpen(false)}

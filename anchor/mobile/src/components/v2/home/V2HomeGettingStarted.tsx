@@ -12,6 +12,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 
 export type V2HomeGettingStartedProps = {
   visible: boolean;
+  anchorName?: string;
   steps: GettingStartedStepState[];
   completedCount: number;
   totalCount: number;
@@ -72,6 +73,7 @@ function RingDot({ filled, reduceMotion }: { filled: boolean; reduceMotion?: boo
 
 function V2HomeGettingStartedComponent({
   visible,
+  anchorName,
   steps,
   completedCount,
   totalCount,
@@ -131,6 +133,7 @@ function V2HomeGettingStartedComponent({
           </View>
         ) : (
           <View testID="v2-getting-started-steps" style={styles.steps}>
+            {anchorName ? <Text style={styles.stepDesc} numberOfLines={2}>Selected anchor · {anchorName}</Text> : null}
             {steps.map(step => (
               <Pressable
                 key={step.id}
@@ -154,7 +157,7 @@ function V2HomeGettingStartedComponent({
                   </Text>
                 ) : (
                   <View testID={`v2-getting-started-show-me-${step.id}`} style={styles.showMePill}>
-                    <Text style={styles.showMeText}>{GETTING_STARTED_COPY.actions.showMe}</Text>
+                    <Text style={styles.showMeText}>{GETTING_STARTED_COPY.actions.step[step.id]}</Text>
                   </View>
                 )}
               </Pressable>

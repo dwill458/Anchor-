@@ -42,10 +42,11 @@ import { GUIDANCE_REGISTRY } from '@/constants/v2/guidanceRegistry';
 import { discoverGuidance, guidanceCoordinator } from '@/hooks/v2/guidance/guidanceRuntime';
 import { beginGuidanceAction } from '@/hooks/v2/guidance/guidanceActions';
 import { useGettingStarted } from '@/hooks/v2/guidance/useGettingStarted';
-import { GETTING_STARTED_COPY } from '@/constants/v2/gettingStartedCopy';
+import { GETTING_STARTED_COPY, type GettingStartedStepId } from '@/constants/v2/gettingStartedCopy';
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
 import { homeTeachingBeats } from '@/hooks/v2/teaching/homeTeaching';
+import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
 import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
 import { measureTeachingTarget, scrollToTarget } from '@/components/v2/teaching/scrollToTarget';
 import { VisionHomeReturnSkip, useVisionHomeReturn } from './visionHomeReturn';
@@ -127,7 +128,7 @@ export function V2HomeScreen() {
   const teachingAccountId = useAuthStore(state => state.user?.id ?? null);
   const teachingFocus = useTeachingFocus();
   const celebrationActive = useCelebrationActive();
-  const hasCompletedPractice = useSessionStore(state => state.sessionLog.length > 0);
+  const hasCompletedPractice = useSessionStore(state => state.sessionLog.length > 0 || state.practiceHistory.length > 0 || state.totalSessionsCount > 0);
   const todayTeachingRef = useRef<ViewInstance>(null);
   const anchorTeachingRef = useRef<ViewInstance>(null);
   const [teachingTargetRevision, setTeachingTargetRevision] = useState(0);
@@ -137,7 +138,7 @@ export function V2HomeScreen() {
   const chartTeachingRef = useRef<ViewInstance>(null);
   const threadTeachingRef = useRef<ViewInstance>(null);
   const createAnchorTeachingRef = useRef<ViewInstance>(null);
-  const carouselTeachingRef = useRef<ViewInstance>(null);
+
   const scrollViewportRef = useRef<ViewInstance>(null);
   const teachingScrollSize = useRef({ content: 0, viewport: 0 });
   const teachingScrollActive = useSharedValue(false);
@@ -515,11 +516,24 @@ export function V2HomeScreen() {
     const def = GUIDANCE_REGISTRY.find(item => item.id === requestedId);
     return def?.beat ?? null;
   }, [requestedId]);
+  const [switchLesson, setSwitchLesson] = useState<{ anchorId: string; account: typeof teachingAccountId } | null>(null);
+  const currentArrival = arrival.arrival;
+  useEffect(() => {
+    if (currentArrival?.secondAnchorCreated && currentArrival.phase === 'arriving') {
+      discoverGuidance(teachingAccountId ?? 'guest', 'anchor.second_created');
+      setSwitchLesson({ anchorId: currentArrival.anchorId, account: teachingAccountId });
+    }
+  }, [currentArrival, teachingAccountId]);
+  useEffect(() => {
+    if (!teachingFocus.isFocused || carouselMoving) setSwitchLesson(null);
+  }, [teachingFocus.isFocused, carouselMoving]);
+  const secondAnchorArrival = Boolean(switchLesson && switchLesson.account === teachingAccountId &&
+    (selectedId === switchLesson.anchorId || model.selectedAnchor?.localId === switchLesson.anchorId));
   const eligibleTeaching = homeTeachingBeats({ hasAnchor: Boolean(selectedId), todayReady: todayForDisplay.state === 'ready',
     doneToday: todayForDisplay.state === 'ready' && Boolean(todayForDisplay.doneToday),
     mode: todayForDisplay.state === 'ready' ? todayForDisplay.mode : undefined, hasCompletedPractice,
-    hasVision, anchorCount: model.anchorList.length, requestedBeat });
-  const firstTodayTeachingReady = homeTeachingAvailable && teachingTargetRevision > 0 && !hasCompletedPractice &&
+    hasVision, progressAvailable: model.progress.state !== 'none', anchorCount: model.anchorList.length, secondAnchorArrival, requestedBeat });
+  const firstTodayTeachingReady = !secondAnchorArrival && homeTeachingAvailable && teachingTargetRevision > 0 && !hasCompletedPractice &&
     todayForDisplay.state === 'ready' && !todayForDisplay.doneToday && todayForDisplay.mode !== 'release';
   const teachingQueue = useTeachingQueue({ screenId: 'home', accountId: teachingAccountId, contextKey: selectedId ?? undefined, targetRevision: teachingTargetRevision,
     eligible: homeIsIdle
@@ -533,9 +547,6 @@ export function V2HomeScreen() {
   const [gettingStartedToast, setGettingStartedToast] = useState(false);
   const gettingStartedToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (gettingStartedToastTimer.current) clearTimeout(gettingStartedToastTimer.current); }, []);
-  const handleScrollToToday = useCallback(() => {
-    void scrollToTarget(todayTeachingRef, elastic.scrollRef, () => ({ y: elastic.scrollY.value, max: elastic.maxScroll.value, viewportTop: 0 }), reduceMotion);
-  }, [elastic.maxScroll, elastic.scrollRef, elastic.scrollY, reduceMotion]);
   const gettingStarted = useGettingStarted({
     accountId: teachingAccountId,
     activeAnchorIds,
@@ -543,7 +554,6 @@ export function V2HomeScreen() {
     hasChartOnSelected: hasChart,
     recommendedDurationSeconds,
     isFocused: teachingFocus.isFocused,
-    onScrollToToday: handleScrollToToday,
   });
   const handleDismissGettingStarted = useCallback(() => {
     gettingStarted.dismiss();
@@ -552,14 +562,21 @@ export function V2HomeScreen() {
     gettingStartedToastTimer.current = setTimeout(() => setGettingStartedToast(false), 3200);
   }, [gettingStarted]);
   const anchorBubbleActive = teachingQueue.ready && (teachingQueue.steps.includes('home.anchor') || teachingQueue.steps.includes('home.glow'));
-  const getTeachingRect = useCallback(async (target: React.RefObject<ViewInstance | null>) => {
+  const getTeachingRect = useCallback(async (target: React.RefObject<ViewInstance | null>, keepVisible = false) => {
     teachingScrollActive.value = true;
     try {
       const viewport = await measureTeachingTarget(scrollViewportRef.current);
+      if (keepVisible && viewport) {
+        const rect = await measureTeachingTarget(target.current);
+        if (rect && rect.y >= viewport.y + 8 && rect.y + rect.height + 96 <= viewport.y + viewport.height) return rect;
+      }
       return await scrollToTarget(target, elastic.scrollRef, () => ({ y: elastic.scrollY.value, max: elastic.maxScroll.value, viewportTop: viewport?.y ?? 0 }), reduceMotion);
     } finally { teachingScrollActive.value = false; }
   }, [elastic.scrollRef, elastic.scrollY, elastic.maxScroll, reduceMotion, teachingScrollActive]);
 
+  const activeTip = teachingQueue.ready ? teachingQueue.steps[0] : undefined;
+  const heroTip = activeTip === 'home.glow' || activeTip === 'home.swipe' || activeTip === 'home.thread' ? activeTip : undefined;
+  const inlineProgress = activeTip === 'home.progress' && !hasVision;
   const handleOpenActive = useCallback(
     (anchorId: string, source?: AnchorWindowRect) => {
       const anchor = model.anchorList.find((item) => item.anchor.id === anchorId)?.anchor;
@@ -651,6 +668,21 @@ export function V2HomeScreen() {
     track('v2_home_chart_tapped');
     if (selectedId) intents.onOpenChart(selectedId, chartCourseIdRef.current);
   }, [intents, selectedId]);
+
+  const openChecklistStep = (step: GettingStartedStepId) => {
+    gettingStarted.showMe(step, () => {
+      if (teachingQueue.ready) teachingQueue.dismiss(teachingQueue.steps, 'navigation');
+      const actions = {
+        practice: todayForDisplay.state === 'ready' ? handleBeginToday : handleOpenAllPractices,
+        progress: handleOpenProgress,
+        anchor: () => { if (selectedId) handleOpenActive(selectedId); },
+        vision: handleOpenVision,
+        chart: () => { if (selectedId) intents.onOpenChart(selectedId); },
+        another: handleCreateAnchor,
+      };
+      actions[step]();
+    });
+  };
 
   const header = (
     <View style={[styles.headerInset, { paddingHorizontal: gutter }]}>
@@ -750,8 +782,15 @@ export function V2HomeScreen() {
               testID="v2-home-hero"
               teachingThreadRef={threadTeachingRef}
               teachingAnchorRef={anchorTeachingRef}
-              teachingCarouselRef={carouselTeachingRef}
-              showTapAnchorChip={gettingStarted.anchorStepIncomplete && !anchorBubbleActive}
+              tipPosition={heroTip === 'home.thread' ? 'thread' : heroTip ? 'artwork' : undefined}
+              highlightRim={heroTip === 'home.glow'}
+              tip={heroTip ? <InlineTeaching key={heroTip} light beat={heroTip} queue={teachingQueue}
+                action={heroTip === 'home.swipe' ? { label: 'Switch anchor', onPress: () => {
+                  const other = model.anchorList.find(item => item.anchor.id !== selectedId);
+                  if (other) { setSwitchLesson(null); handleSelectAnchor(other.anchor.id); }
+                } } : undefined}
+                reveal={() => getTeachingRect(heroTip === 'home.thread' ? threadTeachingRef : anchorTeachingRef, true)} /> : undefined}
+              showTapAnchorChip={gettingStarted.anchorStepIncomplete && !anchorBubbleActive && !heroTip}
               anchors={model.anchorList}
               selectedIndex={model.selectedIndex}
               thread={model.thread}
@@ -805,12 +844,13 @@ export function V2HomeScreen() {
           </View>
           <V2HomeGettingStarted
             visible={gettingStarted.visible}
+            anchorName={model.selectedAnchor?.intentionText}
             steps={gettingStarted.steps}
             completedCount={gettingStarted.completedCount}
             totalCount={gettingStarted.totalCount}
             allComplete={gettingStarted.allComplete}
             reduceMotion={reduceMotion}
-            onShowMe={gettingStarted.showMe}
+            onShowMe={openChecklistStep}
             onDismiss={handleDismissGettingStarted}
           />
           <Animated.View style={contentVeilStyle}>
@@ -820,7 +860,9 @@ export function V2HomeScreen() {
           </View>
 
           {!hasVision ? <View ref={progressTeachingRef} collapsable={false}><V2HomeProgressSection progress={model.progress} thread={model.thread}
-            categoryColor={categoryColor} onOpenProgress={handleOpenProgress} /></View> : null}
+            categoryColor={categoryColor} onOpenProgress={handleOpenProgress} />
+            {inlineProgress && <InlineTeaching beat="home.progress" queue={teachingQueue} reveal={() => getTeachingRect(progressTeachingRef, true)} />}
+          </View> : null}
 
           <View ref={chartTeachingRef} collapsable={false}>
           <V2HomeChartSection
@@ -844,17 +886,13 @@ export function V2HomeScreen() {
       </View>
       </GestureDetector>
 
-      <ScreenTeaching screen="home" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
+      {!heroTip && !inlineProgress && <ScreenTeaching screen="home" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
         'home.today': { getRect: () => getTeachingRect(todayTeachingRef) },
-        'home.glow': { getRect: () => getTeachingRect(anchorTeachingRef), ring: false },
         'home.anchor': { getRect: () => getTeachingRect(anchorTeachingRef), ring: false },
-        'home.progress': { getRect: () => getTeachingRect(progressTeachingRef), ring: false },
         'home.vision': { getRect: () => getTeachingRect(visionTeachingRef) },
         'home.chart': { getRect: () => getTeachingRect(chartTeachingRef) },
-        'home.thread': { getRect: () => getTeachingRect(threadTeachingRef), ring: false },
         'home.create': { getRect: () => measureTeachingTarget(createAnchorTeachingRef.current), ring: false },
-        'home.swipe': { getRect: () => getTeachingRect(carouselTeachingRef), ring: false },
-      }} />
+      }} />}
       <V2ThreadEventModal
         bundle={threadEvents.presentable}
         visible={Boolean(threadEvents.presentable)}

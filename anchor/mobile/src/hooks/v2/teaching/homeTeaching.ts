@@ -8,7 +8,9 @@ export type HomeTeachingOptions = {
   mode?: V2PracticeMode;
   hasCompletedPractice: boolean;
   hasVision?: boolean;
+  progressAvailable?: boolean;
   anchorCount?: number;
+  secondAnchorArrival?: boolean;
   requestedBeat?: BeatId | null;
 };
 
@@ -19,15 +21,18 @@ export function homeTeachingBeats({
   mode,
   hasCompletedPractice,
   hasVision = false,
+  progressAvailable = true,
   anchorCount = 1,
   requestedBeat = null,
+  secondAnchorArrival = false,
 }: HomeTeachingOptions): BeatId[] {
   if (!hasAnchor) return [];
   const beats: BeatId[] = [];
-  if (requestedBeat) beats.push(requestedBeat);
+  if (secondAnchorArrival && anchorCount === 2) return ['home.swipe'];
+  if (requestedBeat && requestedBeat !== 'home.swipe') beats.push(requestedBeat);
   if (hasCompletedPractice) beats.push('home.glow');
   if (hasVision) beats.push('home.thread');
-  if (anchorCount >= 2) beats.push('home.swipe');
+  else if (hasCompletedPractice && progressAvailable) beats.push('home.progress');
   if (todayReady && !doneToday && mode !== 'release' && !hasCompletedPractice) beats.push('home.today');
   // DEFERRED: 'home.anchor' is no longer auto-eligible; the 'Tap your anchor' chip and Getting started card replace the spontaneous bubble.
   return [...new Set(beats)];

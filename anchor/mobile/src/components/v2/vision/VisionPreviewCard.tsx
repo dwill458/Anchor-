@@ -9,7 +9,7 @@ import { VISION_CAPTION_COLOR, VISION_CAPTION_FONTS, VISION_PHOTO, VISION_SHADOW
 import type { VisionEditorialTile } from './visionEditorialLayout';
 import {
   VISION_PREVIEW_PRINT_ASPECT,
-  VISION_PREVIEW_PRINT_LIMIT,
+  VISION_PROGRESS_THUMB_LIMIT,
   visionItemCountLabel,
   visionPreviewCaption,
   visionPreviewItemCount,
@@ -163,10 +163,9 @@ const PrintStage = memo(function PrintStage({ testID, photos, photoCount, width,
   /** Home: print positions follow the stage width and the side prints are spread out beside the featured one. */
   spread: boolean;
 }) {
-  const prints = photos.slice(0, VISION_PREVIEW_PRINT_LIMIT);
-  if (!prints.length) return null;
-  const slots = visionPrintSlots(prints.length, spread ? width : undefined);
-  const height = visionStageHeight(prints.length, spread ? width : undefined) * width;
+  if (!photos.length) return null;
+  const slots = visionPrintSlots(photos.length, spread ? width : undefined);
+  const height = visionStageHeight(photos.length, spread ? width : undefined) * width;
   return (
     <View testID={`${testID}-stage`} style={{ height }} onLayout={event => onWidth(Math.max(1, event.nativeEvent.layout.width))}>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -181,7 +180,7 @@ const PrintStage = memo(function PrintStage({ testID, photos, photoCount, width,
           </View>
         ))}
       </View>
-      {prints.map((photo, index) => {
+      {photos.map((photo, index) => {
         const slot = slots[index];
         return (
           <View key={photo.tile.id} style={{ position: 'absolute', left: slot.x * width, top: slot.y * width,
@@ -192,7 +191,7 @@ const PrintStage = memo(function PrintStage({ testID, photos, photoCount, width,
               aspectRatio={VISION_PREVIEW_PRINT_ASPECT}
               fit="cover"
               rotation={slot.rotation}
-              tape
+              tape={photoCount <= 3 || index === 0}
               tapeTone={index === 0 ? 'cream' : 'kraft'}
               seed={visionPreviewSeed(photoIdentity(photo.tile))}
               accessibilityLabel={`Vision photograph ${index + 1} of ${photoCount}`}
@@ -210,8 +209,8 @@ const PrintStage = memo(function PrintStage({ testID, photos, photoCount, width,
 const ProgressRow = memo(function ProgressRow({ testID, photos, photoCount, countLabel }: {
   testID: string; photos: ReturnType<typeof visionPreviewPhotos>; photoCount: number; countLabel: string;
 }) {
-  const thumbs = photos.slice(0, VISION_PREVIEW_PRINT_LIMIT);
-  const overflow = visionPreviewOverflow(photoCount, VISION_PREVIEW_PRINT_LIMIT);
+  const thumbs = photos.slice(0, VISION_PROGRESS_THUMB_LIMIT);
+  const overflow = visionPreviewOverflow(photoCount, VISION_PROGRESS_THUMB_LIMIT);
   return (
     <View style={styles.progressRow}>
       <View style={styles.progressCopy}>
