@@ -1,7 +1,7 @@
 import type { ThreadStrengthSensitivity } from '@/stores/settingsStore';
 
 export const THREAD_STRENGTH_CONSTANTS = {
-  activationBonus: 12,
+  firstPracticeStrength: 33,
   dailyReturnBonus: 1.5,
   pointsPerMinute: 1.35,
   dailyDurationCapSeconds: 600, // 10 minutes max earning
@@ -77,9 +77,6 @@ export function calculateOptimisticPracticeGain(
     };
   }
 
-  const activationBonus = params.isFirstPracticeEver
-    ? THREAD_STRENGTH_CONSTANTS.activationBonus
-    : 0;
   const dailyReturnBonus = params.isFirstSessionToday
     ? THREAD_STRENGTH_CONSTANTS.dailyReturnBonus
     : 0;
@@ -100,6 +97,9 @@ export function calculateOptimisticPracticeGain(
   const durationBonus =
     (deltaSeconds / 60) * THREAD_STRENGTH_CONSTANTS.pointsPerMinute;
 
+  const activationBonus = params.isFirstPracticeEver
+    ? roundToPrecision(THREAD_STRENGTH_CONSTANTS.firstPracticeStrength - dailyReturnBonus - durationBonus)
+    : 0;
   const grossDelta = activationBonus + dailyReturnBonus + durationBonus;
   const rawAfter = Math.min(
     THREAD_STRENGTH_CONSTANTS.maxStrength,

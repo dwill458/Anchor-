@@ -142,7 +142,7 @@ describe('PracticeCompletionService', () => {
       intentionText: 'Test anchor',
     } as any);
 
-    // First practice earns the activation and daily bonuses plus 10 seconds of duration credit.
+    // First practice starts at 33% and consumes its ten seconds of daily duration credit.
     const s1 = await PracticeCompletionService.completePracticeSession({
       sessionId: 'sess-1',
       accountId: 'account-ts-repeat',
@@ -158,9 +158,9 @@ describe('PracticeCompletionService', () => {
     }, { flushImmediately: false });
 
     expect(s1.record.threadStrengthBefore).toBe(0);
-    expect(s1.record.threadStrengthDelta).toBe(13.725);
-    expect(s1.record.threadStrengthAfter).toBe(13.725);
-    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(13.725);
+    expect(s1.record.threadStrengthDelta).toBe(33);
+    expect(s1.record.threadStrengthAfter).toBe(33);
+    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(33);
 
     // Repeat practice today earns duration credit only.
     const s2 = await PracticeCompletionService.completePracticeSession({
@@ -177,10 +177,10 @@ describe('PracticeCompletionService', () => {
       backgroundAudio: 'off',
     }, { flushImmediately: false });
 
-    expect(s2.record.threadStrengthBefore).toBe(13.725);
+    expect(s2.record.threadStrengthBefore).toBe(33);
     expect(s2.record.threadStrengthDelta).toBe(0.225);
-    expect(s2.record.threadStrengthAfter).toBe(13.95);
-    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(13.95);
+    expect(s2.record.threadStrengthAfter).toBe(33.225);
+    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(33.225);
 
     // Both minutes of this repeat practice are still eligible.
     const s3 = await PracticeCompletionService.completePracticeSession({
@@ -198,7 +198,7 @@ describe('PracticeCompletionService', () => {
     }, { flushImmediately: false });
 
     expect(s3.record.threadStrengthDelta).toBe(2.7);
-    expect(s3.record.threadStrengthAfter).toBe(16.65);
+    expect(s3.record.threadStrengthAfter).toBe(35.925);
 
     // Session 4: 500s session (already used 10 + 10 + 120 = 140s; 140 + 500 = 640s, capped at 600s, so 460s credited)
     const s4 = await PracticeCompletionService.completePracticeSession({

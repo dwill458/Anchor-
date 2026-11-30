@@ -49,9 +49,9 @@ export type AnchorThreadState = {
 };
 
 export const DAILY_RETURN_BONUS = 1.5;
-// Thread Strength 2.1: one-time bonus for the first eligible completed practice on an Anchor.
-export const ACTIVATION_BONUS = 12;
-export const THREAD_RULE_VERSION = 'v2.2-authoritative';
+const LEGACY_ACTIVATION_BONUS = 12;
+export const FIRST_PRACTICE_STRENGTH = 33;
+export const THREAD_RULE_VERSION = 'v2.3-authoritative';
 export const POINTS_PER_MINUTE = 1.35;
 export const DAILY_DURATION_CAP_SECONDS = 600; // 10 minutes max earning
 export const DAILY_DECAY = 3;
@@ -342,6 +342,7 @@ export function readLegacyBaseline(
 }
 
 export type ReplayMovement = {
+  activationBonus?: number;
   sessionId: string;
   practiceType: string;
   completedAt: Date;
@@ -433,9 +434,13 @@ export function replayThreadStrength(
     if (practiceType !== 'release') dailyFirstSessionAwarded.add(mDateKey);
     dailyEligibleSeconds.set(mDateKey, earning.newEligibleSecondsToday);
 
+    // Older activations stored a flat bonus. Keep that award when replaying their history.
+    const firstPracticeBonus = movement.activationBonus === LEGACY_ACTIVATION_BONUS
+      ? LEGACY_ACTIVATION_BONUS
+      : roundToPrecision(FIRST_PRACTICE_STRENGTH - earning.delta, 4);
     const activationBonus =
       practiceType !== 'release' && ctx.activationSessionId === movement.sessionId
-        ? ACTIVATION_BONUS
+        ? firstPracticeBonus
         : 0;
 
     const beforeStrength = strength !== null ? roundToPrecision(strength, 4) : 0;
@@ -960,7 +965,7 @@ export class ThreadStrengthService {
 
   calculateStrengthAtDate(
     _createdAt: Date,
-    movements: Array<{ practiceType: string; completedAt: Date; sessionId?: string }>,
+    movements: Array<{ practiceType: string; completedAt: Date; sessionId?: string; activationBonus?: number }>,
     targetDate: Date,
     restDays: readonly number[] = [],
     timeZone: string = 'UTC',
@@ -979,6 +984,7 @@ export class ThreadStrengthService {
       .filter(m => new Date(m.completedAt).getTime() <= targetDate.getTime())
       .map(m => ({
         sessionId: m.sessionId ?? '',
+        activationBonus: m.activationBonus,
         practiceType: m.practiceType,
         completedAt: new Date(m.completedAt),
       }))

@@ -22,7 +22,7 @@ describe('threadStrength utilities', () => {
   });
 
   describe('calculateOptimisticPracticeGain', () => {
-    it('awards activation bonus (12) + daily return bonus (1.5) + duration on first practice ever (10s)', () => {
+    it('starts a new Anchor at 33% after a ten-second practice', () => {
       const result = calculateOptimisticPracticeGain({
         currentStrength: null,
         practiceType: 'focus',
@@ -33,14 +33,14 @@ describe('threadStrength utilities', () => {
       });
 
       expect(result.beforeStrength).toBe(0);
-      expect(result.activationBonus).toBe(12);
-      expect(result.delta).toBe(13.725);
-      expect(result.afterStrength).toBe(13.725);
+      expect(result.activationBonus).toBe(31.275);
+      expect(result.delta).toBe(33);
+      expect(result.afterStrength).toBe(33);
     });
 
     it('awards only duration points on second 10s practice today without daily or activation bonus', () => {
       const result = calculateOptimisticPracticeGain({
-        currentStrength: 13.725,
+        currentStrength: 33,
         practiceType: 'focus',
         durationSeconds: 10,
         isFirstPracticeEver: false,
@@ -48,10 +48,10 @@ describe('threadStrength utilities', () => {
         priorEligibleSecondsToday: 10,
       });
 
-      expect(result.beforeStrength).toBe(13.725);
+      expect(result.beforeStrength).toBe(33);
       expect(result.activationBonus).toBe(0);
       expect(result.delta).toBe(0.225);
-      expect(result.afterStrength).toBe(13.95);
+      expect(result.afterStrength).toBe(33.225);
     });
 
     it('awards 2.7 points for a 2-minute repeat practice (120s)', () => {

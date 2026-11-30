@@ -24,7 +24,6 @@ jest.mock('../../../lib/prisma', () => ({ prisma: mockPrisma }));
 import {
   ThreadStrengthService,
   replayThreadStrength,
-  ACTIVATION_BONUS,
   ReplayMovement,
   LegacyBaseline,
 } from '../ThreadStrengthService';
@@ -56,17 +55,18 @@ function simulateDaily(seconds: number, days: number) {
 }
 
 describe('Thread Strength 2.1 — activation bonus', () => {
-  it.each([
-    [10, 13.725],
-    [30, 14.175],
-    [60, 14.85],
-    [180, 17.55],
-    [300, 20.25],
-    [600, 27],
-  ])('first %is practice lands at %f', (seconds, expected) => {
-    const { steps } = simulateDaily(seconds, 1);
-    expect(steps[0].afterStrength).toBeCloseTo(expected, 3);
-    expect(steps[0].activationBonus).toBe(ACTIVATION_BONUS);
+  it.each([10, 30, 60, 180, 300, 600, 1200])('starts at exactly 33 after a %is practice', seconds => {
+    expect(simulateDaily(seconds, 1).steps[0].afterStrength).toBe(33);
+  });
+
+  it('preserves an existing Anchor activation when reading its strength', () => {
+    const completedAt = new Date('2026-01-01T12:00:00Z');
+    const strength = new ThreadStrengthService().calculateStrengthAtDate(
+      completedAt, [{ sessionId: 'old', completedAt, practiceType: 'focus', activationBonus: 12 }],
+      completedAt, [], 'UTC', undefined, new Map([['old', 60]]), 'balanced', null,
+      { activationSessionId: 'old' },
+    );
+    expect(strength).toBe(14.85);
   });
 
   it('second practice does not award activation again', () => {
@@ -106,15 +106,15 @@ describe('Thread Strength 2.1 — activation bonus', () => {
       sensitivity: 'balanced',
       activationSessionId: 'x0',
     });
-    expect(strength).toBe(27);
+    expect(strength).toBe(39.75);
   });
 
   it.each([
-    [10, 52],
-    [30, 41],
-    [60, 31],
-    [180, 16],
-    [300, 11],
+    [10, 40],
+    [30, 32],
+    [60, 25],
+    [180, 14],
+    [300, 10],
     [600, 6],
   ])('%is/day reaches 100 on day %i and never exceeds 100', (seconds, expectedDay) => {
     const reached = (d: number) => simulateDaily(seconds, d).strength ?? 0;
@@ -320,16 +320,16 @@ describe('Thread Strength 2.1 — transactional activation', () => {
     });
   });
 
-  it('awards +12 on the first completed practice and persists the activation state', async () => {
+  it('reaches 33% on the first completed practice and persists the activation state', async () => {
     const movement = await service.calculatePracticeCompletion(input);
-    expect(movement.afterStrength).toBe(14.85);
-    expect(movement.activationBonus).toBe(12);
+    expect(movement.afterStrength).toBe(33);
+    expect(movement.activationBonus).toBe(30.15);
     expect(mockTx.threadV2State.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           activationStatus: 'awarded',
           activationSessionId: 'session-1',
-          strength: 14.85,
+          strength: 33,
         }),
       })
     );

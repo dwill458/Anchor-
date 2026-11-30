@@ -3,7 +3,7 @@ import { THREAD_STRENGTH_CONSTANTS } from '@/utils/threadStrength';
 
 /** Scoring values shown in the Thread Strength explainer. */
 export const THREAD_STRENGTH_RULES = {
-  activationBonus: THREAD_STRENGTH_CONSTANTS.activationBonus,
+  firstPracticeStrength: THREAD_STRENGTH_CONSTANTS.firstPracticeStrength,
   dailyReturnBonus: THREAD_STRENGTH_CONSTANTS.dailyReturnBonus,
   pointsPerMinute: THREAD_STRENGTH_CONSTANTS.pointsPerMinute,
   dailyDurationCapMinutes: THREAD_STRENGTH_CONSTANTS.dailyDurationCapSeconds / 60,

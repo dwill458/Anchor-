@@ -51,11 +51,11 @@ describe('ThreadStrengthExplainerSheet', () => {
     expect(getByText(sensitivity[0].toUpperCase() + sensitivity.slice(1) + '.', { exact: false })).toBeTruthy();
   });
 
-  it('reveals the exact rules, including that the +12 bonus is once only', () => {
+  it('reveals the exact rules, including that the first practice starts at 33%', () => {
     const { getByTestId, queryByTestId, getByText } = render(<ThreadStrengthExplainerSheet visible onClose={jest.fn()} strength={40} />);
     expect(queryByTestId('thread-strength-explainer-sheet-rules')).toBeNull();
     fireEvent.press(getByTestId('thread-strength-explainer-sheet-rules-toggle'));
-    expect(getByText(/First eligible practice on a new Anchor: \+12 bonus, once only\./)).toBeTruthy();
+    expect(getByText(/Your first eligible practice brings a new Anchor to 33% Thread Strength\./)).toBeTruthy();
     expect(getByText(/First completed practice each day: \+1\.5\./)).toBeTruthy();
     expect(getByText(/Each eligible minute: \+1\.35\./)).toBeTruthy();
     expect(getByText(/up to 10 minutes/)).toBeTruthy();
