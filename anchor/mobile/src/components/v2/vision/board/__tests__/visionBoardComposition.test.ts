@@ -52,6 +52,24 @@ describe('shared Vision board composition', () => {
     expect(input.map(p => p.sceneId)).toEqual(['p0', 'p1']);
   });
 
+  it('keeps the Classic canvas, photos, Anchor and other notes fixed when a note moves', () => {
+    const input = { tiles: tiles(4, 'A lovely caption here'), width: 366 };
+    const fixed = { ...note, id: 'fixed' };
+    const composeAt = (x: number, y: number) => composeVisionBoard({
+      ...input, notes: [fixed, { ...note, presentation: { ...note.presentation, x, y } }],
+    });
+    const before = composeAt(.2, .2);
+    for (const [x, y] of [[.8, .65], [.4, .75], [.5, .93]]) {
+      const after = composeAt(x, y);
+      expect(after.size).toEqual(before.size);
+      expect(after.layout.card).toEqual(before.layout.card);
+      expect(after.layout.photos.map(p => toSceneRect(p, after.size)))
+        .toEqual(before.layout.photos.map(p => toSceneRect(p, before.size)));
+      expect(after.notes[0]).toEqual(before.notes[0]);
+      expect(unprojectClassicNote(after.notes[1].presentation, after).y).toBeCloseTo(y);
+    }
+  });
+
   it('limits row shifts on boards with notes to avoid excessive vertical space', () => {
     const fourTiles = tiles(4, 'A lovely caption here');
     const note1: VisionNote = {

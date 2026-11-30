@@ -363,7 +363,7 @@ export function VisionBoard({
   }, [onAddImage]);
   // D6: in Classic's rest view the next empty slot (two while the board holds one photo) is drawn as a pencil frame with a spark.
   const ghosts = useMemo(() => {
-    if (boardLayout !== 'CLASSIC' || !sharedComposition || !slotMap || !onAddImage || arranging || focus || dragging || count === 0 || count >= 8) return [];
+    if (boardLayout !== 'CLASSIC' || !sharedComposition || !slotMap || !onAddImage || arranging || focus || count === 0 || count >= 8) return [];
     // A ghost keeps its slot's x and size but never sits on a print, its caption paper, or the Anchor:
     // a hero band or the corner disc can reach into the next row's empty slots, so the frame steps below them.
     const blockers: SceneRect[] = layout.photos.flatMap((photo, slot) => {
@@ -385,7 +385,7 @@ export function VisionBoard({
       }
       return { slot, rect, prompt: SPARK_SUGGESTIONS[(slot + SPARK_SUGGESTIONS.length - 1) % SPARK_SUGGESTIONS.length] };
     }).filter((ghost): ghost is NonNullable<typeof ghost> => Boolean(ghost));
-  }, [boardLayout, sharedComposition, slotMap, onAddImage, arranging, focus, dragging, count, empty, layout.photos, layout.card, viewport]);
+  }, [boardLayout, sharedComposition, slotMap, onAddImage, arranging, focus, count, empty, layout.photos, layout.card, viewport]);
   // Ghosts below the board extend only the scroll content: the composition, and the notes placed against it, keep their height.
   const ghostExtra = ghosts.reduce((extra, ghost) => Math.max(extra, ghost.rect.y + ghost.rect.height + spacing[4] - viewport.height), 0);
   const moveFocused = useCallback((sceneId: string) => { setFocus(null); setArrange({ kind: 'move', sceneId }); }, []);
@@ -486,7 +486,7 @@ export function VisionBoard({
         />
       </Animated.View>
 
-      {ghosts.map(ghost => (
+      {!dragging && ghosts.map(ghost => (
         <Pressable key={ghost.slot} testID={`${testID}-ghost-${ghost.slot}`} accessibilityRole="button" accessibilityLabel={`Add a picture here: ${ghost.prompt}`}
           onPress={() => { v2Haptics.selection(); onAddImage?.({ slot: ghost.slot, prompt: ghost.prompt }); }}
           style={({ pressed }) => [styles.ghost, { left: ghost.rect.x, top: ghost.rect.y, width: ghost.rect.width, height: ghost.rect.height,

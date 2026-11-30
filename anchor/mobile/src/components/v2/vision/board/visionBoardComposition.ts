@@ -296,7 +296,8 @@ export function composeVisionBoard(input: Input) {
           );
       return shifts[4];
     };
-    for (let pass = 0; pass < 60; pass++) {
+    const placeCaptions = (noteObstacles: ReturnType<typeof bounds>[] = []) => {
+      const fixedRows = noteObstacles.length > 0;
       let push = -1;
       const placed: ReturnType<typeof bounds>[] = [];
       for (let i = 0; i < 8; i++) {
@@ -305,7 +306,6 @@ export function composeVisionBoard(input: Input) {
         if (!slotMap[i] || !initial) continue;
         const p = { ...original, y: original.y + shifts[ROW[i]] },
           h = p.width / p.aspectRatio;
-        const movableNotes = new Set<ReturnType<typeof bounds>>();
         const seal = card.width * VISION_BOARD_PAPER_MARK_SCALE;
         const obstacles = photos
           .flatMap((other, j) =>
@@ -336,28 +336,12 @@ export function composeVisionBoard(input: Input) {
             ],
             placed.map((rect) => ({ rect, row: -1 })),
           )
-          .concat(
-            notes
-              .filter((note) => !note.isArchived)
-              .map((note) => {
-                const n = note.presentation,
-                  y = n.y * noteRatio;
-                const rect = bounds(
-                    n.x,
-                    y + noteShift(y),
-                    n.width * n.scale,
-                    n.height * noteRatio * n.scale,
-                    n.rotation,
-                  );
-                if (ROW[i] < 4 && y >= ROW_Y[ROW[i]] + 0.35 * (ROW_Y[ROW[i] + 1] - ROW_Y[ROW[i]])) movableNotes.add(rect);
-                return { rect, row: -1 };
-              }),
-          );
+          .concat(noteObstacles.map(rect => ({ rect, row: -1 })));
         const currentBounds = localBounds(p, initial);
         const initialHits = obstacles.filter((o) =>
           intersects(o.rect, currentBounds),
         );
-        if (initial.kind === 'band' && !initialHits.length) {
+        if ((initial.kind === 'band' || fixedRows) && !initialHits.length) {
           placed.push(currentBounds);
           continue;
         }
@@ -371,7 +355,8 @@ export function composeVisionBoard(input: Input) {
               score: number;
             }
           | undefined;
-        for (const fraction of [0.78, 0.64, 0.52]) {
+        const fractions = fixedRows && i === 0 ? [0.78, 0.64, 0.52, 0.38] : [0.78, 0.64, 0.52];
+        for (const fraction of fractions) {
           const variant = captions(i, p.width, h, 'torn', fraction)!;
           const positions = [
             h + variant.height * 0.5 - 0.012,
@@ -399,17 +384,17 @@ export function composeVisionBoard(input: Input) {
               };
               const rect = localBounds(p, candidate);
               const hits = obstacles.filter((o) => intersects(o.rect, rect));
-              // Covering the photograph is heavily penalized: it must never beat pushing rows/notes down.
+              // Prefer the paper band unless covering part of the photo clears a collision.
               const covered = Math.min(1, Math.max(0, h - candidate.top) / candidate.height);
               const hitCost = hits.reduce(
-                (sum, o) => sum + (o.row > ROW[i] || movableNotes.has(o.rect) ? 1 : 50),
+                (sum, o) => sum + (!fixedRows && o.row > ROW[i] ? 1 : 50),
                 0,
               );
               const coverCost = covered > 0.35 ? 15 + covered * 5 : covered * 0.5;
               const score =
                 coverCost +
                 hitCost +
-                (rect.left < 0 || rect.right > 1 || rect.top < 0 ? 100 : 0);
+                (rect.left < 0 || rect.right > 1 || rect.top < 0 || (fixedRows && rect.bottom > ratio) ? 100 : 0);
               if (!best || score < best.score)
                 best = { caption: candidate, rect, hits, score };
               if (score === 0) break;
@@ -421,29 +406,28 @@ export function composeVisionBoard(input: Input) {
         if (best) {
           original.caption = best.caption;
           placed.push(best.rect);
-          // Only grow for a note when every available position remains blocked;
-          // prefer existing clear caption positions before changing row spacing.
-          const blockedByMovableNotes =
-            best.hits.length > 0 && best.hits.some((o) => movableNotes.has(o.rect));
-          const hitsBelow = best.hits.some((o) => o.row > ROW[i]);
-          if (hitsBelow || blockedByMovableNotes)
+          if (!fixedRows && best.hits.some(o => o.row > ROW[i]))
             push = push < 0 ? ROW[i] : Math.min(push, ROW[i]);
         }
       }
+      return push;
+    };
+    for (let pass = 0; pass < 60; pass++) {
+      const push = placeCaptions();
       if (push < 0) break;
       for (let row = push + 1; row < 5; row++) shifts[row] += 0.04;
     }
-    photos = photos.map((p, i) => ({ ...p, y: p.y + shifts[ROW[i]] }));
+    const settledPhotos = photos.map((p, i) => ({ ...p, y: p.y + shifts[ROW[i]] }));
     // DEFERRED: card.y += shifts[1]; (Classic's Anchor now belongs to the hero's row, which never shifts)
     // The hero's corner is the band's foot only when the band survived; a label fallback leaves it on the window's edge.
-    const settledHero = photos[0];
+    const settledHero = settledPhotos[0];
     card = { ...card, y: settledHero.y + settledHero.width / settledHero.aspectRatio / 2
       + (settledHero.caption?.kind === 'band' ? settledHero.caption.extra : 0) };
-    const hasCaption = photos.some((p, i) => p.caption && slotMap[i]);
+    const hasCaption = settledPhotos.some((p, i) => p.caption && slotMap[i]);
     if (hasCaption)
       ratio = Math.max(
         baseRatio,
-        ...photos
+        ...settledPhotos
           .filter((_, i) => slotMap[i] || reserve)
           .flatMap((p) => [
             printBounds(
@@ -458,6 +442,16 @@ export function composeVisionBoard(input: Input) {
           ]),
       );
 
+    // Notes can move captions within the settled rows, but never resize the canvas or push prints.
+    const noteObstacles = notes.filter(n => !n.isArchived).map(({ presentation: n }) => {
+      const y = n.y * noteRatio;
+      return bounds(n.x, y + noteShift(y), n.width * n.scale, n.height * noteRatio * n.scale, n.rotation);
+    });
+    if (noteObstacles.length) {
+      ratio = Math.max(ratio, noteRatio + noteShift(noteRatio) + 0.05);
+      placeCaptions(noteObstacles);
+    }
+    photos = settledPhotos.map((p, i) => ({ ...p, caption: photos[i].caption }));
   } else {
     let y = boardLayout === 'EDITORIAL' ? 0.03 : 0.04;
     let sealPlaced = false;
@@ -661,19 +655,11 @@ export function composeVisionBoard(input: Input) {
         scale: p.scale,
         layerOrder: p.layerOrder,
       };
-      placedNoteBounds.push(
-        bounds(geometry.x, geometry.y, w * p.scale, h * p.scale, rotation),
-      );
+      const noteBounds = bounds(geometry.x, geometry.y, w * p.scale, h * p.scale, rotation);
+      placedNoteBounds.push(noteBounds);
+      ratio = Math.max(ratio, noteBounds.bottom + 0.05);
       return { ...note, presentation: { ...p, ...geometry } };
     });
-  for (const n of projectedNotes) {
-    const p = n.presentation;
-    ratio = Math.max(
-      ratio,
-      bounds(p.x, p.y, p.width * p.scale, p.height * p.scale, p.rotation)
-        .bottom + 0.05,
-    );
-  }
   const layout: BoardLayout = {
     count: 8,
     photos: photos.map((p) => ({ ...p, y: p.y / ratio })),
