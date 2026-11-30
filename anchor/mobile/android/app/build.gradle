@@ -117,13 +117,13 @@ android {
         }
         minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion 36
-        versionCode 51
+        versionCode 52
         if (isExpo58Qa) {
             versionCode 1
         } else if (isSqlCipherProductionQa) {
             versionCode (System.getenv('ANCHOR_SQLCIPHER_VERSION_CODE') ?: '42').toInteger()
         }
-        versionName "2.0.0"
+        versionName "2.0.1"
         resValue "string", "app_name", isExpo58Qa ? "Anchor Expo 58 QA" : (isSqlCipherProductionQa ? "Anchor 2.0 SQLCipher QA" : "Anchor: Visual Goal Setting")
         def updateRuntime = "2.0"
         if (isExpo58Qa) {
@@ -133,7 +133,7 @@ android {
         } else if (hasStoreSqlCipherRuntime) {
             updateRuntime = "2.0-android-sqlcipher-v1"
         }
-        resValue "string", "expo_runtime_version", updateRuntime
+        resValue "string", "anchor_updates_runtime", updateRuntime
         resValue "bool", "expo_updates_enabled", System.getenv('ANCHOR_SQLCIPHER_APP_PREVIEW') == '1' ? "true" : "false"
         manifestPlaceholders = [
             appScheme: isExpo58Qa ? "anchor-expo58-qa" : (isSqlCipherProductionQa ? "anchor-sqlcipher-qa" : "anchor"),

@@ -595,7 +595,7 @@ describe('V2AnchorDetailsScreen options menu', () => {
     fireEvent.press(screen.getByLabelText('More Anchor options'));
     fireEvent.press(screen.getByTestId('anchor-detail-share-button'));
     expect(screen.getByText('Share Your Anchor')).toBeTruthy();
-    expect(screen.getByText('Choose a style to share or save.')).toBeTruthy();
+    expect(screen.getByText('1080 × 1920 PNG')).toBeTruthy();
     expect(screen.getByTestId('share-layout-minimal').props.accessibilityState.selected).toBe(true);
     // No Vision on this Anchor: the Vision layout is omitted, not disabled.
     expect(screen.queryByTestId('share-layout-vision')).toBeNull();
