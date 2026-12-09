@@ -229,7 +229,8 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const [generationPending, setGenerationPending] = useState(false);
   const [generationAttempt, setGenerationAttempt] = useState(0);
   const generationStarting = useRef(false);
-  const pendingGeneration = useRef<{ text: string; refs?: VisionReferenceAttachment[]; options?: VisionSceneRequestOptions } | null>(null);
+  const pendingGeneration = useRef<{ text: string; referenceId?: string | null; refs?: VisionReferenceAttachment[]; options?: VisionSceneRequestOptions } | null>(null);
+  const lastReferenceId = useRef<string | null | undefined>(undefined);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const foregroundRef = useRef(foreground); foregroundRef.current = foreground;
   const [readDone, setReadDone] = useState(false), [waitBeat, setWaitBeat] = useState(0);
@@ -368,15 +369,17 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     if (!scopeReady || conversation?.loaded === false || !props.resumeGeneration || resumed.current || !descriptionRef.current.trim()) return;
     resumed.current = true; props.onResumeGenerationConsumed?.();
     const pending = pendingGeneration.current;
-    if (pending) void generate(pending.text, undefined, undefined, pending.refs, pending.options);
-    else void generate(descriptionRef.current);
+    if (pending) void generate(pending.text, pending.referenceId, undefined, pending.refs, pending.options);
+    else void generate(descriptionRef.current, lastReferenceId.current);
   }, [props.resumeGeneration, description, scopeReady, conversation?.loaded]);
 
   const generate = async (text: string, referenceId?: string | null, photo?: VisionStartPhoto | null, selectedReferences?: VisionReferenceAttachment[], options?: VisionSceneRequestOptions) => {
     if (conversation?.loaded === false) { actions.setNotice(SESSION_LOAD_NOTICE); return false; }
     if (!scopeReady || actions.starting || generationStarting.current || committedRef.current) return false;
     generationStarting.current = true;
-    pendingGeneration.current = { text, refs: selectedReferences ?? (conversation ? references : undefined), options };
+    if (referenceId !== undefined) lastReferenceId.current = referenceId ?? undefined;
+    const resolvedReferenceId = referenceId !== undefined ? referenceId : lastReferenceId.current;
+    pendingGeneration.current = { text, referenceId: resolvedReferenceId, refs: selectedReferences ?? (conversation ? references : undefined), options };
     const fromChoose = beat === 'choose', priorDeveloped = developed;
     setResumeDismissed(true); setResumedSession(false); setViewedRoundId(null); setViewedRoundSnapshot(null); setChoicePlacements({});
     setDescription(text); setPhotos([]); setActivePhotoId(null); setPhotoCaptions({}); setFailedImages(new Set()); setChosen(null); setDeveloped(new Set()); setRevealStarted(false); actions.setNotice(null);
@@ -384,7 +387,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     requestTime.current = Date.now(); setBeat('develop');
     const structured = selectedReferences ?? (conversation ? references : undefined);
     const hasStructured = Boolean(structured && structured.length > 0);
-    const started = await actions.generate(text, hasStructured ? null : referenceId, hasStructured ? null : photo, hasStructured ? structured : undefined, options);
+    const started = await actions.generate(text, hasStructured ? null : resolvedReferenceId, hasStructured ? null : photo, hasStructured ? structured : undefined, options);
     generationStarting.current = false;
     if (!alive.current) return false;
     setGenerationPending(false);
@@ -723,7 +726,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       void generate(session?.description || descriptionRef.current, null, null, references, { operation: references.length > 1 ? 'COMPOSE' : 'CREATE', sessionId: displayedRound.sessionId });
       return;
     }
-    void generate(descriptionRef.current, startPhoto ? null : undefined, startPhoto ?? undefined);
+    void generate(descriptionRef.current, startPhoto ? null : lastReferenceId.current, startPhoto ?? undefined);
   };
   const seeBoth = () => { if (committedRef.current) return; setChosen(null); setBeat('choose'); };
   // Refine needs the conversation's round for its sheet; without a session the Keep row offers See both only.

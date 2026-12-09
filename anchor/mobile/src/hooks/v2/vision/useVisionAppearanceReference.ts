@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Image } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { apiClient, ApiClientError } from '@/services/ApiClient';
-import { useProfileStore } from '@/stores/profileStore';
+import { useProfilePhoto } from '@/hooks/useProfilePhoto';
 import { useAuthStore } from '@/stores/authStore';
 import type { UserSettings } from '@/types';
 import { visionApiData } from './visionApi';
@@ -12,6 +14,8 @@ export type VisionAppearanceReference = {
   previewUrl: string | null;
   expiresAt: string | null;
 };
+
+const REFERENCE_MAX_EDGE = 1280;
 
 /** Counts and outcomes only: never the image, a URI, or a signed URL. */
 const traceReference = (event: string, detail?: unknown) => {
@@ -38,6 +42,35 @@ export function referenceFailureMessage(cause: unknown): string {
   return 'The photo could not be uploaded. Check your connection and try again.';
 }
 
+function updateStoredProfileVisionPreference(value: boolean): void {
+  const auth = useAuthStore.getState();
+  if (auth.profileData?.user) {
+    useAuthStore.setState({
+      profileData: {
+        ...auth.profileData,
+        user: {
+          ...auth.profileData.user,
+          settings: {
+            ...auth.profileData.user.settings,
+            useProfilePhotoForVision: value,
+          } as UserSettings,
+        },
+      },
+    });
+  }
+  if (auth.user) {
+    useAuthStore.setState({
+      user: {
+        ...auth.user,
+        settings: {
+          ...auth.user.settings,
+          useProfilePhotoForVision: value,
+        } as UserSettings,
+      },
+    });
+  }
+}
+
 /**
  * The server is the authority on profile-photo consent. When it refuses a profile reference,
  * the locally persisted "use my profile photo" setting is stale, so drop it (and the cached
@@ -46,20 +79,7 @@ export function referenceFailureMessage(cause: unknown): string {
 export function dropStaleProfileConsent(): void {
   cachedReference = null;
   lastFetchTime = 0;
-  const auth = useAuthStore.getState();
-  if (auth.profileData?.user) {
-    useAuthStore.setState({
-      profileData: {
-        ...auth.profileData,
-        user: { ...auth.profileData.user, settings: { ...auth.profileData.user.settings, useProfilePhotoForVision: false } as UserSettings },
-      },
-    });
-  }
-  if (auth.user) {
-    useAuthStore.setState({
-      user: { ...auth.user, settings: { ...auth.user.settings, useProfilePhotoForVision: false } as UserSettings },
-    });
-  }
+  updateStoredProfileVisionPreference(false);
 }
 
 function fingerprint(value: string): string {
@@ -68,15 +88,93 @@ function fingerprint(value: string): string {
   return `profile-${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+function readReferenceImageDimensions(uri: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: { width: number; height: number } | null) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    try {
+      const maybePromise = Image.getSize(
+        uri,
+        (width, height) => finish({ width, height }),
+        () => finish(null),
+      ) as unknown as Promise<{ width: number; height: number }> | undefined;
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise
+          .then((size) =>
+            finish(size && typeof size.width === 'number' && typeof size.height === 'number' ? size : null),
+          )
+          .catch(() => finish(null));
+      }
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+async function prepareReferencePayload(
+  localUri: string,
+  pickedMimeType?: string | null,
+): Promise<{ base64: string; mimeType: 'image/png' | 'image/webp' | 'image/jpeg' }> {
+  try {
+    let actions: ImageManipulator.Action[] = [];
+    const size = await readReferenceImageDimensions(localUri);
+    if (size && Math.max(size.width, size.height) > REFERENCE_MAX_EDGE) {
+      actions = [
+        {
+          resize:
+            size.width >= size.height
+              ? { width: REFERENCE_MAX_EDGE }
+              : { height: REFERENCE_MAX_EDGE },
+        },
+      ];
+    }
+    const manipulated = await ImageManipulator.manipulateAsync(localUri, actions, {
+      format: ImageManipulator.SaveFormat.JPEG,
+      compress: 0.85,
+      base64: true,
+    });
+    if (manipulated.uri && manipulated.uri !== localUri) {
+      await FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => undefined);
+    }
+    if (manipulated.base64) {
+      return { base64: manipulated.base64.replace(/\s+/g, ''), mimeType: 'image/jpeg' };
+    }
+  } catch {
+    // Fall back to reading the file directly if ImageManipulator is unavailable.
+  }
+
+  const base64 = await FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 });
+  return {
+    base64: base64.replace(/\s+/g, ''),
+    mimeType: referenceMimeType(localUri, pickedMimeType),
+  };
+}
+
+let cachedAccountId: string | null = null;
 let cachedReference: VisionAppearanceReference | null = null;
 let lastFetchTime = 0;
 
 /** Explicit, private appearance-reference state for the Vision creation flow. */
 export function useVisionAppearanceReference() {
-  const storePhoto = useProfileStore(state => state.photo);
-  const authPhoto = useAuthStore(state => state.user?.profilePictureUrl ?? state.profileData?.user.profilePictureUrl ?? null);
-  const profilePhoto = storePhoto || authPhoto;
-  const storedPreference = useAuthStore(state => Boolean(state.profileData?.user.settings?.useProfilePhotoForVision));
+  const accountId = useAuthStore(state => state.user?.id ?? null);
+  const { photo: profilePhoto } = useProfilePhoto();
+  const storedPreference = useAuthStore(state =>
+    Boolean(
+      state.user?.settings?.useProfilePhotoForVision ??
+      state.profileData?.user.settings?.useProfilePhotoForVision ??
+      false
+    )
+  );
+  if (cachedAccountId !== accountId) {
+    cachedAccountId = accountId;
+    cachedReference = null;
+    lastFetchTime = 0;
+  }
   const [reference, setReference] = useState<VisionAppearanceReference | null>(cachedReference);
   const [loading, setLoading] = useState(cachedReference === null);
   const [saving, setSaving] = useState(false);
@@ -85,7 +183,14 @@ export function useVisionAppearanceReference() {
   useEffect(() => { setEnabledByPreference(storedPreference); }, [storedPreference]);
 
   const refresh = useCallback(async () => {
-    if (Date.now() - lastFetchTime < 60000 && cachedReference) {
+    if (!accountId) {
+      cachedReference = null;
+      lastFetchTime = 0;
+      setReference(null);
+      setLoading(false);
+      return;
+    }
+    if (Date.now() - lastFetchTime < 60000 && cachedReference && cachedAccountId === accountId) {
       setReference(cachedReference);
       setLoading(false);
       return;
@@ -93,13 +198,14 @@ export function useVisionAppearanceReference() {
     try {
       const response = await apiClient.get<VisionAppearanceReference | null>('/api/v2/vision/appearance-reference');
       const data = visionApiData<VisionAppearanceReference | null>(response);
+      cachedAccountId = accountId;
       cachedReference = data;
       lastFetchTime = Date.now();
       setReference(data);
     } catch {
       setReference(null);
     } finally { setLoading(false); }
-  }, []);
+  }, [accountId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -114,12 +220,14 @@ export function useVisionAppearanceReference() {
       if (uri.startsWith('http://') || uri.startsWith('https://')) {
         const tempPath = `${FileSystem.cacheDirectory ?? ''}profile-ref-${Date.now()}.jpg`;
         const downloadRes = await FileSystem.downloadAsync(uri, tempPath);
+        if (typeof downloadRes.status === 'number' && (downloadRes.status < 200 || downloadRes.status >= 300)) {
+          await FileSystem.deleteAsync(downloadRes.uri, { idempotent: true }).catch(() => {});
+          throw new Error(`Profile photo download failed with status ${downloadRes.status}`);
+        }
         localUri = downloadRes.uri;
         tempDownloadUri = downloadRes.uri;
       }
-      const base64 = await FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 });
-      const cleanBase64 = base64.replace(/\s+/g, '');
-      const mimeType = referenceMimeType(localUri, pickedMimeType);
+      const { base64: cleanBase64, mimeType } = await prepareReferencePayload(localUri, pickedMimeType);
       traceReference('selected', { source, approxKb: Math.round(cleanBase64.length * 0.75 / 1024), mimeType });
       const response = await apiClient.post<VisionAppearanceReference>('/api/v2/vision/appearance-reference', {
         base64Image: `data:${mimeType};base64,${cleanBase64}`, mimeType, source,
@@ -127,6 +235,7 @@ export function useVisionAppearanceReference() {
       });
       const next = visionApiData<VisionAppearanceReference>(response);
       traceReference('uploaded', { referenceId: next.id });
+      cachedAccountId = useAuthStore.getState().user?.id ?? null;
       cachedReference = next;
       lastFetchTime = Date.now();
       setReference(next);
@@ -150,6 +259,7 @@ export function useVisionAppearanceReference() {
     try {
       await apiClient.delete(`/api/v2/vision/appearance-reference/${encodeURIComponent(reference.id)}`);
       cachedReference = null;
+      lastFetchTime = 0;
       setReference(null);
       return true;
     } catch { return false; }
@@ -164,45 +274,37 @@ export function useVisionAppearanceReference() {
       return false;
     }
     try {
-      await apiClient.put('/api/auth/settings', { useProfilePhotoForVision: value });
-      const auth = useAuthStore.getState();
-      if (auth.profileData?.user) {
-        useAuthStore.setState({
-          profileData: {
-            ...auth.profileData,
-            user: {
-              ...auth.profileData.user,
-              settings: {
-                ...auth.profileData.user.settings,
-                useProfilePhotoForVision: value,
-              } as UserSettings,
-            },
-          },
-        });
-      }
-      if (auth.user) {
-        useAuthStore.setState({
-          user: {
-            ...auth.user,
-            settings: {
-              ...auth.user.settings,
-              useProfilePhotoForVision: value,
-            } as UserSettings,
-          },
-        });
-      }
-      // Every opt-in sends the current profile file through the private
-      // reference path. This makes a profile-photo change require renewed
-      // consent instead of silently retaining a likeness from an old photo.
+      // Upload the private profile reference before turning consent on so a
+      // failed upload never leaves useProfilePhotoForVision=true without a reference.
       if (value && targetPhoto) {
         let uploadError: string | null = null;
-        const saved = Boolean(await upload(targetPhoto, 'PROFILE', null, msg => { uploadError = msg; }));
-        setEnabledByPreference(saved);
-        if (!saved && uploadError) {
-          onError?.(uploadError);
+        const uploaded = await upload(targetPhoto, 'PROFILE', null, msg => { uploadError = msg; });
+        if (!uploaded) {
+          setEnabledByPreference(false);
+          if (uploadError) onError?.(uploadError);
+          return false;
         }
-        return saved;
       }
+
+      await apiClient.put('/api/auth/settings', { useProfilePhotoForVision: value });
+      updateStoredProfileVisionPreference(value);
+
+      if (!value) {
+        const profileRef = reference?.source === 'PROFILE'
+          ? reference
+          : cachedReference?.source === 'PROFILE'
+            ? cachedReference
+            : null;
+        if (profileRef) {
+          cachedReference = null;
+          lastFetchTime = 0;
+          setReference(null);
+          void apiClient
+            .delete(`/api/v2/vision/appearance-reference/${encodeURIComponent(profileRef.id)}`)
+            .catch(() => undefined);
+        }
+      }
+
       setEnabledByPreference(value);
       return true;
     } catch (cause) {
@@ -211,7 +313,7 @@ export function useVisionAppearanceReference() {
       onError?.(message);
       return false;
     }
-  }, [profilePhoto, upload]);
+  }, [profilePhoto, reference, upload]);
 
   return useMemo(() => ({ profilePhoto, enabledByPreference, reference, loading, saving, lastError, upload, remove, setProfilePreference }),
     [enabledByPreference, lastError, loading, profilePhoto, reference, remove, saving, setProfilePreference, upload]);

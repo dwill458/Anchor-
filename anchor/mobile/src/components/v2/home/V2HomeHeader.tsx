@@ -1,5 +1,5 @@
 import type { ViewInstance } from 'react-native';
-import React, { memo } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Settings2 } from 'lucide-react-native';
@@ -68,6 +68,11 @@ function V2HomeHeaderComponent({
   showChartUtility = true,
   createAnchorRef,
 }: Props) {
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profilePictureUrl]);
+  const showAvatarImage = Boolean(profilePictureUrl && !avatarFailed);
   const comma = greeting.indexOf(',');
   const salutation = comma < 0 ? greeting : greeting.slice(0, comma + 1);
   const name = comma < 0 ? '' : greeting.slice(comma + 1).trim();
@@ -82,7 +87,14 @@ function V2HomeHeaderComponent({
           onPress={onOpenProfile}
           style={styles.avatarButton}
         >
-          {profilePictureUrl ? <Image source={{ uri: profilePictureUrl }} style={styles.avatar} /> : (
+          {showAvatarImage ? (
+            <Image
+              key={profilePictureUrl!}
+              source={{ uri: profilePictureUrl! }}
+              style={styles.avatar}
+              onError={() => setAvatarFailed(true)}
+            />
+          ) : (
             <View style={styles.avatarFallback}><Text style={styles.avatarInitial}>{profileInitial ?? ''}</Text></View>
           )}
           <View pointerEvents="none" style={styles.settingsBadge}>

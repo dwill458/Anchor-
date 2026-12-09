@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { getImagePickerModule } from '@/components/EditProfileSheet';
 import {
@@ -33,6 +33,12 @@ export const EditProfileSubscreen: React.FC<Props> = ({ name: savedName, photo: 
   const [visionOptIn, setVisionOptIn] = useState<boolean>(
     Boolean(visionAppearance.enabledByPreference && savedPhoto)
   );
+
+  useEffect(() => {
+    if (photo === savedPhoto) {
+      setVisionOptIn(Boolean(visionAppearance.enabledByPreference && savedPhoto));
+    }
+  }, [photo, savedPhoto, visionAppearance.enabledByPreference]);
 
   const trimmedName = name.trim();
   const hasPhoto = Boolean(photo);
@@ -146,7 +152,7 @@ export const EditProfileSubscreen: React.FC<Props> = ({ name: savedName, photo: 
           testID="edit-profile-avatar"
         >
           {photo ? (
-            <Image source={{ uri: photo }} style={styles.avatarImage} />
+            <Image key={photo} source={{ uri: photo }} style={styles.avatarImage} />
           ) : (
             <Text style={styles.avatarInitial}>{initial}</Text>
           )}

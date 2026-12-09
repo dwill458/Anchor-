@@ -32,7 +32,7 @@ export const ProfileScreen: React.FC = () => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.identity}>
           {avatar ? (
-            <Image source={{ uri: avatar }} style={styles.avatar} accessibilityLabel="Profile photo" />
+            <Image key={avatar} source={{ uri: avatar }} style={styles.avatar} accessibilityLabel="Profile photo" />
           ) : (
             <View style={styles.avatarFallback} accessibilityLabel="Profile photo">
               <Text style={styles.initial}>{displayName.trim().charAt(0).toUpperCase()}</Text>

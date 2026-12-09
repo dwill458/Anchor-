@@ -365,7 +365,7 @@ function buildAudioStorageKey(userId: string, anchorId: string, mantraStyle: str
 function buildProfilePictureStorageKey(userId: string, mimeType: string): string {
   const sanitizedUserId = sanitizePathSegment(userId);
   const extension = mimeType === 'image/png' ? 'png' : 'jpg';
-  return `profiles/${sanitizedUserId}/picture.${extension}`;
+  return `profiles/${sanitizedUserId}/picture-${randomUUID()}.${extension}`;
 }
 
 /**

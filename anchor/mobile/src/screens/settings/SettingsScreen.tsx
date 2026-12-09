@@ -288,7 +288,8 @@ export const SettingsScreen: React.FC = () => {
 
     const usePhotoInVision = Boolean(updates.usePhotoInVision && savedPhoto);
     if (usePhotoInVision !== visionAppearance.enabledByPreference || (photoChanged && usePhotoInVision)) {
-      const updated = await visionAppearance.setProfilePreference(usePhotoInVision, savedPhoto);
+      const referenceSourceUri = photoChanged && updates.photo ? updates.photo : savedPhoto;
+      const updated = await visionAppearance.setProfilePreference(usePhotoInVision, referenceSourceUri);
       if (!updated && isCurrentAccount()) {
         Alert.alert('Vision photo', 'Your profile was saved. The Vision photo preference could not be updated.');
       }
@@ -506,7 +507,7 @@ export const SettingsScreen: React.FC = () => {
             >
               <View style={styles.avatarCircle}>
                 {profilePhotoUri ? (
-                  <Image source={{ uri: profilePhotoUri }} style={styles.avatarImage} />
+                  <Image key={profilePhotoUri} source={{ uri: profilePhotoUri }} style={styles.avatarImage} />
                 ) : (
                   <Text style={styles.avatarInitial}>{displayInitial}</Text>
                 )}

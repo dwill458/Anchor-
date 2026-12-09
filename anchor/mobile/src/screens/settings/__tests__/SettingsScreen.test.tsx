@@ -224,7 +224,7 @@ describe('SettingsScreen', () => {
       await waitFor(() => expect(alert).toHaveBeenCalledWith('Save failed', expect.any(String)));
       expect(view.getByTestId('edit-profile-screen')).toBeTruthy();
       expect(mockAuthStoreState.setUser).not.toHaveBeenCalled();
-      expect(mockPrepareImage).toHaveBeenCalledWith(selectedUri, [{ resize: { height: 768 } }], expect.objectContaining({ format: 'jpeg' }));
+      expect(mockPrepareImage).toHaveBeenCalledWith(selectedUri, [{ resize: { height: 1024 } }], expect.objectContaining({ format: 'jpeg' }));
 
       await waitFor(() => expect(view.getByTestId('edit-profile-save').props.accessibilityState.disabled).toBe(false));
       fireEvent.press(view.getByTestId('edit-profile-save'));

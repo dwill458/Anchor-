@@ -522,14 +522,30 @@ export const useAuthStore = create<AuthState>()(
             ? Boolean(user.hasCompletedOnboarding)
             : false;
 
+          const nextUser = user
+            ? {
+              ...user,
+              hasCompletedOnboarding,
+              isComped: user.isComped === true,
+            }
+            : null;
+          const nextProfileData = isSameAccount && state.profileData && nextUser
+            ? {
+              ...state.profileData,
+              user: {
+                ...state.profileData.user,
+                displayName: nextUser.displayName,
+                profilePictureUrl: nextUser.profilePictureUrl ?? null,
+                ...(nextUser.settings ? { settings: nextUser.settings } : {}),
+              },
+            }
+            : isSameAccount
+              ? state.profileData
+              : null;
+
           return {
-            user: user
-              ? {
-                ...user,
-                hasCompletedOnboarding,
-                isComped: user.isComped === true,
-              }
-              : null,
+            user: nextUser,
+            profileData: nextProfileData,
             isAuthenticated: !!user,
             accountRevision: state.accountRevision + (previousUserId !== nextUserId ? 1 : 0),
             hasCompletedOnboarding,

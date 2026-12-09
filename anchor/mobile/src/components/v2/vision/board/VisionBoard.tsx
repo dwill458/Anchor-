@@ -28,7 +28,9 @@ import { measureTeachingTarget, type TeachingRect } from '@/components/v2/teachi
 import { projectTeachingSlot } from '@/hooks/v2/teaching/visionTeaching';
 import { useAuthStore } from '@/stores/authStore';
 import { useProfileStore } from '@/stores/profileStore';
-import { persistProfilePhoto } from '@/services/ProfileMediaService';
+import { apiClient, type AccountBoundRequestConfig } from '@/services/ApiClient';
+import { persistProfilePhoto, prepareProfilePhotoUpload } from '@/services/ProfileMediaService';
+import type { ApiResponse, User } from '@/types';
 import { saveImageToPhotoLibrary } from '@/services/AnchorArtworkExportService';
 
 export type VisionBoardFocus = { kind: 'photo'; sceneId: string } | { kind: 'card' } | null;
@@ -395,7 +397,7 @@ export function VisionBoard({
   const handleSetAsProfilePhoto = async (imageUrl: string | null | undefined) => {
     if (!imageUrl) return;
     try {
-      const { user, accountRevision } = useAuthStore.getState();
+      const { user, accountRevision, setUser } = useAuthStore.getState();
       const ownerUserId = user?.id ?? null;
       const profile = useProfileStore.getState();
       const persisted = await persistProfilePhoto({
@@ -406,6 +408,30 @@ export function VisionBoard({
       const current = useAuthStore.getState();
       if (current.accountRevision !== accountRevision || (current.user?.id ?? null) !== ownerUserId) return;
       if (useProfileStore.getState().ownerUserId !== ownerUserId) profile.syncFromUser(user);
+      if (user && persisted) {
+        const isCurrentAccount = () => {
+          const latest = useAuthStore.getState();
+          return latest.user?.id === user.id && latest.accountRevision === accountRevision;
+        };
+        try {
+          const photoFields = await prepareProfilePhotoUpload(persisted);
+          const config: AccountBoundRequestConfig = { anchorAuthGuard: isCurrentAccount };
+          const { data: result } = await apiClient.patch<ApiResponse<Pick<User, 'id' | 'profilePictureUrl'>>>(
+            '/api/users/me',
+            photoFields,
+            config,
+          );
+          const latestUser = useAuthStore.getState().user;
+          if (result?.success && result.data?.id === user.id && latestUser && isCurrentAccount()) {
+            profile.updateProfile({ ownerUserId, photo: null });
+            setUser({ ...latestUser, profilePictureUrl: result.data.profilePictureUrl ?? null });
+            Alert.alert('Profile photo updated', 'This Vision photo is now your profile picture.');
+            return;
+          }
+        } catch {
+          // Fall back to the locally persisted copy when offline or upload fails.
+        }
+      }
       profile.updateProfile({ ownerUserId, photo: persisted });
       Alert.alert('Profile photo updated', 'This Vision photo is now your profile picture.');
     } catch {

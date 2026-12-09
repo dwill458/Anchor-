@@ -62,8 +62,15 @@ router.patch('/me', authMiddleware, async (req: AuthRequest, res: Response, next
 
     if (profilePictureBase64) {
       const mimeType = profilePictureMimeType || 'image/jpeg';
-      const uploadedUrl = await uploadProfilePicture(user.id, profilePictureBase64, mimeType);
-      // The storage object is overwritten, so each save needs a fresh image-cache key.
+      const host = req.get('host');
+      const uploadOptions = host ? { baseUrl: `${req.protocol}://${host}` } : undefined;
+      const uploadedUrl = await uploadProfilePicture(
+        user.id,
+        profilePictureBase64,
+        mimeType,
+        uploadOptions
+      );
+      // Add a fresh image-cache key on each save so clients never reuse a cached avatar.
       const versionedUrl = new URL(uploadedUrl);
       versionedUrl.searchParams.set('v', randomUUID());
       updateData.profilePictureUrl = versionedUrl.href;
