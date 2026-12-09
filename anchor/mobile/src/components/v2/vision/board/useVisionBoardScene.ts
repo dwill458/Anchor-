@@ -24,6 +24,8 @@ export type VisionBoardShared = {
   /** Current camera scale, so drags can convert finger movement into scene px. */
   cameraScale: SharedValue<number>;
   recomposeMs?: SharedValue<number>;
+  /** Scene render scale (e.g. 1.7 or 1.3); changes snap geometry with the camera rather than animating. */
+  sceneScale?: SharedValue<number>;
 };
 
 export function resolveBoardSlots(layout: BoardLayout, scene: Size): BoardSlotRect[] {
@@ -42,7 +44,7 @@ export function resolveBoardSlots(layout: BoardLayout, scene: Size): BoardSlotRe
  * slot it was given, so `order` has eight entries (`''` for an empty slot) and nothing is ever re-flowed.
  */
 export function useVisionBoardScene(tiles: readonly V2VisionTile[], scene: Size, initialCameraScale = 1, detail = false,
-  slotBoard?: { map: readonly (string | null)[]; heightRatio: number }, composition?: VisionBoardComposition) {
+  slotBoard?: { map: readonly (string | null)[]; heightRatio: number }, composition?: VisionBoardComposition, renderScale = 1) {
   const [finishedExits, setFinishedExits] = useState<ReadonlySet<string>>(() => new Set());
   const rosterRef = useRef<BoardRosterEntry<V2VisionTile>[]>([]);
   const roster = useMemo(() => {
@@ -78,10 +80,11 @@ export function useVisionBoardScene(tiles: readonly V2VisionTile[], scene: Size,
   const dragging = useSharedValue('');
   const cameraScale = useSharedValue(initialCameraScale);
   const recomposeMs = useSharedValue(1000);
+  const sceneScale = useSharedValue(renderScale);
   // One stable object: the scene is memoised and must not re-render with its host.
   const shared: VisionBoardShared = useMemo(
-    () => ({ slots, order: orderValue, layoutVersion, dragging, cameraScale, recomposeMs }),
-    [cameraScale, dragging, layoutVersion, orderValue, slots, recomposeMs],
+    () => ({ slots, order: orderValue, layoutVersion, dragging, cameraScale, recomposeMs, sceneScale }),
+    [cameraScale, dragging, layoutVersion, orderValue, slots, recomposeMs, sceneScale],
   );
 
   const layoutKey = JSON.stringify(slotRects);
@@ -90,13 +93,14 @@ export function useVisionBoardScene(tiles: readonly V2VisionTile[], scene: Size,
     const key = layoutKey;
     shared.slots.value = slotRects;
     shared.order.value = order;
+    if (shared.sceneScale) shared.sceneScale.value = renderScale;
     if (key !== lastLayoutKey.current) {
       lastLayoutKey.current = key;
       shared.layoutVersion.value += 1;
     }
     // Shared values are stable for the component's life.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order, slotRects]);
+  }, [order, slotRects, renderScale]);
 
   const markExited = useCallback((sceneId: string) => {
     setFinishedExits(previous => {

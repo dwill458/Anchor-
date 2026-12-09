@@ -92,6 +92,7 @@ export type VisionBoardSceneProps = {
   art?: VisionBoardCardArt | null;
   reduceMotion: boolean;
   recomposeMs?: number;
+  sceneScale?: number;
   notes?: readonly VisionNote[];
   selectedNoteId?: string | null;
   onNoteSelect?: (id: string) => void;
@@ -143,7 +144,7 @@ export type VisionBoardSceneProps = {
 export const VisionBoardScene = memo(function VisionBoardScene({
   scene, roster, entering, layout, shared, initialRectFor, intention, slotOrder, displayScale, sharedComposition, focals, repositioningId = null, focusedSceneId = null, onFocalCommit, slotOverlay, onMoveRequest, noteScene, category, art, reduceMotion, arrivingSceneId, arrivingNoteId, notes = [], selectedNoteId = null, onNoteSelect, onNotePresentationChange, materialMode = 'legacy',
   interactive = false, dragEnabled = false, onPhotoPress, onCaptionEdit, onPhotoAssetReady, onPhotoAssetError, onCaptionReady, onCardPress, onBackgroundPress, onDragActive, onNoteDragActive, onSwap,
-  onOrderCommit, onPhotoExited, onMovePhoto, onAddPress, anchorTestID, showAnchorMark = true, showIntentionCard = true, notesOpacity, intentionCardOpacity, markAppearance, detailEdges, edgeDarken, cinematic, onTeachingMotionChange,recomposeMs,
+  onOrderCommit, onPhotoExited, onMovePhoto, onAddPress, anchorTestID, showAnchorMark = true, showIntentionCard = true, notesOpacity, intentionCardOpacity, markAppearance, detailEdges, edgeDarken, cinematic, onTeachingMotionChange, recomposeMs, sceneScale,
 }: VisionBoardSceneProps) {
   const activeCount = roster.filter(entry => !entry.exiting).length;
   const cardRect = useMemo(() => toSceneRect(layout.card, scene), [layout.card, scene]);
@@ -152,7 +153,7 @@ export const VisionBoardScene = memo(function VisionBoardScene({
   const cardFadeStyle = useAnimatedStyle(() => ({ opacity: intentionCardOpacity?.value ?? 1 }));
   const renderedNotes = [...notes].filter(note => !note.isArchived).sort((a, b) => a.presentation.layerOrder - b.presentation.layerOrder).map(note =>
     onNoteSelect && onNotePresentationChange ? <VisionBoardNoteElement materialMode={materialMode} key={note.id} note={note} arriving={arrivingNoteId === note.id} sceneWidth={noteSize.width} sceneHeight={noteSize.height}
-      cameraScale={shared.cameraScale} onDragActive={onNoteDragActive} reduceMotion={reduceMotion} recomposeMs={recomposeMs} selected={selectedNoteId === note.id} onSelect={onNoteSelect} onPresentationChange={onNotePresentationChange} /> :
+      cameraScale={shared.cameraScale} onDragActive={onNoteDragActive} reduceMotion={reduceMotion} recomposeMs={recomposeMs} sceneScale={sceneScale} selected={selectedNoteId === note.id} onSelect={onNoteSelect} onPresentationChange={onNotePresentationChange} /> :
       <VisionNoteRenderer materialMode={materialMode} key={note.id} styleId={note.presentation.styleId} fontId={note.presentation.fontId} text={note.content.text} width={noteSize.width} height={noteSize.height}
       presentation={{ ...note.presentation, layerOrder: visionNoteZIndex(note.presentation.layerOrder) }} scrollText />);
   return (
@@ -226,7 +227,7 @@ export const VisionBoardScene = memo(function VisionBoardScene({
       {showIntentionCard ? <Animated.View pointerEvents={interactive ? 'box-none' : 'none'} style={[styles.fill, { zIndex: 40 }, cardFadeStyle]}><VisionBoardIntentionCard rect={cardRect} intention={intention} category={category} art={art}
         dimmed={Boolean(focusedSceneId && focusedSceneId !== 'card')}
         onTeachingMotionChange={onTeachingMotionChange}
-        reduceMotion={reduceMotion} recomposeMs={recomposeMs} onPress={interactive ? onCardPress : undefined} anchorTestID={anchorTestID} markAppearance={cinematic?.bridgeOpacity ? 'paper' : markAppearance}
+        reduceMotion={reduceMotion} recomposeMs={recomposeMs} sceneScale={sceneScale} onPress={interactive ? onCardPress : undefined} anchorTestID={anchorTestID} markAppearance={cinematic?.bridgeOpacity ? 'paper' : markAppearance}
         hideMark={!showAnchorMark || (Boolean(cinematic) && !cinematic?.bridgeOpacity)} onMarkLayout={cinematic?.onMarkLayout} ring={layout.card.ring}
         paperOpacity={cinematic?.bridgeOpacity ?? cinematic?.paperOpacity} pinOpacity={cinematic?.pinOpacity} /></Animated.View> : null}
     </View>

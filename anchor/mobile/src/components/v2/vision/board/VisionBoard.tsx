@@ -126,7 +126,7 @@ export function VisionBoard({
   const viewport = useMemo(() => sharedComposition ? composition.size : slotMap ? slotBoardSizeForWidth(width, heightRatio) : detailBoardSizeForWidth(width, tiles.length), [sharedComposition, composition.size, slotMap, width, heightRatio, tiles.length]);
   const scene = useMemo(() => ({ width: viewport.width*renderScale, height: viewport.height*renderScale }), [viewport,renderScale]);
   // Notes stay where they were placed: they use the count-based board height, not the slot board's.
-  const noteScene = useMemo(() => detailBoardSizeForWidth(width * MOTION.renderScale, tiles.length), [width, tiles.length]);
+  const noteScene = useMemo(() => detailBoardSizeForWidth(width * renderScale, tiles.length), [width, renderScale, tiles.length]);
   const [captionExtra, setCaptionExtra] = useState(0);
   const [chipRowHeight, setChipRowHeight] = useState(44);
   const annotationExtra = annotation.trim() ? captionExtra : 0;
@@ -134,7 +134,7 @@ export function VisionBoard({
   // the final row; placing controls at the canvas bottom covers their paper.
   const controlExtra = sharedComposition && onAddImage && !controlsDocked ? chipRowHeight + spacing[2] : 0;
   const rest = useMemo(() => restCamera(scene, viewport), [scene, viewport]);
-  const board = useVisionBoardScene(tiles, scene, rest.scale, true, slotMap ? { map: slotMap, heightRatio } : undefined, sharedComposition ? composition : undefined);
+  const board = useVisionBoardScene(tiles, scene, rest.scale, true, slotMap ? { map: slotMap, heightRatio } : undefined, sharedComposition ? composition : undefined, renderScale);
   const { shared, layout, slotRects, order } = board;
   useEffect(()=>{if(shared.recomposeMs)shared.recomposeMs.value=tier==='low'?600:MOTION.recompose.moveMs;},[shared,tier]);
   // The title sits below the board's lowest print or the Anchor, whichever is lower, and never on top of them.
@@ -467,6 +467,7 @@ export function VisionBoard({
           detailEdges
           reduceMotion={reduceMotion}
           recomposeMs={tier==='low'?600:MOTION.recompose.moveMs}
+          sceneScale={renderScale}
           notes={sharedComposition ? composition.notes : notes}
           selectedNoteId={selectedNoteId}
           onNoteSelect={focus ? undefined : selectNote}

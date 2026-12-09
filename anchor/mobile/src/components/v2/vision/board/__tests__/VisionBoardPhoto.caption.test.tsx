@@ -214,3 +214,106 @@ describe('repositioning', () => {
     expect(mockFocalFrame.focalY.value).toBe(-1);   // "automatic": resolved to the upper-biased position at draw time
   });
 });
+
+describe('pinned print geometry and caption-band sync', () => {
+  it('snaps frame and pinned caption band to the latest shared slot when scale changes before mount reaction settles', () => {
+    const composition = composeVisionBoard({
+      tiles: [{ id: 'p1', sceneId: 'p1', imageUrl: 'https://x.test/a.jpg', caption: 'My income grows because I create real value.', prompt: null, sortOrder: 0, slotIndex: 0, isHero: true }],
+      boardLayout: 'CLASSIC',
+      width: 360,
+    });
+    const slot = composition.layout.photos[0];
+    const staleMountRect = { x: 10, y: 20, width: slot.width * 360 * 1.7, height: (slot.width * 360 * 1.7) / slot.aspectRatio, rotation: slot.rotation, zIndex: slot.zIndex, frame: 0 };
+    const settledRect = { x: 8, y: 15, width: slot.width * 360 * 1.3, height: (slot.width * 360 * 1.3) / slot.aspectRatio, rotation: slot.rotation, zIndex: slot.zIndex, frame: 0 };
+    const shared: any = {
+      order: { value: ['p1'] },
+      slots: { value: [settledRect] },
+      dragging: { value: '' },
+      cameraScale: { value: 1 / 1.3 },
+      layoutVersion: { value: 1 },
+      sceneScale: { value: 1.3 },
+    };
+    const view = render(
+      <VisionBoardPhoto
+        sceneId="p1"
+        testID="photo"
+        imageUrl="https://x.test/a.jpg"
+        caption="My income grows because I create real value."
+        accessibilityLabel="Photo"
+        initialRect={staleMountRect}
+        entering={false}
+        exiting={false}
+        shared={shared}
+        reduceMotion
+        interactive
+        dragEnabled
+        materialMode="photographic"
+        treatment={slot.treatment}
+        captionLayout={slot.caption}
+        compositionWidth={360 * 1.3}
+        displayScale={1 / 1.3}
+        onCaptionEdit={jest.fn()}
+      />,
+    );
+    const frameStyle = StyleSheet.flatten(view.getByTestId('photo').props.style);
+    const bandStyle = StyleSheet.flatten(view.getByTestId('photo-caption-band').props.style);
+    expect(frameStyle.width).toBeCloseTo(settledRect.width, 3);
+    expect(frameStyle.height).toBeCloseTo(settledRect.height, 3);
+    expect(bandStyle.width).toBeCloseTo(settledRect.width, 3);
+    expect(bandStyle.top).toBeCloseTo(settledRect.height - 0.5, 3);
+  });
+
+  it('snaps frame and pinned caption band immediately when sceneScale changes after mount', () => {
+    const Reanimated = require('react-native-reanimated');
+    const composition = composeVisionBoard({
+      tiles: [{ id: 'p1', sceneId: 'p1', imageUrl: 'https://x.test/a.jpg', caption: 'My income grows because I create real value.', prompt: null, sortOrder: 0, slotIndex: 0, isHero: true }],
+      boardLayout: 'CLASSIC',
+      width: 360,
+    });
+    const slot = composition.layout.photos[0];
+    const highRect = { x: 10, y: 20, width: slot.width * 360 * 1.7, height: (slot.width * 360 * 1.7) / slot.aspectRatio, rotation: slot.rotation, zIndex: slot.zIndex, frame: 0 };
+    const lowRect = { x: 8, y: 15, width: slot.width * 360 * 1.3, height: (slot.width * 360 * 1.3) / slot.aspectRatio, rotation: slot.rotation, zIndex: slot.zIndex, frame: 0 };
+    const shared: any = {
+      order: Reanimated.makeMutable(['p1']),
+      slots: Reanimated.makeMutable([highRect]),
+      dragging: Reanimated.makeMutable(''),
+      cameraScale: Reanimated.makeMutable(1 / 1.7),
+      layoutVersion: Reanimated.makeMutable(0),
+      sceneScale: Reanimated.makeMutable(1.7),
+    };
+    const view = render(
+      <VisionBoardPhoto
+        sceneId="p1"
+        testID="photo"
+        imageUrl="https://x.test/a.jpg"
+        caption="My income grows because I create real value."
+        accessibilityLabel="Photo"
+        initialRect={highRect}
+        entering={false}
+        exiting={false}
+        shared={shared}
+        reduceMotion={false}
+        interactive
+        dragEnabled
+        materialMode="photographic"
+        treatment={slot.treatment}
+        captionLayout={slot.caption}
+        compositionWidth={360 * 1.7}
+        displayScale={1 / 1.7}
+        onCaptionEdit={jest.fn()}
+      />,
+    );
+    Reanimated.withTiming.mockClear();
+    act(() => {
+      shared.slots.value = [lowRect];
+      shared.sceneScale.value = 1.3;
+      shared.layoutVersion.value = 1;
+    });
+    const frameStyle = StyleSheet.flatten(view.getByTestId('photo').props.style);
+    const bandStyle = StyleSheet.flatten(view.getByTestId('photo-caption-band').props.style);
+    expect(frameStyle.width).toBeCloseTo(lowRect.width, 3);
+    expect(frameStyle.height).toBeCloseTo(lowRect.height, 3);
+    expect(bandStyle.width).toBeCloseTo(lowRect.width, 3);
+    expect(bandStyle.top).toBeCloseTo(lowRect.height - 0.5, 3);
+  });
+});

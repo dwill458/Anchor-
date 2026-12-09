@@ -62,11 +62,25 @@ export const VisionBoardCaption = memo(function VisionBoardCaption({
       return {
         rect: shared.slots.value[i],
         version: shared.layoutVersion.value,
+        scale: shared.sceneScale?.value ?? 1,
       };
     },
     (next, previous) => {
       if (!next.rect) return;
-      const recomposing = previous?.version !== next.version;
+      if (!previous || previous.scale !== next.scale) {
+        x.value = next.rect.x;
+        y.value = next.rect.y;
+        w.value = next.rect.width;
+        h.value = next.rect.height;
+        rotation.value = next.rect.rotation;
+        lx.value = next.rect.x;
+        ly.value = next.rect.y;
+        lw.value = next.rect.width;
+        lh.value = next.rect.height;
+        return;
+      }
+      if (previous.rect === next.rect && previous.version === next.version) return;
+      const recomposing = previous.version !== next.version;
       const move = (to: number) => {
         'worklet';
         return reduced

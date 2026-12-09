@@ -249,14 +249,15 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     const text = planCaption(captionText, printWidth * LABEL_WIDTH_FRACTION / 0.84, 1000);
     return text ? { ...text, boxWidth: text.width + 2 * LABEL_PAD_X, boxHeight: text.textHeight + 2 * LABEL_PAD_Y } : null;
   }, [boardMode, initialRect?.width, displayScale, captionText, labelled]);
+  const toScene = boardMode ? 1 / displayScale! : 1;
   const labelStyle = useAnimatedStyle(() => {
     if (!labelPlan) return {};
     const toS = toScene;
     const boxW = labelPlan.boxWidth * toS, boxH = labelPlan.boxHeight * toS;
     return { width: boxW, minHeight: boxH, left: Math.max(lw.value * 0.05, 0), top: lh.value - boxH * 0.62 };
   });
-  const toScene = boardMode ? 1 / displayScale! : 1;
   const extraScene = captionLayout && compositionWidth ? captionLayout.extra * compositionWidth : plan && captionText ? plan.extra * toScene : 0;
+  const bandStyle = useAnimatedStyle(() => ({ top: lh.value - 0.5, width: lw.value, height: extraScene + 1 }));
   const boardCaptionStyle = useAnimatedStyle(() => {
     if (!plan) return {};
     const textH = plan.textHeight * toScene, pad = CAPTION_PAD * toScene;
@@ -341,13 +342,36 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   useAnimatedReaction(
     () => {
       const index = shared.order.value.indexOf(sceneId);
-      return { index, version: shared.layoutVersion.value, rect: index >= 0 ? shared.slots.value[index] : null };
+      return {
+        index,
+        version: shared.layoutVersion.value,
+        scale: shared.sceneScale?.value ?? 1,
+        rect: index >= 0 ? shared.slots.value[index] : null,
+      };
     },
     (next, previous) => {
       if (!next.rect || shared.dragging.value === sceneId) return;
-      if (!previous) return; // placed at mount
-      if (previous.index === next.index && previous.version === next.version && previous.rect === next.rect) return;
       const rect = next.rect;
+      // On first UI-thread evaluation (mount) or when the scene render scale changes,
+      // snap directly so geometry never stays stuck on a stale pre-scale mount rect
+      // or animates out of step with cameraScale.
+      if (!previous || previous.scale !== next.scale) {
+        x.value = rect.x;
+        y.value = rect.y;
+        width.value = rect.width;
+        height.value = rect.height;
+        rotation.value = rect.rotation;
+        lx.value = rect.x;
+        ly.value = rect.y;
+        lw.value = rect.width;
+        lh.value = rect.height;
+        z.value = rect.zIndex;
+        landscape.value = kindWeight(0, rect.frame);
+        portrait.value = kindWeight(1, rect.frame);
+        square.value = kindWeight(2, rect.frame);
+        return;
+      }
+      if (previous.index === next.index && previous.version === next.version && previous.rect === next.rect) return;
       const recomposing = previous.version !== next.version;
       const move = (to: number) => {
         'worklet';
@@ -595,8 +619,8 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
         {treatment === 'legacy' || treatment === 'torn' ? <VisionImageEdge hero={hero} brush={detailEdges} color={VISION_PHOTO.mount} darken={edgeDarken} /> : null}
       </Animated.View>
       {polaroid && extraScene <= 0 ? <VisionPolaroidFrame variant={captionLayout ? 'classic' : frameVariant} testID={`${testID}-material-frame`} /> : null}
-      {pinnedPrint && extraScene > 0 ? <View pointerEvents="none" testID={testID ? `${testID}-caption-band` : undefined} style={[styles.pinnedBand, { top: start.height - .5, width: start.width, height: extraScene + 1 }]} /> : null}
-      {treatment === 'snap' && extraScene > 0 ? <View pointerEvents="none" style={{ position: 'absolute', top: start.height-.5, left: 0, width: start.width, height: extraScene+1, backgroundColor: VISION_PHOTO.mount }} /> : null}
+      {pinnedPrint && extraScene > 0 ? <Animated.View pointerEvents="none" testID={testID ? `${testID}-caption-band` : undefined} style={[styles.pinnedBand, bandStyle]} /> : null}
+      {treatment === 'snap' && extraScene > 0 ? <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, backgroundColor: VISION_PHOTO.mount }, bandStyle]} /> : null}
       {polaroid && extraScene > 0 ? <>
         <Animated.View pointerEvents="none" style={[styles.frameSlice, { top: 0 }, frameTopStyle]}>
           <Animated.Image source={frameArt} resizeMode="stretch" fadeDuration={0} style={[styles.frameSliceImage, frameTopImageStyle]} />

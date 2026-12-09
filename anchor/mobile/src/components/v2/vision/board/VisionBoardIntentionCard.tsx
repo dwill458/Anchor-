@@ -29,6 +29,7 @@ type Props = {
   art?: VisionBoardCardArt | null;
   reduceMotion: boolean;
   recomposeMs?: number;
+  sceneScale?: number;
   onPress?: () => void;
   dimmed?: boolean;
   anchorTestID?: string;
@@ -48,7 +49,7 @@ type Props = {
 /** The persisted Anchor SVG connects the photographs without repeating the intention. */
 export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
   rect, intention, category, art, reduceMotion, onPress, dimmed = false, anchorTestID, markAppearance = 'bare', hideMark = false, ring, onMarkLayout,
-  paperOpacity, pinOpacity, onTeachingMotionChange,recomposeMs=MOTION.recompose.moveMs,
+  paperOpacity, pinOpacity, onTeachingMotionChange, recomposeMs = MOTION.recompose.moveMs, sceneScale,
 }: Props) {
   const arrival = useVisionImageArrival();
   const markSlot = useRef<ViewInstance>(null);
@@ -81,7 +82,21 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
     Math.abs(width.value - rect.width) > 0.1 || Math.abs(height.value - rect.height) > 0.1 || Math.abs(rotation.value - rect.rotation) > 0.05
   ), (moving, previous) => { if (onTeachingMotionChange && moving !== previous) runOnJS(onTeachingMotionChange)('anchor-card', moving); }, [rect, onTeachingMotionChange]);
   useEffect(() => () => onTeachingMotionChange?.('anchor-card', false), [onTeachingMotionChange]);
+  const lastScaleRef = useRef<number | undefined>(sceneScale);
+  const mountedRef = useRef(false);
   useEffect(() => {
+    const scaleChanged = lastScaleRef.current !== sceneScale;
+    lastScaleRef.current = sceneScale;
+    if (!mountedRef.current || scaleChanged) {
+      mountedRef.current = true;
+      x.value = rect.x;
+      y.value = rect.y;
+      width.value = rect.width;
+      height.value = rect.height;
+      rotation.value = rect.rotation;
+      lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
+      return;
+    }
     const config = reduceMotion
       ? { duration: MOTION.reduced.recomposeMs }
       : { duration: recomposeMs, easing: boardRecomposeEasing };
@@ -91,7 +106,7 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
     height.value = boardTiming(rect.height, config);
     rotation.value = boardTiming(rect.rotation, config);
     lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
-  }, [height, rect, reduceMotion, rotation, width, x, y,recomposeMs, lx, ly, lw, lh]);
+  }, [height, rect, reduceMotion, rotation, width, x, y, recomposeMs, lx, ly, lw, lh, sceneScale]);
   useEffect(() => {
     focusOpacity.value = boardTiming(dimmed ? 0.24 : 1, { duration: reduceMotion ? 0 : 220 });
   }, [dimmed, focusOpacity, reduceMotion]);

@@ -21,10 +21,11 @@ type Props = {
   onDragActive?: (active: boolean) => void;
   reduceMotion: boolean;
   recomposeMs?: number;
+  sceneScale?: number;
 };
 
 /** Gesture-capable note surface; persistence occurs once when a gesture settles. */
-export function VisionBoardNoteElement({ note, sceneWidth, sceneHeight, selected, onSelect, onPresentationChange, cameraScale, onDragActive, reduceMotion, arriving = false, materialMode = 'legacy',recomposeMs=MOTION.recompose.moveMs }: Props) {
+export function VisionBoardNoteElement({ note, sceneWidth, sceneHeight, selected, onSelect, onPresentationChange, cameraScale, onDragActive, reduceMotion, arriving = false, materialMode = 'legacy', recomposeMs = MOTION.recompose.moveMs, sceneScale }: Props) {
   const p = note.presentation;
   const centerX = useSharedValue(p.x);
   const centerY = useSharedValue(p.y);
@@ -32,7 +33,8 @@ export function VisionBoardNoteElement({ note, sceneWidth, sceneHeight, selected
   const rotation = useSharedValue(p.rotation);
   const visualX=useSharedValue(p.x*sceneWidth),visualY=useSharedValue(p.y*sceneHeight);
   const visualWidth=useSharedValue(p.width*sceneWidth),visualHeight=useSharedValue(p.height*sceneHeight);
-  const previousFrame=useRef({x:p.x,y:p.y,width:sceneWidth,height:sceneHeight});
+  const previousFrame=useRef({x:p.x,y:p.y,width:sceneWidth,height:sceneHeight,scale:sceneScale});
+  const mountedRef = useRef(false);
   const startX = useSharedValue(p.x);
   const startY = useSharedValue(p.y);
   const startScale = useSharedValue(p.scale);
@@ -53,6 +55,16 @@ export function VisionBoardNoteElement({ note, sceneWidth, sceneHeight, selected
   }, [arrival, arriving, reduceMotion]);
   useEffect(() => {
     const prior=previousFrame.current;
+    const scaleChanged = prior.scale !== sceneScale;
+    if (!mountedRef.current || scaleChanged) {
+      mountedRef.current = true;
+      centerX.value = p.x; centerY.value = p.y;
+      visualX.value = p.x * sceneWidth; visualY.value = p.y * sceneHeight;
+      visualWidth.value = p.width * sceneWidth; visualHeight.value = p.height * sceneHeight;
+      scale.value = p.scale; rotation.value = p.rotation;
+      previousFrame.current = { x: p.x, y: p.y, width: sceneWidth, height: sceneHeight, scale: sceneScale };
+      return;
+    }
     // Include any completed drag before rebasing the gesture coordinates to fresh props.
     // A server acknowledgement must not replay the move from its old origin.
     visualX.value+=(centerX.value-prior.x)*prior.width;
@@ -62,8 +74,8 @@ export function VisionBoardNoteElement({ note, sceneWidth, sceneHeight, selected
     visualX.value=boardTiming(p.x*sceneWidth,config);visualY.value=boardTiming(p.y*sceneHeight,config);
     visualWidth.value=boardTiming(p.width*sceneWidth,config);visualHeight.value=boardTiming(p.height*sceneHeight,config);
     scale.value=boardTiming(p.scale,config);rotation.value=boardTiming(p.rotation,config);
-    previousFrame.current={x:p.x,y:p.y,width:sceneWidth,height:sceneHeight};
-  }, [centerX, centerY, p.rotation, p.scale, p.x, p.y,p.width,p.height,rotation,scale,sceneWidth,sceneHeight,reduceMotion,recomposeMs,visualX,visualY,visualWidth,visualHeight]);
+    previousFrame.current={x:p.x,y:p.y,width:sceneWidth,height:sceneHeight,scale:sceneScale};
+  }, [centerX, centerY, p.rotation, p.scale, p.x, p.y,p.width,p.height,rotation,scale,sceneWidth,sceneHeight,sceneScale,reduceMotion,recomposeMs,visualX,visualY,visualWidth,visualHeight]);
   const save = useCallback(async (x: number, y: number, nextScale: number, nextRotation: number) => {
     if (saving.value) return;
     saving.value = true;
