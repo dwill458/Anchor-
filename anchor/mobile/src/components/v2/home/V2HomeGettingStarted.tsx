@@ -83,7 +83,7 @@ function V2HomeGettingStartedComponent({
   onDismiss,
   testID = 'v2-home-getting-started',
 }: V2HomeGettingStartedProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
   if (!visible) return null;
 
@@ -111,18 +111,22 @@ function V2HomeGettingStartedComponent({
             {allComplete ? GETTING_STARTED_COPY.header.doneTitle : GETTING_STARTED_COPY.header.title}
           </Text>
         </View>
-        <Pressable
-          testID="v2-getting-started-hide"
-          accessibilityRole="button"
-          accessibilityLabel={allComplete ? GETTING_STARTED_COPY.actions.close : GETTING_STARTED_COPY.actions.hide}
-          hitSlop={10}
-          onPress={onDismiss}
-          style={styles.hideButton}
-        >
-          <Text style={styles.hideText}>
-            {allComplete ? GETTING_STARTED_COPY.actions.close : GETTING_STARTED_COPY.actions.hide}
-          </Text>
-        </Pressable>
+        {expanded ? (
+          <Pressable
+            testID="v2-getting-started-hide"
+            accessibilityRole="button"
+            accessibilityLabel={allComplete ? GETTING_STARTED_COPY.actions.close : GETTING_STARTED_COPY.actions.hide}
+            hitSlop={10}
+            onPress={onDismiss}
+            style={styles.hideButton}
+          >
+            <Text style={styles.hideText}>
+              {allComplete ? GETTING_STARTED_COPY.actions.close : GETTING_STARTED_COPY.actions.hide}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text style={styles.hideText}>Show</Text>
+        )}
         <ChevronIcon expanded={expanded} />
       </Pressable>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Dimensions,
   Image,
@@ -10,19 +10,25 @@ import {
 } from "react-native";
 import Animated, {
   Easing,
-  FadeInDown,
+  Extrapolation,
   ReduceMotion,
   cancelAnimation,
+  interpolate,
+  interpolateColor,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
+  withDelay,
   withRepeat,
+  withSequence,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
+import Svg, { Circle, Path } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { ArrowRight } from "lucide-react-native";
+import { distillIntention } from "@/utils/sigil/distillation";
 import { useFirstRunStore } from "@/stores/v2/firstRunStore";
 import {
   ONBOARDING_STEPS,
@@ -45,20 +51,105 @@ const FOCUS_READY_FALLBACK_MS = 3000;
 /** Steps from the earlier eight-step onboarding; a draft saved on one resumes at the question. */
 const RETIRED_STEPS = new Set<string>(["outcome", "meaning", "friction", "system", "handoff", "life", "need", "summary"]);
 
-/**
- * Screen 1 hero: full-resolution master of the locked panorama (5760 × 1920, about 2.3 source
- * pixels per point at full screen height), rendered as-is with no blur or resize step.
- * welcome-panorama.png is the old 1024 × 341 preview of the same artwork, which is what made
- * the hero soft. Keep PANORAMA_SIZE in sync with the file.
- */
-const panorama = require("@/assets/onboarding/welcome-panorama-master.jpg");
-const PANORAMA_SIZE = { width: 5760, height: 1920 };
-/** One leg of the opening camera move. Long enough to read as a drift, not an animation. */
-const HERO_PAN_MS = 36000;
-/** The shot opens slightly pushed in, and keeps pushing in by a hair over each leg. */
-const HERO_SCALE_START = 1.06;
-const HERO_SCALE_DRIFT = 0.035;
-const lightMark = require("@/assets/home/anchor-brand-mark-light.png");
+const WELCOME_SHOWCASE = [
+  {
+    quote: "I stay focused on what matters most",
+    art: require("@/assets/onboarding/welcome-anchor-1.png"),
+  },
+  {
+    quote: "I give my family my time not just my work",
+    art: require("@/assets/onboarding/welcome-anchor-2.png"),
+  },
+  {
+    quote: "I am building a life I'm excited to wake up to",
+    art: require("@/assets/onboarding/welcome-anchor-3.png"),
+  },
+] as const;
+
+type QuoteGlyph = { ch: string; highlight: boolean; index: number };
+
+/** Tokenize quote into non-breaking words while marking only the first occurrence of each real unique consonant. */
+function tokenizeQuoteWords(quote: string): { words: QuoteGlyph[][]; total: number } {
+  const uniqueSet = new Set(distillIntention(quote).finalLetters.map((l) => l.toUpperCase()));
+  const seen = new Set<string>();
+  const full = `“${quote}”`;
+  const words: QuoteGlyph[][] = [];
+  let current: QuoteGlyph[] = [];
+  let index = 0;
+
+  for (const ch of [...full]) {
+    if (ch === " ") {
+      if (current.length > 0) {
+        words.push(current);
+        current = [];
+      }
+      index += 1;
+      continue;
+    }
+    const upper = ch.toUpperCase();
+    let highlight = false;
+    if (uniqueSet.has(upper) && !seen.has(upper)) {
+      seen.add(upper);
+      highlight = true;
+    }
+    current.push({ ch, highlight, index });
+    index += 1;
+  }
+  if (current.length > 0) {
+    words.push(current);
+  }
+  return { words, total: Math.max(index, 1) };
+}
+
+function DistillGlyph({
+  glyph,
+  total,
+  progress,
+  compact,
+}: {
+  glyph: QuoteGlyph;
+  total: number;
+  progress: SharedValue<number>;
+  compact: boolean;
+}) {
+  const start = (glyph.index / Math.max(total - 1, 1)) * 0.65;
+  const end = Math.min(1, start + 0.35);
+
+  const animStyle = useAnimatedStyle(() => {
+    const p = interpolate(progress.value, [start, end], [0, 1], Extrapolation.CLAMP);
+    if (glyph.highlight) {
+      return {
+        color: interpolateColor(p, [0, 1], ["#F7F4EE", "#C9A978"]),
+        opacity: 1,
+      };
+    }
+    return {
+      color: "#F7F4EE",
+      opacity: interpolate(p, [0, 1], [1, 0.4], Extrapolation.CLAMP),
+    };
+  });
+
+  return (
+    <Animated.Text style={[styles.quoteText, compact && styles.quoteTextCompact, animStyle]}>
+      {glyph.ch}
+    </Animated.Text>
+  );
+}
+
+function WelcomeAnchorLogo() {
+  return (
+    <Svg width={25} height={39} viewBox="0 0 32 50" fill="none" accessibilityLabel="Anchor brand mark">
+      <Circle cx={16} cy={4} r={2.8} stroke="#E7DCC8" strokeWidth={2.2} />
+      <Path
+        d="M16 7V47M2 14H30L4 38H28L2 14ZM4 38L16 48L28 38"
+        stroke="#E7DCC8"
+        strokeWidth={2.2}
+        strokeLinejoin="round"
+      />
+      <Path d="M16 20V32M10 26H22" stroke="#C9A978" strokeWidth={2.2} strokeLinecap="round" />
+    </Svg>
+  );
+}
 
 type Props = {
   onSignIn: () => void;
@@ -72,7 +163,6 @@ function Welcome({
   onStart,
   onSignIn,
   onCreate,
-  onRestore,
   onDevSkip,
   onDevSeed,
   reduceMotion,
@@ -87,195 +177,265 @@ function Welcome({
 }) {
   const windowDim = useWindowDimensions();
   const screenDim = Dimensions.get("window");
-  const width = windowDim.width || screenDim.width || 390;
   const height = windowDim.height || screenDim.height || 844;
   const insets = useSafeAreaInsets();
+  const compact = height < 760;
+  const orbitSize = compact ? 196 : 230;
+  const bridgeHeight = compact ? 22 : 32;
 
-  // The supplied locked panoramic artwork (3:1 aspect ratio) owns the entire screen.
-  // The device is a vertical camera window looking into a wider cinematic world.
-  const PANORAMA_ASPECT = PANORAMA_SIZE.width / PANORAMA_SIZE.height;
-  const panoramaHeight = height;
-  const panoramaWidth = panoramaHeight * PANORAMA_ASPECT;
-  const maxTravel = Math.max(0, panoramaWidth - width);
-  // Pan across the entire panoramic artwork from the opening room to the horizon and runner.
-  const panDistance = maxTravel;
+  const [activeIndex, setActiveIndex] = useState(0);
+  const tokenizedQuotes = useMemo(
+    () => WELCOME_SHOWCASE.map((item) => tokenizeQuoteWords(item.quote)),
+    [],
+  );
 
-  const pan = useSharedValue(0);
-  const push = useSharedValue(0);
-  const travel = useSharedValue(panDistance);
-  useEffect(() => {
-    travel.value = panDistance;
-  }, [panDistance, travel]);
+  // 3-beat Reanimated loop (never blocks CTA):
+  // Beat 1 (0.0s–0.4s): Full quote fades in cleanly in uniform #F7F4EE
+  // Beat 2 (0.4s–1.2s): Left-to-right distillation — unique consonants transition to #C9A978 while vowels/dups dim to 0.40
+  // Beat 3 (1.2s–2.0s): Crisp 1px #C9A978 (60%) hairline draws downward to emblem as emblem reveals (0.96 -> 1.00)
+  // Hold ~3.5s, then crossfade smoothly to the next Anchor and loop.
+  const quoteOpacity = useSharedValue(reduceMotion ? 1 : 0);
+  const distillProgress = useSharedValue(reduceMotion ? 1 : 0);
+  const hairlineProgress = useSharedValue(reduceMotion ? 1 : 0);
+  const emblemOpacity = useSharedValue(reduceMotion ? 1 : 0);
+  const emblemScale = useSharedValue(reduceMotion ? 1 : 0.96);
+  const breatheScale = useSharedValue(1);
+  const orbitAngle = useSharedValue(reduceMotion ? 38 : 2);
 
-  // Opening shot: continuous sine drift back and forth across the full panorama.
-  // Using direct withRepeat with ReduceMotion.Never to ensure reliable playback on Android.
+  const playThreeBeatCycle = useCallback(() => {
+    quoteOpacity.value = 0;
+    distillProgress.value = 0;
+    hairlineProgress.value = 0;
+    emblemOpacity.value = 0;
+    emblemScale.value = 0.96;
+
+    // Beat 1: 0.0s–0.4s uniform #F7F4EE quote fade-in
+    quoteOpacity.value = withTiming(1, { duration: 400, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.Never });
+
+    // Beat 2: 0.4s–1.2s left-to-right staggered unique-consonant distillation
+    distillProgress.value = withDelay(
+      400,
+      withTiming(1, { duration: 800, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never }),
+    );
+
+    // Beat 3: 1.2s–2.0s vertical hairline draws downward + circular emblem reveals (0.96 -> 1.00)
+    hairlineProgress.value = withDelay(
+      1200,
+      withTiming(1, { duration: 800, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.Never }),
+    );
+    emblemOpacity.value = withDelay(
+      1200,
+      withTiming(1, { duration: 800, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.Never }),
+    );
+    emblemScale.value = withDelay(
+      1200,
+      withTiming(1, { duration: 800, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.Never }),
+    );
+  }, [distillProgress, emblemOpacity, emblemScale, hairlineProgress, quoteOpacity]);
+
   useEffect(() => {
     if (reduceMotion) {
-      pan.value = 0;
-      push.value = 0;
+      quoteOpacity.value = 1;
+      distillProgress.value = 1;
+      hairlineProgress.value = 1;
+      emblemOpacity.value = 1;
+      emblemScale.value = 1;
+      breatheScale.value = 1;
+      orbitAngle.value = 38;
       return;
     }
-    pan.value = withRepeat(
-      withTiming(1, {
-        duration: HERO_PAN_MS,
-        easing: Easing.inOut(Easing.sin),
-        reduceMotion: ReduceMotion.Never,
-      }),
+
+    playThreeBeatCycle();
+
+    orbitAngle.value = withRepeat(
+      withTiming(362, { duration: 28000, easing: Easing.linear, reduceMotion: ReduceMotion.Never }),
       -1,
-      true,
+      false,
       undefined,
       ReduceMotion.Never,
     );
-    push.value = withRepeat(
-      withTiming(1, {
-        duration: HERO_PAN_MS,
-        easing: Easing.inOut(Easing.sin),
-        reduceMotion: ReduceMotion.Never,
-      }),
-      -1,
-      true,
-      undefined,
-      ReduceMotion.Never,
+    breatheScale.value = withDelay(
+      2000,
+      withRepeat(
+        withSequence(
+          withTiming(1.015, { duration: 3000, easing: Easing.inOut(Easing.sin), reduceMotion: ReduceMotion.Never }),
+          withTiming(1, { duration: 3000, easing: Easing.inOut(Easing.sin), reduceMotion: ReduceMotion.Never }),
+        ),
+        -1,
+        false,
+        undefined,
+        ReduceMotion.Never,
+      ),
     );
+
     return () => {
-      cancelAnimation(pan);
-      cancelAnimation(push);
+      cancelAnimation(quoteOpacity);
+      cancelAnimation(distillProgress);
+      cancelAnimation(hairlineProgress);
+      cancelAnimation(emblemOpacity);
+      cancelAnimation(emblemScale);
+      cancelAnimation(breatheScale);
+      cancelAnimation(orbitAngle);
     };
-  }, [reduceMotion, pan, push]);
+  }, [breatheScale, distillProgress, emblemOpacity, emblemScale, hairlineProgress, orbitAngle, playThreeBeatCycle, quoteOpacity, reduceMotion]);
 
+  // Hold ~3.5s after 2.0s reveal (5.5s total), then crossfade out and play the 3 beats for the next Anchor
+  useEffect(() => {
+    if (reduceMotion) return;
+    let swapTimer: ReturnType<typeof setTimeout> | null = null;
+    let cycleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const panStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: -travel.value * pan.value }],
+    const scheduleNext = () => {
+      cycleTimer = setTimeout(() => {
+        quoteOpacity.value = withTiming(0, { duration: 360, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
+        hairlineProgress.value = withTiming(0, { duration: 320, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
+        emblemOpacity.value = withTiming(0, { duration: 380, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
+        emblemScale.value = withTiming(0.96, { duration: 380, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
+        swapTimer = setTimeout(() => {
+          setActiveIndex((prev) => (prev + 1) % WELCOME_SHOWCASE.length);
+          playThreeBeatCycle();
+          scheduleNext();
+        }, 400);
+      }, 5500);
+    };
+
+    scheduleNext();
+
+    return () => {
+      if (cycleTimer) clearTimeout(cycleTimer);
+      if (swapTimer) clearTimeout(swapTimer);
+    };
+  }, [emblemOpacity, emblemScale, hairlineProgress, playThreeBeatCycle, quoteOpacity, reduceMotion]);
+
+  const quoteAnimStyle = useAnimatedStyle(() => ({
+    opacity: quoteOpacity.value,
   }));
-  // Scale is applied around the screen centre (not the far wider image's centre), so the
-  // push-in crops evenly and the pan range stays inside the artwork.
-  const pushStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: reduceMotion ? 1 : HERO_SCALE_START + HERO_SCALE_DRIFT * push.value },
-    ],
+
+  const hairlineAnimStyle = useAnimatedStyle(() => ({
+    height: hairlineProgress.value * bridgeHeight,
   }));
+
+  const orbitContainerAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: breatheScale.value }],
+  }));
+
+  const emblemAnimStyle = useAnimatedStyle(() => ({
+    opacity: emblemOpacity.value,
+    transform: [{ scale: emblemScale.value }],
+  }));
+
+  const orbitDotAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${orbitAngle.value}deg` }],
+  }));
+
+  const activeQuote = tokenizedQuotes[activeIndex];
+  const activeArt = WELCOME_SHOWCASE[activeIndex].art;
 
   return (
     <View style={styles.fullBleed} testID="v2-onboarding-welcome">
       <StatusBar style="light" />
-      {/* 1. PANORAMIC ENVIRONMENTAL ARTWORK — full detail, never blurred; the only
-          readability treatment is the graded overlay below. */}
-      <Animated.View style={[StyleSheet.absoluteFill, pushStyle]} pointerEvents="none">
-        <Animated.Image
-          source={panorama}
-          resizeMode="cover"
-          resizeMethod="scale"
-          fadeDuration={0}
-          style={[
-            styles.panorama,
-            {
-              width: panoramaWidth,
-              height: panoramaHeight,
-            },
-            panStyle,
-          ]}
-          accessibilityIgnoresInvertColors
-        />
-      </Animated.View>
-
-      {/* Top subtle vignette to guarantee crisp contrast behind the white brand lockup */}
-      <LinearGradient
-        colors={[
-          "rgba(8, 11, 20, 0.62)",
-          "rgba(8, 11, 20, 0.28)",
-          "transparent",
-        ]}
-        locations={[0, 0.16, 0.34]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-
-      {/* 2. NATURAL DARK GRADIENT OVERLAY (Grounds lower copy & CTA without darkening the sky) */}
-      <LinearGradient
-        colors={[
-          "transparent",
-          "rgba(10, 15, 24, 0.0)",
-          "rgba(10, 15, 24, 0.38)",
-          "rgba(10, 15, 24, 0.74)",
-          "rgba(10, 15, 24, 0.94)",
-        ]}
-        locations={[0, 0.4, 0.62, 0.82, 1.0]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-
-      {/* 3. STATIC UI OVERLAY */}
-      <Animated.View
+      <View
         style={[
           styles.welcomeContentContainer,
           {
-            paddingTop: Math.max(insets.top, 16) + 14,
-            paddingBottom: Math.max(insets.bottom, 16) + 12,
+            paddingTop: Math.max(insets.top, 16) + (compact ? 10 : 18),
+            paddingBottom: Math.max(insets.bottom, 16) + 10,
           },
         ]}
       >
-        {/* Confident, luminous Anchor 2.0 Brand Lockup */}
-        <Animated.View
-          entering={reduceMotion ? undefined : FadeInDown.delay(160).duration(600)}
-          style={styles.welcomeCenter}
-        >
-          <Image
-            source={lightMark}
-            resizeMode="contain"
-            style={styles.brandMark}
-            accessibilityLabel="Anchor brand mark"
-          />
+        {/* Top brand lockup */}
+        <View style={styles.welcomeCenter}>
+          <WelcomeAnchorLogo />
           <Text style={styles.wordmark}>ANCHOR</Text>
-          <Text style={styles.brandSub}>VISUAL GOAL SETTING</Text>
-        </Animated.View>
+        </View>
 
-        {/* Editorial Copy & Primary CTA */}
-        <Animated.View
-          entering={reduceMotion ? undefined : FadeInDown.delay(380).duration(700)}
-          style={styles.welcomeBottom}
-        >
-          <Text style={styles.welcomeTitle}>
-            Turn one goal{"\n"}into a picture.
+        {/* Center 3-beat hero showcase (non-blocking) */}
+        <View style={styles.showcaseWrap} pointerEvents="none">
+          <Animated.View style={[styles.quoteBox, quoteAnimStyle]}>
+            <View
+              key={activeIndex}
+              style={styles.quoteWordsWrap}
+              accessibilityLabel={WELCOME_SHOWCASE[activeIndex].quote}
+            >
+              {activeQuote.words.map((word, wIdx) => (
+                <View key={wIdx} style={styles.quoteWord}>
+                  {word.map((glyph) => (
+                    <DistillGlyph
+                      key={glyph.index}
+                      glyph={glyph}
+                      total={activeQuote.total}
+                      progress={distillProgress}
+                      compact={compact}
+                    />
+                  ))}
+                  {wIdx < activeQuote.words.length - 1 ? (
+                    <Text style={[styles.quoteText, compact && styles.quoteTextCompact]}>{" "}</Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          </Animated.View>
+
+          <View style={[styles.bridgeSlot, { height: bridgeHeight }]}>
+            <Animated.View style={[styles.bridgeLine, hairlineAnimStyle]} />
+          </View>
+
+          <Animated.View
+            style={[
+              styles.orbitOuter,
+              { width: orbitSize, height: orbitSize, borderRadius: orbitSize / 2 },
+              orbitContainerAnimStyle,
+            ]}
+          >
+            {/* Rotating container for the orbiting gold dot */}
+            <Animated.View style={[StyleSheet.absoluteFill, orbitDotAnimStyle]}>
+              <View style={styles.orbitDot} />
+            </Animated.View>
+
+            <Animated.View style={[styles.emblemWrap, emblemAnimStyle]}>
+              <Image
+                source={activeArt}
+                resizeMode="contain"
+                style={styles.emblemImage}
+                accessibilityLabel="Example Anchor emblem"
+              />
+            </Animated.View>
+          </Animated.View>
+        </View>
+
+        {/* Editorial Copy & Immediately-Tappable Primary CTA */}
+        <View style={styles.welcomeBottom}>
+          <Text style={[styles.welcomeTitle, compact && styles.welcomeTitleCompact]}>
+            Turn one intention{"\n"}into a symbol.
           </Text>
           <Text style={styles.welcomeBody}>
-            Write down something you want to do. Turn your words into a visual reminder you can return to each day.
+            Write one clear goal. Anchor distills it into a geometric emblem you can focus on in 30 seconds a day.
           </Text>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Create my first anchor"
+            accessibilityLabel="Create my first Anchor"
             onPress={onStart}
-            style={styles.welcomeCta}
+            style={({ pressed }) => [styles.welcomeCta, pressed && { opacity: 0.9 }]}
           >
-            <Text style={styles.welcomeCtaText}>Create my first anchor</Text>
-            <ArrowRight size={20} color="#14162B" strokeWidth={2.2} />
+            <Text style={styles.welcomeCtaText}>Create my first Anchor</Text>
+            <ArrowRight size={19} color="#0F141D" strokeWidth={2.2} />
           </Pressable>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Already use Anchor? Sign in"
+            accessibilityLabel="Already have an Anchor? Sign in"
             onPress={() => { OnboardingAnalytics.cta("welcome", "sign_in"); onSignIn(); }}
             style={styles.signIn}
           >
             <Text style={styles.signInText}>
-              Already use Anchor?{" "}
+              Already have an Anchor?{" "}
               <Text style={styles.signInUnderline}>Sign in</Text>
             </Text>
           </Pressable>
 
-          {onRestore ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Restore from backup"
-              onPress={onRestore}
-              style={styles.signIn}
-            >
-              <Text style={styles.signInText}><Text style={styles.signInUnderline}>Restore from backup</Text></Text>
-            </Pressable>
-          ) : null}
-
           {__DEV__ ? (
-            <View style={{ flexDirection: "row", gap: 10, justifyContent: "center", marginTop: 14 }}>
+            <View style={{ flexDirection: "row", gap: 10, justifyContent: "center", marginTop: 10 }}>
               {onCreate ? (
                 <Pressable
                   accessibilityRole="button"
@@ -308,9 +468,8 @@ function Welcome({
               ) : null}
             </View>
           ) : null}
-        </Animated.View>
-      </Animated.View>
-
+        </View>
+      </View>
     </View>
   );
 }
@@ -434,7 +593,7 @@ export function V2OnboardingJourney({ onSignIn, onCreate, onRestore, onDevSkip, 
   if (step === "welcome")
     return (
       <View style={styles.screen}>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
         <Welcome
           onStart={() => { OnboardingAnalytics.cta("welcome", "start"); onCreate(); }}
           onSignIn={onSignIn}
@@ -495,98 +654,150 @@ const styles = StyleSheet.create({
   openingScreen: { backgroundColor: colors.ink.deep, overflow: "hidden" },
   paperScreen: { backgroundColor: colors.background },
   darkScreen: { backgroundColor: colors.ink.base },
-  fullBleed: { flex: 1, backgroundColor: "#0E151C", overflow: "hidden" },
-  panorama: { position: "absolute", top: 0, left: 0 },
+  fullBleed: { flex: 1, backgroundColor: "#0F141D", overflow: "hidden" },
   welcomeContentContainer: {
     flex: 1,
     justifyContent: "space-between",
-    paddingHorizontal: 28,
+    paddingHorizontal: 25,
   },
   welcomeCenter: {
     alignItems: "center",
     alignSelf: "center",
   },
-  brandMark: {
-    // The opening brand moment of the entire experience: generous presence with breathing room
-    width: 60,
-    height: 78,
-    shadowColor: "#000000",
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-  },
   wordmark: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    letterSpacing: 9,
-    fontFamily: "Inter-SemiBold",
-    marginTop: 14,
-    textShadowColor: "rgba(0, 0, 0, 0.45)",
-    textShadowRadius: 8,
-    textShadowOffset: { width: 0, height: 1 },
-  },
-  brandSub: {
-    color: "rgba(255, 255, 255, 0.85)",
-    fontSize: 10.5,
-    letterSpacing: 3.5,
+    color: "#DCC398",
+    fontSize: 11,
+    letterSpacing: 4.5,
     fontFamily: "Inter-SemiBold",
     marginTop: 7,
-    textShadowColor: "rgba(0, 0, 0, 0.45)",
-    textShadowRadius: 6,
-    textShadowOffset: { width: 0, height: 1 },
+    paddingLeft: 4,
+  },
+  showcaseWrap: {
+    alignItems: "center",
+    justifyContent: "center",
+    marginVertical: 4,
+  },
+  quoteBox: {
+    minHeight: 58,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 10,
+  },
+  quoteText: {
+    color: "#F7F4EE",
+    fontFamily: "EBGaramond-Regular",
+    fontSize: 25,
+    lineHeight: 29,
+    textAlign: "center",
+    maxWidth: 312,
+  },
+  quoteWordsWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    maxWidth: 320,
+  },
+  quoteWord: {
+    flexDirection: "row",
+  },
+  quoteTextCompact: {
+    fontSize: 22,
+    lineHeight: 26,
+  },
+  bridgeSlot: {
+    alignItems: "center",
+    justifyContent: "flex-start",
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  bridgeLine: {
+    width: 1,
+    backgroundColor: "rgba(201, 169, 120, 0.6)",
+  },
+  orbitOuter: {
+    borderWidth: 1,
+    borderColor: "rgba(201, 169, 120, 0.25)",
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  orbitDot: {
+    position: "absolute",
+    top: -2.5,
+    alignSelf: "center",
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: "#C9A978",
+  },
+  emblemWrap: {
+    position: "absolute",
+    top: 7,
+    right: 7,
+    bottom: 7,
+    left: 7,
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  emblemImage: {
+    width: "100%",
+    height: "100%",
   },
   welcomeBottom: {
     alignSelf: "stretch",
-    alignItems: "stretch",
+    alignItems: "center",
   },
   welcomeTitle: {
-    color: "#FFFFFF",
-    fontSize: 34,
-    lineHeight: 40,
-    fontFamily: "Inter-SemiBold",
-    letterSpacing: -0.6,
-    textAlign: "left",
+    color: "#F7F4EE",
+    fontSize: 42,
+    lineHeight: 44,
+    fontFamily: "EBGaramond-Regular",
+    textAlign: "center",
+  },
+  welcomeTitleCompact: {
+    fontSize: 36,
+    lineHeight: 38,
   },
   welcomeBody: {
-    color: "rgba(255, 255, 255, 0.82)",
+    color: "#CCCFD4",
     fontSize: 15,
     lineHeight: 22,
     fontFamily: "Inter-Regular",
-    textAlign: "left",
+    textAlign: "center",
     marginTop: 12,
-    marginBottom: 26,
-    maxWidth: 340,
+    marginBottom: 24,
+    maxWidth: 332,
   },
   welcomeCta: {
     height: 56,
-    borderRadius: 28,
-    backgroundColor: "#F4DDB8",
+    borderRadius: 40,
+    backgroundColor: "#E7CDA5",
     paddingHorizontal: 24,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
+    gap: 14,
     alignSelf: "stretch",
   },
   welcomeCtaText: {
-    color: "#14162B",
+    color: "#0F141D",
     fontFamily: "Inter-SemiBold",
-    fontSize: 16,
+    fontSize: 15.5,
   },
   signIn: {
     alignSelf: "center",
-    paddingTop: 16,
+    paddingTop: 18,
     paddingBottom: 4,
   },
   signInText: {
-    color: "rgba(255, 255, 255, 0.75)",
+    color: "#CCCFD4",
     fontSize: 13.5,
     fontFamily: "Inter-Regular",
     textAlign: "center",
   },
   signInUnderline: {
-    color: "#F4DDB8",
+    color: "#E7CDA5",
     fontFamily: "Inter-SemiBold",
-    textDecorationLine: "underline",
   },
   header: {
     height: 54,

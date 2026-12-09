@@ -16,6 +16,8 @@ import {
   View,
 } from 'react-native';
 import * as AppleAuthentication from 'expo-apple-authentication';
+import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
 import Animated, {
   Easing,
   FadeIn,
@@ -420,14 +422,23 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
 
   return (
     <View style={styles.root} testID="v2-sealed-save">
+      <StatusBar style="dark" />
       <View style={styles.landscape} pointerEvents="none">
         <Image
           source={require('@/assets/images/auth-landscape-valley.png')}
           resizeMode="cover"
-          style={{ width: '100%', height: Math.round(height * 0.3) }}
+          style={{ width: '100%', height: Math.round(height * 0.34) }}
           accessible={false}
         />
       </View>
+      {!confirmed ? (
+        <LinearGradient
+          colors={['rgba(245,240,230,0)', 'rgba(245,240,230,0.94)', '#F5F0E6']}
+          locations={[0, 0.38, 1]}
+          style={[styles.landscapeScrim, { height: Math.round(height * 0.42) }]}
+          pointerEvents="none"
+        />
+      ) : null}
 
       <ScrollView
         ref={scrollViewRef}
@@ -459,11 +470,13 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
 
         {confirmed ? (
           <Animated.View key="saved" entering={reduceMotion ? undefined : FadeIn.duration(280)} exiting={FadeOut.duration(120)} style={styles.block}>
-            <Text style={styles.title} accessibilityRole="header">PROGRESS SAVED</Text>
+            <Text style={styles.title} accessibilityRole="header">
+              {saved === 'account' ? 'Anchor saved.' : 'Your Anchor is ready.'}
+            </Text>
             <Text style={styles.body}>
               {saved === 'account'
-                ? 'Your Anchor is saved to your account\nand ready whenever you are.'
-                : 'Your Anchor is saved on this device\nand ready whenever you are.'}
+                ? 'Backed up to your account and ready whenever you are.'
+                : 'Saved locally on this device. You can back it up anytime in Settings.'}
             </Text>
             <Pressable
               testID="v2-sealed-save-home"
@@ -480,7 +493,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
           <Animated.View key="options" exiting={FadeOut.duration(120)} style={styles.block}>
             <Animated.View entering={enter(300)} style={styles.centered}>
               <Text style={[styles.title, emailOpen && styles.titleCompact]} accessibilityRole="header">
-                YOUR ANCHOR{'\n'}IS SEALED
+                Your Anchor is sealed.
               </Text>
               {intention ? (
                 <Text style={styles.intention} numberOfLines={2}>{'“'}{intention}{'”'}</Text>
@@ -490,12 +503,12 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
 
             <Animated.View entering={enter(420)} style={styles.centered}>
               <Text style={styles.heading}>
-                {isSubscriptionRequired ? 'Anchor Pro required' : 'Save your progress'}
+                {isSubscriptionRequired ? 'Anchor Pro required' : 'Back up your Anchor'}
               </Text>
               <Text style={styles.body}>
                 {isSubscriptionRequired
                   ? 'This account already used its free Anchor.\nSubscribe to Pro to save this Anchor,\nor discard it to continue.'
-                  : 'Create a free account to keep your\nAnchor, practice history, and progress\nwith you.'}
+                  : 'Create a free account to sync your Anchor and practice history across devices.'}
               </Text>
             </Animated.View>
 
@@ -680,13 +693,13 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                 <Pressable
                   testID="v2-sealed-save-skip"
                   accessibilityRole="button"
-                  accessibilityLabel="Continue without an account"
+                  accessibilityLabel="Continue on this device only"
                   disabled={loading}
                   onPress={keepOnDevice}
                   hitSlop={8}
                   style={styles.quiet}
                 >
-                  <Text style={styles.quietText}>Continue without an account</Text>
+                  <Text style={styles.quietText}>Continue on this device only</Text>
                 </Pressable>
 
                 <Pressable
@@ -746,6 +759,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   paywallContainer: { zIndex: 100, backgroundColor: colors.canvas },
   landscape: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0.85 },
+  landscapeScrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   content: { flexGrow: 1, paddingHorizontal: 24, alignItems: 'stretch' },
   coinWrap: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', zIndex: 2 },
   badge: {
@@ -774,12 +788,12 @@ const styles = StyleSheet.create({
   titleCompact: { fontSize: 26, lineHeight: 30 },
   intention: {
     fontFamily: SERIF_ITALIC,
-    fontSize: 19,
-    lineHeight: 25,
+    fontSize: 17,
+    lineHeight: 23,
     color: '#34312D',
     textAlign: 'center',
     marginTop: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 0,
   },
   rule: { width: 26, height: 1, backgroundColor: GOLD, marginTop: 14, marginBottom: 16 },
   heading: { fontFamily: SERIF, fontSize: 23, lineHeight: 28, color: '#171717', textAlign: 'center', marginBottom: 8 },
@@ -855,10 +869,10 @@ const styles = StyleSheet.create({
   homeButton: { marginTop: 26, justifyContent: 'center', paddingHorizontal: 20 },
   error: { fontFamily: typography.utility.fontFamily, fontSize: 13, lineHeight: 18, color: colors.semantic.error, textAlign: 'center', marginTop: 10 },
   quiet: { alignItems: 'center', paddingVertical: 8 },
-  quietText: { fontFamily: typography.utility.fontFamily, fontSize: 15, color: '#3F3B35' },
-  signIn: { fontFamily: typography.utility.fontFamily, fontSize: 13.5, color: '#6C6861' },
-  signInLink: { fontFamily: typography.utilitySemibold.fontFamily, color: INK, textDecorationLine: 'underline' },
-  legal: { fontFamily: typography.caption.fontFamily, fontSize: 11.5, lineHeight: 17, color: '#7A756D', textAlign: 'center', marginTop: 2 },
-  legalLink: { color: '#3F3B35', textDecorationLine: 'underline' },
+  quietText: { fontFamily: typography.utility.fontFamily, fontSize: 15, color: '#525A68' },
+  signIn: { fontFamily: typography.utility.fontFamily, fontSize: 13.5, color: '#525A68' },
+  signInLink: { fontFamily: typography.utilitySemibold.fontFamily, color: '#141923', textDecorationLine: 'underline' },
+  legal: { fontFamily: typography.caption.fontFamily, fontSize: 12, lineHeight: 18, color: '#525A68', textAlign: 'center', marginTop: 4 },
+  legalLink: { color: '#141923', textDecorationLine: 'underline' },
   back: { position: 'absolute', left: 14, width: 44, height: 44, justifyContent: 'center', alignItems: 'flex-start', paddingLeft: 4 },
 });

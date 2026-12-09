@@ -61,30 +61,100 @@ interface RevenueCatStoreProduct {
   currencyCode?: string;
   subscriptionPeriod?: string | null;
   introPrice?: {
+    price?: number;
     priceString?: string;
     cycles?: number;
     period?: string;
+    periodUnit?: string;
+    periodNumberOfUnits?: number;
   } | null;
   defaultOption?: RevenueCatSubscriptionOption | null;
   subscriptionOptions?: RevenueCatSubscriptionOption[] | null;
 }
 
+interface RevenueCatPricingPhase {
+  price?: number | { amountMicros?: number; amount?: number; formatted?: string };
+  offerPaymentMode?: string | null;
+  period?: { iso8601?: string; unit?: string; value?: number };
+  billingPeriod?: { iso8601?: string; unit?: string; value?: number };
+}
+
 interface RevenueCatSubscriptionOption {
-  freePhase?: {
-    price?: number | { amountMicros?: number };
-    period?: { iso8601?: string };
-    billingPeriod?: { iso8601?: string };
-  } | null;
-  pricingPhases?: Array<{ price?: { amountMicros?: number }; billingPeriod?: { iso8601?: string } }>;
+  id?: string;
+  freePhase?: RevenueCatPricingPhase | null;
+  introPhase?: RevenueCatPricingPhase | null;
+  pricingPhases?: RevenueCatPricingPhase[];
+}
+
+function isZeroPricePhase(phase: RevenueCatPricingPhase | null | undefined): boolean {
+  if (!phase) return false;
+  if (phase.offerPaymentMode === 'FREE_TRIAL') return true;
+  if (typeof phase.price === 'number') return phase.price === 0;
+  if (typeof phase.price === 'object' && phase.price != null) {
+    if (typeof phase.price.amountMicros === 'number') return phase.price.amountMicros === 0;
+    if (typeof phase.price.amount === 'number') return phase.price.amount === 0;
+  }
+  return false;
+}
+
+function extractFreePhase(option: RevenueCatSubscriptionOption | null | undefined): RevenueCatPricingPhase | null {
+  if (!option) return null;
+  if (option.freePhase) return option.freePhase;
+  if (isZeroPricePhase(option.introPhase)) return option.introPhase ?? null;
+  const zeroPricingPhase = (option.pricingPhases ?? []).find((phase) => isZeroPricePhase(phase));
+  return zeroPricingPhase ?? null;
 }
 
 /**
- * Google Play keeps a free trial on its own offer, so the default option often has none.
- * Look across every option for the first one that carries a free phase.
+ * Google Play keeps a free trial on its own offer, or on `defaultOption.freePhase`.
+ * Look across `defaultOption` and every `subscriptionOptions` entry for the first one with a free phase.
  */
 function findAndroidTrialOption(product: RevenueCatStoreProduct | undefined): RevenueCatSubscriptionOption | null {
   const options = [product?.defaultOption, ...(product?.subscriptionOptions ?? [])];
-  return options.find((option) => option?.freePhase) ?? null;
+  return options.find((option) => Boolean(extractFreePhase(option))) ?? null;
+}
+
+function isSupportedTrialPeriod(iso8601: string | undefined, unit?: string, value?: number): boolean {
+  if (iso8601) {
+    const normalized = iso8601.toUpperCase();
+    // Google Play encodes a 7-day trial as either P7D (7 days) or P1W (1 week).
+    if (normalized === 'P7D' || normalized === 'P1W') return true;
+    return false;
+  }
+  if (unit && typeof value === 'number') {
+    const normalizedUnit = unit.toUpperCase();
+    return (normalizedUnit === 'DAY' && value === 7) || (normalizedUnit === 'WEEK' && value === 1);
+  }
+  return true;
+}
+
+function isAndroidProductTrialEligible(product: RevenueCatStoreProduct | undefined): boolean {
+  if (!product) return false;
+
+  const trialOption = findAndroidTrialOption(product);
+  const freePhase = extractFreePhase(trialOption);
+  if (freePhase) {
+    const priceIsFree =
+      freePhase === trialOption?.freePhase
+        ? typeof freePhase.price === 'object' && freePhase.price != null
+          ? (freePhase.price.amountMicros ?? freePhase.price.amount ?? 0) === 0
+          : typeof freePhase.price === 'number'
+            ? freePhase.price === 0
+            : true
+        : isZeroPricePhase(freePhase);
+    const periodObj = freePhase.billingPeriod ?? freePhase.period;
+    if (priceIsFree && isSupportedTrialPeriod(periodObj?.iso8601, periodObj?.unit, periodObj?.value)) {
+      return true;
+    }
+  }
+
+  // Fallback: RevenueCat also surfaces the active free trial on `product.introPrice` (price === 0).
+  const intro = product.introPrice;
+  if (intro && intro.price === 0) {
+    return isSupportedTrialPeriod(intro.period, intro.periodUnit, intro.periodNumberOfUnits);
+  }
+
+  return false;
 }
 
 /** The SDK exposes a package's store product as `product`; `storeProduct` is only a legacy fallback. */
@@ -616,27 +686,9 @@ class RevenueCatService {
           }
         }
       } else if (Platform.OS === 'android') {
-        for (const [planId, pkg] of [['monthly', monthlyPackage], ['annual', annualPackage] ] as const) {
+        for (const [planId, pkg] of [['monthly', monthlyPackage], ['annual', annualPackage]] as const) {
           const product = packageProduct(pkg);
-          const freePhase = findAndroidTrialOption(product)?.freePhase;
-          // TEMP diagnostic: remove once Android trial eligibility is confirmed on device.
-          logger.info(`[RevenueCat][trial-debug] ${planId}`, {
-            productId: product?.identifier ?? null,
-            options: (product?.subscriptionOptions ?? []).map((option) => ({
-              id: (option as { id?: string }).id ?? null,
-              isBasePlan: (option as { isBasePlan?: boolean }).isBasePlan ?? null,
-              tags: (option as { tags?: string[] }).tags ?? null,
-              hasFreePhase: Boolean(option?.freePhase),
-            })),
-          });
-          const amountMicros =
-            typeof freePhase?.price === 'object'
-              ? freePhase.price?.amountMicros
-              : freePhase?.price === 0
-                ? 0
-                : undefined;
-          const period = freePhase?.billingPeriod?.iso8601 ?? freePhase?.period?.iso8601;
-          const trialEligible = amountMicros === 0 && (!period || period === 'P7D');
+          const trialEligible = isAndroidProductTrialEligible(product);
           if (metadata[planId]) metadata[planId] = { ...metadata[planId]!, trialEligible };
         }
       }

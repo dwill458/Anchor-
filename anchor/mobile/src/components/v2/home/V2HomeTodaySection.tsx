@@ -14,6 +14,8 @@ import { resolvePracticeArtwork } from '@/components/v2/practice';
 
 type Props = {
   today: V2HomeTodayState;
+  /** Day-1 cue: show subtle muted-gold STEP 1 pill when the user has 0 completed practices. */
+  showStep1?: boolean;
   /**
    * The image Today borrows to illustrate a Visualize recommendation. Used
    * ONLY when the recommended mode is Visualize — it never changes which
@@ -112,7 +114,7 @@ export function todayReasonCopy(reason: string, mode: keyof typeof V2_RECOMMENDA
  */
 type ReadyToday = Extract<V2HomeTodayState, { state: 'ready' }>;
 
-function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
+function V2HomeTodaySectionComponent({ today, showStep1 = false, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
   const lastReadyRef = useRef<ReadyToday | null>(today.state === 'ready' ? today : null);
   if (today.state === 'ready') {
     lastReadyRef.current = today;
@@ -243,6 +245,11 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
             <Polygon points="0,0 9,11 0,22" fill={doneToday ? completedTint : accent} />
           </Svg>
         </View>
+        {showStep1 && !doneToday ? (
+          <View testID="v2-home-today-step1" style={styles.stepPill}>
+            <Text style={styles.stepPillText}>STEP 1</Text>
+          </View>
+        ) : null}
       </View>
 
       {/* // DEFERRED: The former completion headline showed the next mode instead of the mode just completed.
@@ -344,6 +351,21 @@ const styles = StyleSheet.create({
     color: colors.graphite.text.tertiary,
   },
   ribbon: { alignSelf: 'flex-start', paddingHorizontal: 9, paddingVertical: 4 },
+  stepPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 24,
+    backgroundColor: 'rgba(17, 24, 34, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(201, 169, 120, 0.38)',
+  },
+  stepPillText: {
+    fontFamily: typography.bodySemiBold,
+    fontSize: 9,
+    letterSpacing: 1.4,
+    color: '#D0B48A',
+    textTransform: 'uppercase',
+  },
   // DEFERRED: The outlined done tag is retained here as history after switching to a mode-tinted pennant.
   // doneRibbon: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.graphite.hairlineStrong },
   // DEFERRED: The outlined tag text color is retained after switching to full mode color.

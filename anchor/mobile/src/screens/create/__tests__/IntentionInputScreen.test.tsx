@@ -67,7 +67,7 @@ describe('IntentionInputScreen', () => {
         expect(screen.getByText('INTENTION')).toBeTruthy();
         expect(screen.getByText('Every Anchor starts')).toBeTruthy();
         expect(screen.getByText('here.')).toBeTruthy();
-        expect(screen.getByText('Write one clear intention.')).toBeTruthy();
+        expect(screen.getByText('Write one clear intention, or tap a starting point below.')).toBeTruthy();
         expect(screen.getByText('YOUR INTENTION')).toBeTruthy();
         expect(screen.getByText('0/100')).toBeTruthy();
         expect(screen.getByText('Continue →')).toBeTruthy();
@@ -82,10 +82,11 @@ describe('IntentionInputScreen', () => {
         expect(useFirstAnchorFlowStore.getState().draft?.generationRequestKey).toBe('recoverable-session-key');
     });
 
-    it('shows the static hint pair before anything is typed', () => {
+    it('shows the unified guidance and starter pills in regular creation flow', () => {
         render(<IntentionInputScreen />);
-        expect(screen.getByText('“I want to stop getting distracted.”')).toBeTruthy();
-        expect(screen.getByText('“I am fully present with my work.”')).toBeTruthy();
+        expect(screen.getByText("Write it as if it's already true.")).toBeTruthy();
+        expect(screen.getByText('OR START WITH ONE')).toBeTruthy();
+        expect(screen.getByText('I stay focused on what matters most')).toBeTruthy();
         expect(screen.getByText('Three rules for a stronger intention.')).toBeTruthy();
     });
 

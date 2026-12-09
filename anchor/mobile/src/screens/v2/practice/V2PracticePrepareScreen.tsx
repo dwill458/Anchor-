@@ -272,16 +272,13 @@ export function V2PracticePrepareScreen({
                       onPress={() => setDuration(option)}
                       style={[
                         styles.durationButton,
-                        isSelected && {
-                          borderColor: definition.accent,
-                          backgroundColor: `${definition.accent}14`,
-                        },
+                        isSelected && styles.durationButtonSelected,
                       ]}
                     >
                       <Text
                         style={[
                           styles.durationButtonText,
-                          isSelected && { color: definition.accent, fontWeight: '700' },
+                          isSelected && styles.durationButtonTextSelected,
                         ]}
                       >
                         {v2PracticeDurationLabel(option)}
@@ -374,8 +371,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   intentionText: {
-    ...typography.headingLG,
-    color: colors.text.primary,
+    fontFamily: 'EBGaramond-Regular',
+    fontSize: 32,
+    lineHeight: 36,
+    color: '#141923',
     textAlign: 'center',
     paddingHorizontal: spacing[4],
   },
@@ -420,17 +419,25 @@ const styles = StyleSheet.create({
   },
   durationButton: {
     flex: 1,
-    minHeight: 52,
+    minHeight: 50,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: radii.md,
+    borderColor: '#DFD9CD',
+    borderRadius: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
+    backgroundColor: '#FFFDF8',
+  },
+  durationButtonSelected: {
+    borderColor: '#111822',
+    backgroundColor: '#111822',
   },
   durationButtonText: {
     ...typography.labelMD,
-    color: colors.text.primary,
+    color: '#141923',
+  },
+  durationButtonTextSelected: {
+    color: '#F7F4EE',
+    fontWeight: '600',
   },
   visionCard: {
     backgroundColor: colors.surface,

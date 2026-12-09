@@ -247,16 +247,6 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
     });
   }
 
-  const applying = rm || tf >= T.redrawStart + T.materialLag;
-  drawCaption(p, pal, applying ? 'Applying your style…' : 'Drawing your line…', fade, { time: tf, reduceMotion: rm });
-  // Keep the stage visible throughout the wait. Alloy needs this expectation even if recommended.
-  const longerWait = f.longerWait || f.styleId === 'alloy';
-  if (applying && ((longerWait && f.styleName) || f.slow)) {
-    const expectation = longerWait && f.styleName
-      ? 'Forging your Anchor — this one takes a moment.'
-      : 'Still working on your anchor…';
-    p.text(expectation, W / 2, CAPTION_Y + 24, {
-      font: SANS(12), color: pal.fg, alpha: 0.84 * fade, align: 'center',
-    });
-  }
+  // Bottom progress tracker & recall tip are rendered in React (FormProgressOverlay)
+  // while this canvas preserves the line-tracing wait animation untouched.
 }

@@ -3,6 +3,7 @@ import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
@@ -167,6 +168,9 @@ export function V2HomeScreen() {
   const insets = useSafeAreaInsets();
   const { gutter } = useV2Responsive();
   const elastic = useHomeElasticScroll();
+  useEffect(() => {
+    elastic.scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [elastic.scrollRef]);
   const intents = useV2DailyShellIntents();
   const threadEvents = useV2ThreadEventQueue({
     channel: 'HOME_CONTEXT',
@@ -533,13 +537,13 @@ export function V2HomeScreen() {
     doneToday: todayForDisplay.state === 'ready' && Boolean(todayForDisplay.doneToday),
     mode: todayForDisplay.state === 'ready' ? todayForDisplay.mode : undefined, hasCompletedPractice,
     hasVision, progressAvailable: model.progress.state !== 'none', anchorCount: model.anchorList.length, secondAnchorArrival, requestedBeat });
-  const firstTodayTeachingReady = !secondAnchorArrival && homeTeachingAvailable && teachingTargetRevision > 0 && !hasCompletedPractice &&
-    todayForDisplay.state === 'ready' && !todayForDisplay.doneToday && todayForDisplay.mode !== 'release';
+  // Suppress the 'home.today' ("Start here each day.") spotlight modal on Home so first arrival
+  // never auto-scrolls past the newly sealed Anchor emblem (Day-1 cue is now the inline STEP 1 pill).
   const teachingQueue = useTeachingQueue({ screenId: 'home', accountId: teachingAccountId, contextKey: selectedId ?? undefined, targetRevision: teachingTargetRevision,
     eligible: homeIsIdle
-      ? eligibleTeaching.filter(beat => beat !== 'home.today' || teachingTargetRevision > 0)
-      : firstTodayTeachingReady ? ['home.today'] : [],
-    cap: 1, blocked: !homeIsIdle && !firstTodayTeachingReady, isFocused: teachingFocus.isFocused, presentWhenReady: true });
+      ? eligibleTeaching.filter(beat => beat !== 'home.today')
+      : [],
+    cap: 1, blocked: !homeIsIdle, isFocused: teachingFocus.isFocused, presentWhenReady: true });
   const activeAnchorIds = useMemo(() => model.anchorList.map(item => item.anchor.id), [model.anchorList]);
   const recommendedDurationSeconds = todayForDisplay.state === 'ready'
     ? (todayForDisplay.doneToday?.durationSeconds ?? todayForDisplay.durationSeconds)
@@ -746,6 +750,7 @@ export function V2HomeScreen() {
   return (
     <HomeArrivalProvider value={arrival.context}>
     <SafeAreaView edges={TOP_EDGE} style={styles.creamScreen} testID="v2-home-screen">
+      <StatusBar style="dark" />
       <V2AssetPrewarm sources={nextScreenArt} remoteUris={prewarmRemoteUris} />
       <GestureDetector gesture={elastic.elasticPan}>
       <View ref={scrollViewportRef} collapsable={false} style={styles.scrollHost}>
@@ -823,6 +828,7 @@ export function V2HomeScreen() {
               <V2HomeTodaySection
                 testID="v2-home-today"
                 today={todayForDisplay}
+                showStep1={!hasCompletedPractice}
                 visionCoverUri={todayVisionUri}
                 visionCoverIsReused={todayVisionIsReused}
                 contentStyle={contentVeilStyle}

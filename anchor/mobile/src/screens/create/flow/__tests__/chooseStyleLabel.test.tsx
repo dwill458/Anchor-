@@ -27,5 +27,5 @@ it('keeps the style line spacing but paints one centred label outside the pager'
   let overlay = label.parent;
   while (overlay && StyleSheet.flatten(overlay.props.style)?.position !== 'absolute') overlay = overlay.parent;
   expect(StyleSheet.flatten(overlay!.props.style)).toMatchObject({ top: CARD.y + CARD.height + 26 + 24, left: 0, width: 390 });
-  expect(screen.getByText('Hold your Anchor to seal')).toBeTruthy();
+  expect(screen.getByText('Hold to seal Anchor')).toBeTruthy();
 });

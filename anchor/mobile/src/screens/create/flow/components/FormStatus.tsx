@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { runOnJS, useAnimatedReaction, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 
 import { colors } from '@/theme/colors';
 import type { GenerationFailureKind } from '@/services/AnchorGenerationService';
@@ -60,6 +61,58 @@ export function SlowRetry({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/**
+ * 3-step forming progress tracker (04-forming):
+ * Step 1 starts completed ("✓ 1/3 Geometry mapped"), Step 2 is active ("2/3 Rendering texture"),
+ * Step 3 becomes active near completion ("3/3 Finishing emblem"), with a smooth muted-gold
+ * progress bar and daily recall tip underneath.
+ */
+export function FormProgressOverlay({ progress }: { progress: SharedValue<number> }) {
+  const [stage, setStage] = useState<2 | 3>(2);
+
+  useAnimatedReaction(
+    () => (progress.value >= 0.78 ? 3 : 2),
+    (next, prev) => {
+      if (next !== prev) runOnJS(setStage)(next as 2 | 3);
+    },
+    [],
+  );
+
+  const fillStyle = useAnimatedStyle(() => {
+    const pct = Math.max(0.36, Math.min(0.96, 0.36 + progress.value * 0.6));
+    return { width: `${pct * 100}%` };
+  });
+
+  return (
+    <View style={styles.progressRoot} pointerEvents="none" accessibilityLiveRegion="polite">
+      <View style={styles.stepsRow}>
+        <View style={styles.stepCol}>
+          <Text style={[styles.stepNum, styles.stepDoneNum]}>✓ 1/3</Text>
+          <Text style={styles.stepLabel}>{'Geometry\nmapped'}</Text>
+        </View>
+        <View style={styles.stepCol}>
+          <Text style={[styles.stepNum, stage === 2 ? styles.stepActiveNum : styles.stepDoneNum]}>
+            {stage > 2 ? '✓ 2/3' : '2/3'}
+          </Text>
+          <Text style={[styles.stepLabel, stage === 2 && styles.stepActiveLabel]}>{'Rendering\ntexture'}</Text>
+        </View>
+        <View style={styles.stepCol}>
+          <Text style={[styles.stepNum, stage === 3 && styles.stepActiveNum]}>3/3</Text>
+          <Text style={[styles.stepLabel, stage === 3 && styles.stepActiveLabel]}>{'Finishing\nemblem'}</Text>
+        </View>
+      </View>
+
+      <View style={styles.track}>
+        <Animated.View style={[styles.trackFill, fillStyle]} />
+      </View>
+
+      <Text style={styles.tipText}>
+        Tip: Returning to your Anchor for 30 seconds a day strengthens recall.
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   root: {
     position: 'absolute',
@@ -104,5 +157,66 @@ const styles = StyleSheet.create({
     color: colors.creation.cream,
     opacity: 0.85,
     textDecorationLine: 'underline',
+  },
+  progressRoot: {
+    position: 'absolute',
+    left: 0,
+    width: DESIGN_WIDTH,
+    bottom: 54,
+    paddingHorizontal: 25,
+  },
+  stepsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+  },
+  stepCol: {
+    width: '32%',
+    alignItems: 'center',
+  },
+  stepNum: {
+    fontFamily: 'Inter-SemiBold',
+    fontSize: 12,
+    letterSpacing: 1,
+    color: '#AEB0BD',
+    marginBottom: 5,
+    textAlign: 'center',
+  },
+  stepDoneNum: {
+    color: '#C9A978',
+  },
+  stepActiveNum: {
+    color: '#E6C797',
+  },
+  stepLabel: {
+    fontFamily: 'Inter-Regular',
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: '#AEB0BD',
+    textAlign: 'center',
+  },
+  stepActiveLabel: {
+    color: '#E6C797',
+    fontFamily: 'Inter-SemiBold',
+  },
+  track: {
+    marginTop: 18,
+    marginBottom: 20,
+    height: 3,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  trackFill: {
+    height: '100%',
+    backgroundColor: '#C9A978',
+    borderRadius: 4,
+  },
+  tipText: {
+    fontFamily: 'Inter-Regular',
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: '#C9CBD6',
+    textAlign: 'center',
   },
 });

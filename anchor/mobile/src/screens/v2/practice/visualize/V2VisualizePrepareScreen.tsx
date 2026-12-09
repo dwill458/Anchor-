@@ -396,8 +396,8 @@ export function V2VisualizePrepareScreen({ anchor, statement, visionId, tiles, n
                 <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected }}
                   accessibilityLabel={`${v2VisualizeDurationLabel(option, true)}${selected ? ', selected' : ''}`}
                   onPress={() => setDuration(option)}
-                  style={[styles.duration, selected && { borderColor: ACCENT, backgroundColor: `${ACCENT}1F` }]}>
-                  <Text style={[styles.durationText, selected && { color: ACCENT, fontFamily: 'Inter-SemiBold' }]}>{durationLabel}</Text>
+                  style={[styles.duration, selected && styles.durationSelected]}>
+                  <Text style={[styles.durationText, selected && styles.durationTextSelected]}>{durationLabel}</Text>
                 </Pressable>
               );
             })}
@@ -456,10 +456,15 @@ const styles = StyleSheet.create({
   label: { fontFamily: 'Inter-SemiBold', fontSize: 11, letterSpacing: 1.4, color: colors.text.secondary },
   durations: { flexDirection: 'row', gap: spacing[2] },
   duration: {
-    flex: 1, minHeight: 52, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border.subtle,
-    alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface,
+    flex: 1, minHeight: 50, borderRadius: 30, borderWidth: 1, borderColor: '#DFD9CD',
+    alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFDF8',
   },
-  durationText: { fontFamily: 'Inter-Regular', fontSize: 16, color: colors.text.primary },
+  durationSelected: {
+    borderColor: '#111822',
+    backgroundColor: '#111822',
+  },
+  durationText: { fontFamily: 'Inter-SemiBold', fontSize: 14, color: '#141923' },
+  durationTextSelected: { color: '#F7F4EE' },
   preparationSurface: { ...StyleSheet.absoluteFill, opacity: 0 },
   statusSlot: { minHeight: 40, justifyContent: 'center', marginBottom: spacing[2] },
   hint: { fontFamily: 'Inter-Regular', fontSize: 14, lineHeight: 20, textAlign: 'center', color: colors.text.secondary },

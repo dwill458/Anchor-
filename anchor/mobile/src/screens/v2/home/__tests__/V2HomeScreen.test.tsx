@@ -149,6 +149,7 @@ describe('Home structure', () => {
     guidanceCoordinator.bind('user-1', { records: {}, discovery: {}, hadPracticeBeforeGuidance: false });
     const onOpenChart = jest.fn();
     renderHome({ onOpenChart });
+    fireEvent.press(screen.getByText('Show'));
     fireEvent.press(screen.getByTestId('v2-getting-started-step-chart'));
     expect(onOpenChart).toHaveBeenCalledWith('selected');
     expect(guidanceCoordinator.pending()).toBeNull();

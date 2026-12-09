@@ -69,6 +69,9 @@ export interface ChooseController {
   goToPage: (index: number) => void;
   /** Seal without holding (assistive technology activates the control instead). */
   sealNow: () => void;
+  /** External button press-and-hold wired to the same hold progress shared value. */
+  beginExternalHold: () => void;
+  endExternalHold: () => void;
   /** True once the hold has visibly begun (drives "Keep holding…" and the header beat). */
   holdActive: boolean;
   /** Back to choosing, e.g. after a save was refused. */
@@ -342,6 +345,19 @@ export function useChooseController({
     completeHold();
   }, [completeHold]);
 
+  const beginExternalHold = useCallback(() => {
+    if (phaseRef.current !== 'choosing' || disabledRef.current) return;
+    holdingRef.current = true;
+    traceReset('hold start');
+    startHolding();
+  }, [startHolding]);
+
+  const endExternalHold = useCallback(() => {
+    if (holdingRef.current && phaseRef.current === 'choosing') {
+      stopHolding();
+    }
+  }, [stopHolding]);
+
   return {
     phase,
     activePage,
@@ -352,6 +368,8 @@ export function useChooseController({
     panHandlers: panResponder.panHandlers,
     goToPage,
     sealNow,
+    beginExternalHold,
+    endExternalHold,
     holdActive,
     reset,
   };

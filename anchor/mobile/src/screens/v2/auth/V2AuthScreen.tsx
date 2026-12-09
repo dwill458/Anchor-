@@ -31,8 +31,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
+import { StatusBar } from 'expo-status-bar';
 import { ArrowRight, ChevronLeft, Eye, EyeOff, LockKeyhole, Mail, UserRound } from 'lucide-react-native';
 import { V2Screen } from '@/components/v2';
+import { BackupRecoverySubscreen } from '@/screens/settings/BackupRecoverySubscreen';
 import { AuthService } from '@/services/AuthService';
 import { ISOLATED_PREVIEW_AUTH_MESSAGE, isIsolatedSqlCipherPreview } from '@/config/isolatedPreview';
 import PostAuthFlowService from '@/services/PostAuthFlowService';
@@ -94,6 +96,7 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
+  const [showRecovery, setShowRecovery] = useState(false);
   const signedInUser = useAuthStore((state) => state.user);
   const emailRef = useRef<TextInputInstance>(null);
   const passwordRef = useRef<TextInputInstance>(null);
@@ -258,6 +261,10 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
 
   const isCompact = height < 750;
 
+  if (showRecovery) {
+    return <BackupRecoverySubscreen onBack={() => setShowRecovery(false)} />;
+  }
+
   if (saveProgress && signedInUser) {
     return (
       <V2Screen scroll edges={['top']} testID="v2-auth-save-progress">
@@ -299,6 +306,7 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
 
   return (
     <View style={styles.root}>
+      <StatusBar style="dark" />
       <V2Screen
         scroll
         scrollViewRef={scrollViewRef}
@@ -579,8 +587,19 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
             ) : null}
           </View>
 
+          {mode === 'signin' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Restore from backup"
+              onPress={() => setShowRecovery(true)}
+              style={styles.restoreLinkButton}
+            >
+              <Text style={styles.restoreLinkText}>Restore from backup</Text>
+            </Pressable>
+          ) : null}
+
           {/* Quiet Legal Copy */}
-          <Text style={styles.legal}>
+          <Text style={[styles.legal, { paddingBottom: Math.max(insets.bottom, 12) }]}>
             By continuing, you agree to our{'\n'}
             <Text onPress={openTerms} style={styles.legalLink}>Terms</Text> and{' '}
             <Text onPress={openPrivacy} style={styles.legalLink}>Privacy Policy</Text>.
@@ -975,6 +994,19 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '600',
     color: '#F4F6FA',
+  },
+
+  restoreLinkButton: {
+    alignSelf: 'center',
+    marginTop: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  restoreLinkText: {
+    fontFamily: typography.utilityMedium.fontFamily,
+    fontSize: 13,
+    color: '#DFC08A',
+    textDecorationLine: 'underline',
   },
 
   /* LEGAL */

@@ -85,8 +85,8 @@ const noop = () => {};
 async function openPlans() {
   fireEvent.press(await screen.findByTestId('v2-paywall-continue'));
   await screen.findByText('Choose your plan');
-  // Prices are in once the annual card shows a real amount.
-  await screen.findByText('$59.99 / year');
+  // Prices are in once the annual card shows a real weekly equivalent amount.
+  await screen.findByText('$1.15');
 }
 
 describe('V2PaywallScreen step 1 — the offer', () => {
@@ -118,11 +118,10 @@ describe('V2PaywallScreen step 1 — the offer', () => {
   });
 
   // The tiles are decorative (hidden from assistive tech; the row label speaks), hence HIDDEN.
-  it('uses the real Vision image and title, with a calm fallback when there is none', async () => {
+  it('uses the real Vision image and title, with a warm collage fallback when there is none', async () => {
     useAnchorStore.setState({ anchors: [makeAnchor({ id: 'a' })], currentAnchorId: 'a' });
     const view = render(<V2PaywallScreen context="PRACTICE" onDismiss={noop} onEntitled={noop} />);
     expect(await screen.findByTestId('v2-paywall-vision-fallback', HIDDEN)).toBeTruthy();
-    expect(screen.getByText('Add your Vision', HIDDEN)).toBeTruthy();
     view.unmount();
 
     mockVisionState = {
@@ -137,30 +136,26 @@ describe('V2PaywallScreen step 1 — the offer', () => {
 });
 
 describe('V2PaywallScreen step 2 — the plans', () => {
-  it('opens on Annual with the trial, timeline and RevenueCat-derived savings', async () => {
+  it('opens on Annual with the trial, weekly equivalent and RevenueCat-derived savings', async () => {
     render(<V2PaywallScreen context="GENERAL_UPGRADE" onDismiss={noop} onEntitled={noop} />);
     await openPlans();
     expect(mockTrack).toHaveBeenCalledWith('paywall_step2_viewed', { source: 'GENERAL_UPGRADE', context: 'GENERAL_UPGRADE' });
     expect(screen.getByTestId('v2-paywall-plan-annual').props.accessibilityState.checked).toBe(true);
     // 1 - 59.99 / (1.99 * 52) = 42%
-    expect(screen.getByText('7 days free')).toBeTruthy();
-    expect(screen.getByText('Save 42% vs weekly. Billed yearly.')).toBeTruthy();
-    expect(screen.getByText('7 days free, then $59.99/year. Cancel anytime.')).toBeTruthy();
-    expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Start my 7-day free trial');
-    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('No charge today · Cancel anytime');
-    expect(screen.getByTestId('v2-paywall-trial-timeline')).toBeTruthy();
-    expect(screen.getByText('Billed $59.99/year')).toBeTruthy();
+    expect(screen.getByText('BEST VALUE · 7 DAYS FREE')).toBeTruthy();
+    expect(screen.getByText('7-day free trial, then $59.99/year')).toBeTruthy();
+    expect(screen.getByText('Save 42%')).toBeTruthy();
+    expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Start 7-day free trial');
+    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$0.00 due today · Then $59.99/year. Cancel anytime.');
   });
 
-  it('switches to Weekly: Continue, billed-today line, no timeline', async () => {
+  it('switches to Weekly: Continue and due-today line', async () => {
     render(<V2PaywallScreen context="GENERAL_UPGRADE" onDismiss={noop} onEntitled={noop} />);
     await openPlans();
     fireEvent.press(screen.getByTestId('v2-paywall-plan-weekly'));
     await waitFor(() => expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Continue'));
     expect(mockTrack).toHaveBeenCalledWith('paywall_plan_selected', { plan: 'weekly', source: 'GENERAL_UPGRADE', context: 'GENERAL_UPGRADE' });
-    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$1.99 billed today, then weekly');
-    expect(screen.getByText('Weekly has no free trial. You’re billed $1.99 today, then every week.')).toBeTruthy();
-    expect(screen.queryByTestId('v2-paywall-trial-timeline')).toBeNull();
+    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$1.99 due today · Renews weekly. Cancel anytime.');
 
     fireEvent.press(screen.getByTestId('v2-paywall-cta'));
     await waitFor(() => expect(mockPurchase).toHaveBeenCalledWith('$rc_weekly', { syncStatus: false }));
@@ -172,21 +167,21 @@ describe('V2PaywallScreen step 2 — the plans', () => {
     render(<V2PaywallScreen context="GENERAL_UPGRADE" onDismiss={noop} onEntitled={noop} />);
     await openPlans();
     expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Continue');
-    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$59.99 billed today, then yearly');
-    expect(screen.getByText('Save 42% vs weekly. Billed yearly.')).toBeTruthy();
-    expect(screen.getByTestId('v2-paywall-billing-note').props.children).toBe('You’re billed $59.99 today, then every year.');
-    expect(screen.queryByTestId('v2-paywall-trial-timeline', HIDDEN)).toBeNull();
+    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$59.99 due today · Renews yearly. Cancel anytime.');
+    expect(screen.getByText('Save 42%')).toBeTruthy();
     expect(screen.queryAllByText(/trial|days free|no charge/i, HIDDEN)).toHaveLength(0);
     fireEvent.press(screen.getByTestId('v2-paywall-plan-weekly'));
-    await waitFor(() => expect(screen.getByText('You’re billed $1.99 today, then every week.')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$1.99 due today · Renews weekly. Cancel anytime.'));
     expect(screen.queryAllByText(/trial/i, HIDDEN)).toHaveLength(0);
   });
 
-  it('starts the annual trial and schedules the day-5 reminder', async () => {
+  it('starts the annual trial, routes guest purchaser to Pro Backup, and schedules the day-5 reminder', async () => {
     const onEntitled = jest.fn();
     render(<V2PaywallScreen context="GENERAL_UPGRADE" onDismiss={noop} onEntitled={onEntitled} />);
     await openPlans();
     fireEvent.press(screen.getByTestId('v2-paywall-cta'));
+    expect(await screen.findByText('Anchor Pro is active.')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('v2-pro-backup-later'));
     await waitFor(() => expect(onEntitled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'trial_started', plan: 'annual' })));
     expect(mockPurchase).toHaveBeenCalledWith('$rc_annual', { syncStatus: false, useTrialOffer: true });
     expect(mockScheduleReminder).toHaveBeenCalledWith('$59.99/year');
@@ -206,12 +201,12 @@ describe('V2PaywallScreen step 2 — the plans', () => {
     expect(await screen.findByLabelText('Monthly plan, $7.99. 7 days free · Then $7.99/month')).toBeTruthy();
     fireEvent.press(screen.getByTestId('v2-paywall-plan-monthly'));
 
-    await waitFor(() => expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Start my 7-day free trial'));
-    expect(screen.getByText('7 days free, then $7.99/month. Cancel anytime.')).toBeTruthy();
-    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('No charge today · Cancel anytime');
-    expect(screen.getByTestId('v2-paywall-trial-timeline')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Start 7-day free trial'));
+    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$0.00 due today · Then $7.99/month. Cancel anytime.');
 
     fireEvent.press(screen.getByTestId('v2-paywall-cta'));
+    expect(await screen.findByText('Anchor Pro is active.')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('v2-pro-backup-later'));
     await waitFor(() => expect(onEntitled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'trial_started', plan: 'monthly' })));
     expect(mockPurchase).toHaveBeenCalledWith('$rc_monthly', { syncStatus: false, useTrialOffer: true });
     expect(mockScheduleReminder).toHaveBeenCalledWith('$7.99/month');
@@ -224,9 +219,7 @@ describe('V2PaywallScreen step 2 — the plans', () => {
     expect(await screen.findByLabelText('Monthly plan, $7.99. Cancel anytime')).toBeTruthy();
     fireEvent.press(screen.getByTestId('v2-paywall-plan-monthly'));
     await waitFor(() => expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Continue'));
-    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$7.99 billed today, then monthly');
-    // The Annual card keeps its own trial line; Monthly itself must carry none.
-    expect(screen.getByTestId('v2-paywall-billing-note').props.children).toBe('You’re billed $7.99 today, then every month.');
+    expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$7.99 due today · Renews monthly. Cancel anytime.');
     expect(screen.queryByText(/7 days free, then \$7\.99/)).toBeNull();
   });
 

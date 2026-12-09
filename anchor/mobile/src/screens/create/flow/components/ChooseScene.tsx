@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
   Easing,
@@ -168,6 +168,15 @@ export function ChooseScene({
           }}
         />
       ) : null}
+
+      {!sealing ? (
+        <HoldToSealPill
+          hold={hold}
+          sealU={sealU}
+          onPressIn={controller.beginExternalHold}
+          onPressOut={controller.endExternalHold}
+        />
+      ) : null}
     </View>
   );
 }
@@ -289,9 +298,6 @@ function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive
         importantForAccessibility="no-hide-descendants"
         onLayout={onStyleLineLayout ? (event) => onStyleLineLayout(event.nativeEvent.layout.y) : undefined}
       >{styleName}</Text>
-      <Text style={styles.hint} accessibilityLiveRegion={isActive ? 'polite' : 'none'}>
-        {isActive ? (holdHint === 'holding' ? 'Keep holding…' : 'Hold your Anchor to seal') : ''}
-      </Text>
     </Animated.View>
     </>
   );
@@ -454,6 +460,47 @@ function Dot({ index, page, sealU }: { index: number; page: ChooseController['pa
   return <Animated.View style={[styles.dot, style]} />;
 }
 
+function HoldToSealPill({
+  hold,
+  sealU,
+  onPressIn,
+  onPressOut,
+}: {
+  hold: ChooseController['hold'];
+  sealU: ChooseController['sealU'];
+  onPressIn: () => void;
+  onPressOut: () => void;
+}) {
+  const wrapStyle = useAnimatedStyle(() => ({
+    opacity: 1 - Math.min(1, sealU.value * 5),
+  }));
+  const fillStyle = useAnimatedStyle(() => ({
+    width: `${Math.max(0, Math.min(1, hold.value)) * 100}%`,
+  }));
+
+  return (
+    <Animated.View style={[styles.holdPillWrap, wrapStyle]}>
+      <Pressable
+        testID="choose-hold-to-seal-button"
+        accessibilityRole="button"
+        accessibilityLabel="Hold to seal Anchor"
+        accessibilityHint="Press and hold to seal this Anchor"
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
+        style={styles.holdPill}
+      >
+        <Animated.View style={[styles.holdPillFill, fillStyle]} pointerEvents="none" />
+        <View style={styles.holdPillContent} pointerEvents="none">
+          <View style={styles.holdPillIconOuter}>
+            <View style={styles.holdPillIconInner} />
+          </View>
+          <Text style={styles.holdPillText}>Hold to seal Anchor</Text>
+        </View>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 const styles = StyleSheet.create({
   root: { position: 'absolute', left: 0, top: 0, width: DESIGN_WIDTH, height: DESIGN_HEIGHT },
   card: { position: 'absolute', overflow: 'hidden', backgroundColor: colors.creation.cream },
@@ -530,7 +577,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     width: DESIGN_WIDTH,
-    top: 700,
+    bottom: 108,
     flexDirection: 'row',
     justifyContent: 'center',
     gap: 12,
@@ -541,6 +588,54 @@ const styles = StyleSheet.create({
     left: 0,
     width: DESIGN_WIDTH,
     top: TOUCH_SURFACE.top,
-    height: TOUCH_SURFACE.height,
+    height: 615,
+  },
+  holdPillWrap: {
+    position: 'absolute',
+    left: 25,
+    right: 25,
+    bottom: 38,
+  },
+  holdPill: {
+    height: 56,
+    borderRadius: 40,
+    backgroundColor: '#0F141D',
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  holdPillFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: '#C9A978',
+  },
+  holdPillContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  holdPillIconOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: 'rgba(247, 244, 238, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  holdPillIconInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(247, 244, 238, 0.85)',
+  },
+  holdPillText: {
+    fontFamily: 'Inter-SemiBold',
+    fontSize: 15,
+    color: '#F7F4EE',
   },
 });

@@ -232,7 +232,7 @@ describe('V2FirstRunFlow returning-user sign in', () => {
 
   it('opens the goal prompt directly from Welcome', () => {
     const view = render(<V2FirstRunFlow />);
-    fireEvent.press(screen.getByRole('button', { name: 'Create my first anchor' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Create my first Anchor' }));
     expect(mockSetStep).toHaveBeenLastCalledWith('creation');
     expect(AnalyticsService.track).toHaveBeenCalledWith('onboarding_cta_tapped', expect.objectContaining({ step: 'welcome', cta: 'start' }));
     view.rerender(<V2FirstRunFlow />);

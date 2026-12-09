@@ -385,4 +385,57 @@ describe('RevenueCatService', () => {
     ).rejects.toThrow('[RevenueCat] Package "test_product" was not found in the current offering.');
     expect(mockPurchases.purchasePackage).not.toHaveBeenCalled();
   });
+
+  it('detects Android 7-day free trial eligibility from defaultOption.freePhase (P1W) and introPrice', async () => {
+    const { Platform } = require('react-native');
+    const originalOS = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      mockPurchases.getOfferings.mockResolvedValueOnce({
+        current: {
+          identifier: 'default',
+          availablePackages: [
+            {
+              identifier: '$rc_annual',
+              product: {
+                identifier: 'anchor_pro_annual:annual-base',
+                price: 59.99,
+                priceString: '$59.99',
+                currencyCode: 'USD',
+                defaultOption: {
+                  freePhase: {
+                    price: { amountMicros: 0, formatted: 'Free' },
+                    billingPeriod: { iso8601: 'P1W', unit: 'WEEK', value: 1 },
+                  },
+                },
+              },
+            },
+            {
+              identifier: '$rc_monthly',
+              product: {
+                identifier: 'anchor_pro_monthly:monthly-base',
+                price: 7.99,
+                priceString: '$7.99',
+                currencyCode: 'USD',
+                introPrice: {
+                  price: 0,
+                  priceString: 'Free',
+                  period: 'P7D',
+                  periodUnit: 'DAY',
+                  periodNumberOfUnits: 7,
+                },
+              },
+            },
+          ],
+        },
+      });
+
+      const metadata = await RevenueCatService.getOfferingDisplayMetadata();
+
+      expect(metadata.annual?.trialEligible).toBe(true);
+      expect(metadata.monthly?.trialEligible).toBe(true);
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
 });

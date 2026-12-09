@@ -144,12 +144,12 @@ describe('V2SealedSaveScreen', () => {
   it('shows the sealed Anchor, the line, and all three account options plus the skip', () => {
     setup();
     expect(screen.getByTestId('v2-sealed-save-coin')).toBeTruthy();
-    expect(screen.getByText(/YOUR ANCHOR/)).toBeTruthy();
+    expect(screen.getByText(/Your Anchor is sealed\./)).toBeTruthy();
     expect(screen.getByText(/I am financially free/)).toBeTruthy();
-    expect(screen.getByText('Save your progress')).toBeTruthy();
+    expect(screen.getByText('Back up your Anchor')).toBeTruthy();
     expect(screen.getByLabelText('Continue with Google')).toBeTruthy();
     expect(screen.getByLabelText('Continue with email')).toBeTruthy();
-    expect(screen.getByLabelText('Continue without an account')).toBeTruthy();
+    expect(screen.getByLabelText('Continue on this device only')).toBeTruthy();
     expect(screen.getByLabelText('Already have an account? Sign in')).toBeTruthy();
   });
 
@@ -185,8 +185,8 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.press(screen.getByTestId('v2-sealed-save-skip'));
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_guest_chosen', { context: 'onboarding_save' });
     await waitFor(() => expect(props.onContinueWithout).toHaveBeenCalledTimes(1));
-    expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
-    expect(screen.getByText(/saved on this device/)).toBeTruthy();
+    expect(screen.getByText('Your Anchor is ready.')).toBeTruthy();
+    expect(screen.getByText(/Saved locally on this device/)).toBeTruthy();
     expect(AuthService.signUpWithEmail).not.toHaveBeenCalled();
     fireEvent.press(screen.getByTestId('v2-sealed-save-home'));
     expect(props.onContinue).toHaveBeenCalledWith('guest');
@@ -198,7 +198,7 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.press(screen.getByTestId('v2-sealed-save-skip'));
     await waitFor(() => expect(screen.getByText('Your Anchor could not be saved on this device. Try again.')).toBeTruthy());
     expect(props.onContinueWithout).not.toHaveBeenCalled();
-    expect(screen.queryByText('PROGRESS SAVED')).toBeNull();
+    expect(screen.queryByText('Your Anchor is ready.')).toBeNull();
   });
 
   it('creating an account saves the Anchor, then confirms with cloud copy', async () => {
@@ -208,14 +208,14 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-email'), 'me@example.com');
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
     fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
-    await waitFor(() => expect(screen.getByText('PROGRESS SAVED')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
     expect(AuthService.signUpWithEmail).toHaveBeenCalledWith('me@example.com', 'longenough1');
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_started', expect.objectContaining({ context: 'onboarding_save', method: 'email', mode: 'create' }));
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_succeeded', expect.objectContaining({ context: 'onboarding_save', method: 'email', mode: 'create' }));
     expect(AnalyticsService.track).not.toHaveBeenCalledWith('auth_failed', expect.anything());
     expect(PostAuthFlowService.run).toHaveBeenCalled();
     expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-account' }));
-    expect(screen.getByText(/saved to your account/)).toBeTruthy();
+    expect(screen.getByText(/Backed up to your account/)).toBeTruthy();
     expect(props.onContinueWithout).not.toHaveBeenCalled();
     fireEvent.press(screen.getByTestId('v2-sealed-save-home'));
     expect(props.onContinue).toHaveBeenCalledWith('account');
@@ -232,7 +232,7 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
     fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
 
-    await waitFor(() => expect(screen.getByText('PROGRESS SAVED')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
     expect(screen.queryByText('Anchor Pro required')).toBeNull();
     expect(screen.queryByText(/Subscribe to Anchor Pro/i)).toBeNull();
   });
@@ -308,7 +308,7 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
     fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
     await waitFor(() => expect(screen.getByText('Your first Anchor has not finished saving. Try again.')).toBeTruthy());
-    expect(screen.queryByText('PROGRESS SAVED')).toBeNull();
+    expect(screen.queryByText('Anchor saved.')).toBeNull();
   });
 
   it('with an account already created, offers Finish saving instead of a second sign up', async () => {
@@ -316,7 +316,7 @@ describe('V2SealedSaveScreen', () => {
     const props = setup();
     expect(screen.queryByLabelText('Email')).toBeNull();
     fireEvent.press(screen.getByTestId('v2-sealed-save-retry'));
-    await waitFor(() => expect(screen.getByText('PROGRESS SAVED')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
     expect(AnalyticsService.track).toHaveBeenCalledWith('anchor_save_retry', { context: 'onboarding_save', attempt: 1 });
     expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-account' }));
     expect(AuthService.signUpWithEmail).not.toHaveBeenCalled();
@@ -324,7 +324,7 @@ describe('V2SealedSaveScreen', () => {
 
   it('can start on the confirmation after a relaunch', () => {
     setup({ initialSaved: 'account' });
-    expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
+    expect(screen.getByText('Anchor saved.')).toBeTruthy();
     expect(screen.queryByLabelText('Continue with Google')).toBeNull();
   });
 
@@ -413,7 +413,7 @@ describe('V2SealedSaveScreen', () => {
       fireEvent.press(screen.getByTestId('mock-paywall-entitle'));
 
       await waitFor(() => {
-        expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
+        expect(screen.getByText('Anchor saved.')).toBeTruthy();
       });
       expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'locked-free-user' }));
     });

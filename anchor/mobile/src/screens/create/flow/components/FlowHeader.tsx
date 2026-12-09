@@ -12,7 +12,7 @@ export const FLOW_BEAT_COUNT = 8;
 export const FLOW_LABELS = {
   distill: 'DISTILLING YOUR INTENTION',
   map: 'MAPPING YOUR INTENTION',
-  forget: 'THE TECHNOLOGY OF FORGETTING',
+  forget: 'YOUR PERSONAL MARK',
   style: 'CHOOSE A STYLE',
   form: 'FORMING YOUR ANCHOR',
   choose: 'CHOOSE YOUR ANCHOR',

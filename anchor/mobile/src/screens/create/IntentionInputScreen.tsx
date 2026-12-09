@@ -69,6 +69,12 @@ const PLACEHOLDER_POOL = [
     'Listen before reacting',
 ];
 
+const INTENTION_STARTERS = [
+    'I stay focused on what matters most',
+    'I give my family my time not just my work',
+    "I am building a life I'm excited to wake up to",
+] as const;
+
 export interface IntentionInputScreenProps {
     fromOnboarding?: boolean;
     chosenCategory?: AnchorCategory;
@@ -381,13 +387,42 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                 underlineColorAndroid="transparent"
                                 accessibilityLabel="Your intention"
                             />
-                            <IntentionRule />
+                            <IntentionRule active={intention.trim().length > 0} />
 
                             {submitError ? (
                                 <Text style={styles.consonantHint} accessibilityLiveRegion="polite">{submitError}</Text>
                             ) : null}
 
                             <StaticHints tip={area?.tip} />
+
+                            <View style={styles.startersSection}>
+                                <Text style={styles.startersLabel}>OR START WITH ONE</Text>
+                                <View style={styles.startersList}>
+                                    {INTENTION_STARTERS.map((starter) => {
+                                        const isSelected = intention.trim() === starter;
+                                        return (
+                                            <Pressable
+                                                key={starter}
+                                                accessibilityRole="button"
+                                                accessibilityState={{ selected: isSelected }}
+                                                accessibilityLabel={`Use starter intention: ${starter}`}
+                                                onPress={() => {
+                                                    playCreationSound('uiTap');
+                                                    setIntention(starter);
+                                                    setSubmitError(null);
+                                                }}
+                                                style={({ pressed }) => [
+                                                    styles.starterPill,
+                                                    isSelected && styles.starterPillSelected,
+                                                    pressed && styles.starterPillPressed,
+                                                ]}
+                                            >
+                                                <Text style={styles.starterPillText}>{starter}</Text>
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            </View>
                         </View>
                     </ScrollView>
 
@@ -499,6 +534,44 @@ const styles = StyleSheet.create({
         color: colors.creation.muted,
         marginTop: 20,
     },
+    startersSection: {
+        marginTop: 22,
+        marginBottom: 20,
+    },
+    startersLabel: {
+        fontFamily: INTENTION_FONTS.sansBold,
+        fontSize: 10.5,
+        letterSpacing: 1.8,
+        color: '#525A68',
+        marginBottom: 10,
+    },
+    startersList: {
+        alignItems: 'flex-start',
+        gap: 8,
+    },
+    starterPill: {
+        backgroundColor: '#F3EAD9',
+        borderWidth: 1,
+        borderColor: 'rgba(158, 123, 71, 0.36)',
+        borderRadius: 24,
+        paddingVertical: 9,
+        paddingHorizontal: 14,
+        minHeight: 36,
+        justifyContent: 'center',
+    },
+    starterPillSelected: {
+        borderColor: '#9E7B47',
+        backgroundColor: '#EBDCBE',
+    },
+    starterPillPressed: {
+        opacity: 0.85,
+    },
+    starterPillText: {
+        fontFamily: INTENTION_FONTS.sans,
+        fontSize: 13,
+        lineHeight: 18,
+        color: '#141923',
+    },
     bottom: {
         paddingHorizontal: INTENTION_SIDE_PADDING,
         paddingTop: 12,
@@ -512,14 +585,14 @@ const styles = StyleSheet.create({
         height: 17,
         borderRadius: 8.5,
         borderWidth: 1.2,
-        borderColor: colors.creation.muted,
+        borderColor: '#9E7B47',
         alignItems: 'center',
         justifyContent: 'center',
     },
     infoGlyph: {
         fontFamily: INTENTION_FONTS.sansBold,
         fontSize: 10,
-        color: colors.creation.muted,
+        color: '#9E7B47',
         lineHeight: 12,
     },
     rulesSheet: {

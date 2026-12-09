@@ -24,14 +24,12 @@ function expectDecorativeText(root: ReturnType<typeof render>, T: number) {
 }
 
 describe('paywall step-1 preview tiles', () => {
-  it('Vision fallback: plus glyph and "Add your Vision", no eyebrow, hidden from assistive tech', () => {
-    const view = render(<PaywallVisionTile {...frame} vision={null} />);
+  it('Vision fallback: renders bundled warm Vision collage thumbnail, no eyebrow, hidden from assistive tech', () => {
+    render(<PaywallVisionTile {...frame} vision={null} />);
     const tile = screen.getByTestId('v2-paywall-vision-fallback', HIDDEN);
     expect(tile.props.accessibilityElementsHidden).toBe(true);
     expect(tile.props.importantForAccessibility).toBe('no-hide-descendants');
-    expect(screen.getByText('Add your Vision', HIDDEN)).toBeTruthy();
     expect(screen.queryByText('MY VISION', HIDDEN)).toBeNull();
-    expectDecorativeText(view, frame.width);
   });
 
   it('Vision with an image: eyebrow above the title, shrink-to-fit before ellipsis', () => {

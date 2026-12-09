@@ -46,7 +46,7 @@ import type { RefineStyleOption } from '../constants/refineStyles';
 import { ChooseScene } from './components/ChooseScene';
 import { DrawControls, DrawPad, MIN_DRAWN_LENGTH } from './components/DrawControls';
 import { FLOW_LABELS, FlowHeader } from './components/FlowHeader';
-import { FormFailure, SlowRetry } from './components/FormStatus';
+import { FormFailure, FormProgressOverlay, SlowRetry } from './components/FormStatus';
 import { IntentionGhost } from './components/IntentionGhost';
 import { focusAreaById } from '@/constants/v2/focusAreas';
 import { StyleScene } from './components/StyleScene';
@@ -563,6 +563,11 @@ export default function AnchorCreationFlowScreen() {
       formTfRef.current = 0;
       formCuesFiredRef.current.clear();
       startBloomSound();
+      // Sync top header immediately on Form it press so it never lags behind the 3-step tracker.
+      showLabel(FLOW_LABELS.form);
+      headerBeat.value = 6;
+      headerProgress.value = 0;
+      headerLabelAlpha.value = 1;
       setPhase('form');
       void runGeneration();
       return true;
@@ -571,6 +576,9 @@ export default function AnchorCreationFlowScreen() {
       anchorCount,
       entitlementReady,
       hasActiveEntitlement,
+      headerBeat,
+      headerLabelAlpha,
+      headerProgress,
       isAuthenticated,
       isDrawn,
       navigation,
@@ -578,6 +586,7 @@ export default function AnchorCreationFlowScreen() {
       params.source,
       runGeneration,
       setPhase,
+      showLabel,
       startBloomSound,
       tick,
     ]
@@ -1249,6 +1258,9 @@ export default function AnchorCreationFlowScreen() {
           </>
         ) : null}
 
+        {phase === 'form' && generation.status === 'running' ? (
+          <FormProgressOverlay progress={headerProgress} />
+        ) : null}
         {phase === 'form' && generation.status === 'failed' ? (
           <FormFailure kind={generation.kind} onRetry={retryGeneration} onBackToStyle={backToStyle} />
         ) : null}

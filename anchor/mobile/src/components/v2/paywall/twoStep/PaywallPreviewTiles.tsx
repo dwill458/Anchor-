@@ -11,7 +11,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Play, Plus } from 'lucide-react-native';
+import { Play } from 'lucide-react-native';
 import { colors } from '@/theme/v2';
 import { PaywallAnchorArt, type PaywallAnchorArtModel } from './PaywallAnchorArt';
 import { PaywallChartTile } from './PaywallChartTile';
@@ -29,7 +29,7 @@ type TileFrame = { width: number; height: number; W: number };
 export type PaywallVisionPreview = { imageUri: string | null; title: string | null };
 
 const VISION_SCRIM = ['rgba(12, 13, 26, 0)', 'rgba(12, 13, 26, 0.82)'] as const;
-const VISION_FALLBACK = ['#262840', '#17182A'] as const;
+const VISION_COLLAGE_FALLBACK = require('@/assets/paywall/vision-collage-fallback.png');
 
 /** T = the tile's measured width; seeded with the layout width so the first frame is already right. */
 function useTileWidth(initial: number): [number, (event: LayoutChangeEvent) => void] {
@@ -64,7 +64,7 @@ function eyebrow(T: number) {
   return { fontFamily: 'Figtree-SemiBold', fontSize: size, lineHeight: size * 1.3, letterSpacing: size * 0.14, color: colors.paywall.textDim };
 }
 
-/** The user's Vision photograph with its title, or a calm ink invitation to add one. */
+/** The user's Vision photograph with its title, or the warm 3-photo mini Vision Board collage thumbnail. */
 export function PaywallVisionTile({ width, height, vision }: TileFrame & { vision: PaywallVisionPreview | null }) {
   const [T, onLayout] = useTileWidth(width);
   const imageUri = vision?.imageUri ?? null;
@@ -82,18 +82,14 @@ export function PaywallVisionTile({ width, height, vision }: TileFrame & { visio
         <>
           <Image source={{ uri: imageUri }} resizeMode="cover" style={StyleSheet.absoluteFill} />
           <LinearGradient colors={VISION_SCRIM} start={{ x: 0.5, y: 0.3 }} end={{ x: 0.5, y: 1 }} style={StyleSheet.absoluteFill} />
+          <View style={[styles.bottomLeft, { paddingHorizontal: 0.06 * T, paddingBottom: 0.06 * T }]}>
+            <TileText style={eyebrow(T)}>MY VISION</TileText>
+            <TileText fit style={label}>{title}</TileText>
+          </View>
         </>
       ) : (
-        <LinearGradient colors={VISION_FALLBACK} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+        <Image source={VISION_COLLAGE_FALLBACK} resizeMode="cover" style={StyleSheet.absoluteFill} />
       )}
-      <View style={[styles.bottomLeft, { paddingHorizontal: 0.06 * T, paddingBottom: 0.06 * T }]}>
-        {imageUri ? (
-          <TileText style={eyebrow(T)}>MY VISION</TileText>
-        ) : (
-          <Plus size={0.12 * T} color={colors.paywall.gold} strokeWidth={1.25} style={{ marginBottom: 0.02 * T, marginLeft: -0.015 * T }} />
-        )}
-        <TileText fit style={label}>{imageUri ? title : 'Add your Vision'}</TileText>
-      </View>
     </View>
   );
 }

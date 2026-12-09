@@ -9,6 +9,8 @@ export {
   emptyV2PaywallPricing,
   planForId,
   planPerMonthLabel,
+  planPerWeekLabel,
+  zeroPriceLabel,
   packageIdForPlan,
   annualSavingsVsWeeklyPercent,
 } from './revenueCatPricing';

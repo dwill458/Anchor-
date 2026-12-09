@@ -101,6 +101,35 @@ export function planPerMonthLabel(plan: V2PlanPricing): string | null {
   }
 }
 
+/** Localised per-week string for a plan, deriving one only from a real amount + currency. */
+export function planPerWeekLabel(plan: V2PlanPricing): string | null {
+  if (plan.planId === 'weekly') return plan.priceLabel;
+  if (plan.planId !== 'annual' || plan.priceValue == null) return null;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: plan.currencyCode ?? 'USD',
+      maximumFractionDigits: 2,
+    }).format(plan.priceValue / WEEKS_PER_YEAR);
+  } catch {
+    return null;
+  }
+}
+
+/** Localised $0.00 string in the plan's currency for trial disclosure. */
+export function zeroPriceLabel(currencyCode: string | null): string {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: currencyCode ?? 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(0);
+  } catch {
+    return '$0.00';
+  }
+}
+
 export function planForId(pricing: V2PaywallPricing, planId: V2PaywallPlanId): V2PlanPricing {
   return pricing[planId];
 }

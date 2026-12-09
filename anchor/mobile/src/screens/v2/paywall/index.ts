@@ -1,5 +1,7 @@
 export { V2PaywallScreen, default } from './V2PaywallScreen';
 export type { V2PaywallScreenProps } from './V2PaywallScreen';
+export { V2ProBackupScreen } from './V2ProBackupScreen';
+export type { V2ProBackupScreenProps } from './V2ProBackupScreen';
 
 // Paywall contexts & pricing model
 export {
