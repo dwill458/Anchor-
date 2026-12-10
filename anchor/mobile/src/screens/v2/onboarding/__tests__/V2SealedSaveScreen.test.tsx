@@ -141,13 +141,14 @@ describe('V2SealedSaveScreen', () => {
     expect(screen.getByLabelText('Continue with email')).toBeTruthy();
   });
 
-  it('shows the sealed Anchor, the line, and all three account options plus the skip', () => {
+  it('shows the sealed Anchor, the line, and all three account options plus the skip', async () => {
     setup();
     expect(screen.getByTestId('v2-sealed-save-coin')).toBeTruthy();
     expect(screen.getByText(/Your Anchor is sealed\./)).toBeTruthy();
     expect(screen.getByText(/I am financially free/)).toBeTruthy();
     expect(screen.getByText('Back up your Anchor')).toBeTruthy();
     expect(screen.getByLabelText('Continue with Google')).toBeTruthy();
+    expect(await screen.findByLabelText('Continue with Apple')).toBeTruthy();
     expect(screen.getByLabelText('Continue with email')).toBeTruthy();
     expect(screen.getByLabelText('Continue on this device only')).toBeTruthy();
     expect(screen.getByLabelText('Already have an account? Sign in')).toBeTruthy();

@@ -427,15 +427,21 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         <Image
           source={require('@/assets/images/auth-landscape-valley.png')}
           resizeMode="cover"
-          style={{ width: '100%', height: Math.round(height * 0.34) }}
+          style={{ width: '100%', height: Math.round(height * 0.34), opacity: 0.85 }}
           accessible={false}
+        />
+        <LinearGradient
+          colors={[colors.canvas, 'rgba(244, 241, 233, 0.82)', 'rgba(244, 241, 233, 0)']}
+          locations={[0, 0.35, 1]}
+          style={[styles.landscapeTopFeather, { height: Math.round(height * 0.16) }]}
+          pointerEvents="none"
         />
       </View>
       {!confirmed ? (
         <LinearGradient
-          colors={['rgba(245,240,230,0)', 'rgba(245,240,230,0.94)', '#F5F0E6']}
-          locations={[0, 0.38, 1]}
-          style={[styles.landscapeScrim, { height: Math.round(height * 0.42) }]}
+          colors={['rgba(244, 241, 233, 0)', 'rgba(244, 241, 233, 0.62)', 'rgba(244, 241, 233, 0.92)', colors.canvas]}
+          locations={[0, 0.34, 0.72, 1]}
+          style={[styles.landscapeScrim, { height: Math.round(height * 0.48) }]}
           pointerEvents="none"
         />
       ) : null}
@@ -758,7 +764,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   flex: { flex: 1 },
   paywallContainer: { zIndex: 100, backgroundColor: colors.canvas },
-  landscape: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0.85 },
+  landscape: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  landscapeTopFeather: { position: 'absolute', top: 0, left: 0, right: 0 },
   landscapeScrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   content: { flexGrow: 1, paddingHorizontal: 24, alignItems: 'stretch' },
   coinWrap: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', zIndex: 2 },

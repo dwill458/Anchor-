@@ -15,6 +15,7 @@ import {
   TouchableOpacity,
   useWindowDimensions,
   ScrollView,
+  StatusBar as RNStatusBar,
   View,
 } from 'react-native';
 import * as AppleAuthentication from 'expo-apple-authentication';
@@ -23,7 +24,6 @@ import Animated, {
   FadeIn,
   FadeInDown,
   FadeOut,
-  FadeOutUp,
   LinearTransition,
   useAnimatedStyle,
   useSharedValue,
@@ -32,7 +32,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
-import { ArrowRight, ChevronLeft, Eye, EyeOff, LockKeyhole, Mail, UserRound } from 'lucide-react-native';
+import { ArrowRight, ChevronLeft, Eye, EyeOff, LockKeyhole, Mail } from 'lucide-react-native';
 import { V2Screen } from '@/components/v2';
 import { BackupRecoverySubscreen } from '@/screens/settings/BackupRecoverySubscreen';
 import { AuthService } from '@/services/AuthService';
@@ -89,7 +89,6 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -102,15 +101,25 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   const passwordRef = useRef<TextInputInstance>(null);
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   useEffect(() => {
-    const showSub = Keyboard.addListener('keyboardDidShow', () => setIsKeyboardVisible(true));
+    const handleShow = (event?: { endCoordinates?: { height?: number } }) => {
+      setIsKeyboardVisible(true);
+      setKeyboardHeight(event?.endCoordinates?.height ?? 0);
+    };
+    const handleHide = () => {
+      setIsKeyboardVisible(false);
+      setKeyboardHeight(0);
+    };
+
+    const showSub = Keyboard.addListener('keyboardDidShow', handleShow);
     const willShowSub = Platform.OS === 'ios'
-      ? Keyboard.addListener('keyboardWillShow', () => setIsKeyboardVisible(true))
+      ? Keyboard.addListener('keyboardWillShow', handleShow)
       : null;
-    const hideSub = Keyboard.addListener('keyboardDidHide', () => setIsKeyboardVisible(false));
+    const hideSub = Keyboard.addListener('keyboardDidHide', handleHide);
     const willHideSub = Platform.OS === 'ios'
-      ? Keyboard.addListener('keyboardWillHide', () => setIsKeyboardVisible(false))
+      ? Keyboard.addListener('keyboardWillHide', handleHide)
       : null;
 
     return () => {
@@ -201,7 +210,7 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
     }
     void complete(() => mode === 'signin'
       ? AuthService.signInWithEmail(email, password)
-      : AuthService.signUpWithEmail(email, password, name), 'email');
+      : AuthService.signUpWithEmail(email, password), 'email');
   };
 
   const sendReset = async () => {
@@ -260,6 +269,10 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   };
 
   const isCompact = height < 750;
+  const topInset = Platform.OS === 'android'
+    ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0)
+    : insets.top;
+  const androidKeyboardPad = Platform.OS === 'android' && isKeyboardVisible ? keyboardHeight : 0;
 
   if (showRecovery) {
     return <BackupRecoverySubscreen onBack={() => setShowRecovery(false)} />;
@@ -313,16 +326,24 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
         keyboardAvoiding
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        edges={['top']}
+        edges={[]}
         contentContainerStyle={[
           styles.scrollContent,
           isKeyboardVisible && styles.scrollContentKeyboard,
+          androidKeyboardPad > 0 && { paddingBottom: androidKeyboardPad + 24 },
         ]}
         testID="v2-auth-screen"
       >
         {/* UPPER WORLD: Warm Paper Hero with Centered Brand & Landscape */}
-        <View style={[styles.heroContainer, isKeyboardVisible && styles.heroContainerKeyboard]}>
-          {/* Top Navigation Row: Back chevron & Contextual Auth label */}
+        <View
+          testID="v2-auth-hero"
+          style={[
+            styles.heroContainer,
+            { paddingTop: topInset + spacing[2] },
+            isKeyboardVisible && styles.heroContainerKeyboard,
+          ]}
+        >
+          {/* Top Navigation Row: Back chevron */}
           <View style={styles.topNavRow}>
             <Pressable
               onPress={onBack}
@@ -332,18 +353,6 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
               style={styles.backButton}
             >
               <ChevronLeft size={24} color="#171717" strokeWidth={1.75} />
-            </Pressable>
-
-            <Pressable
-              onPress={() => switchMode(mode === 'signin' ? 'create' : 'signin')}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel={mode === 'signin' ? 'Switch to Create account' : 'Switch to Sign in'}
-              style={styles.contextualNavButton}
-            >
-              <Text style={styles.contextualNavText}>
-                {mode === 'signin' ? 'CREATE ACCOUNT' : 'SIGN IN'}
-              </Text>
             </Pressable>
           </View>
 
@@ -411,25 +420,6 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
           </View>
 
           {/* Form Fields */}
-          {mode === 'create' ? (
-            <Animated.View
-              entering={FadeInDown.duration(200)}
-              exiting={FadeOutUp.duration(160)}
-              style={styles.fieldGroup}
-            >
-              <Field
-                icon={<UserRound size={18} color="rgba(244, 246, 250, 0.42)" strokeWidth={1.75} />}
-                label="Name (optional)"
-                value={name}
-                onChangeText={setName}
-                autoCapitalize="words"
-                autoComplete="name"
-                returnKeyType="next"
-                onSubmitEditing={() => emailRef.current?.focus()}
-              />
-            </Animated.View>
-          ) : null}
-
           <View style={styles.fieldGroup}>
             <Field
               ref={emailRef}
@@ -459,7 +449,7 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
               }}
               onFocus={() => {
                 setTimeout(() => {
-                  scrollViewRef.current?.scrollToEnd({ animated: true });
+                  scrollViewRef.current?.scrollTo({ y: isCompact ? 32 : 0, animated: true });
                 }, 120);
               }}
               secureTextEntry={!passwordVisible}
@@ -685,12 +675,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.canvas,
     overflow: 'hidden',
     position: 'relative',
-    paddingTop: spacing[2],
   },
   topNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-start',
     paddingHorizontal: 16,
     height: 44,
   },
@@ -699,17 +688,6 @@ const styles = StyleSheet.create({
     height: 44,
     justifyContent: 'center',
     alignItems: 'flex-start',
-  },
-  contextualNavButton: {
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-  },
-  contextualNavText: {
-    fontFamily: typography.utilitySemibold.fontFamily,
-    fontSize: 11,
-    letterSpacing: 1.5,
-    color: '#7A756D',
-    textTransform: 'uppercase',
   },
 
   brandBlock: {
