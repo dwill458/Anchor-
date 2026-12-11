@@ -7,6 +7,7 @@ import { colors } from '@/theme/v2';
 import type { AnchorExpression, CreationStep, GeneratedAnchorCandidate } from '@/constants/v2/creation';
 import { useAnchorStore } from '@/stores/anchorStore';
 import type { AnchorCategory } from '@/types';
+import { AUTH_RECOVERY, CreationAuthError } from '@/services/CreationAuthError';
 import { GENERATION_ERRORS, useCreationStore, whenCreationHydrated, type CreationDraft, type SaveFailure } from '@/stores/v2/creationStore';
 import { CreationStage, type WindowRect } from './CreationStage';
 import { CREATION_PACE, GENERATION_TIMING } from './creationMotion';
@@ -75,6 +76,7 @@ const failureOf = (error: unknown): SaveFailure => {
 };
 
 const generationFailureMessage = (error: unknown): string => {
+  if (error instanceof CreationAuthError) return AUTH_RECOVERY;
   const failure = (error as { failure?: string } | null)?.failure;
   if (failure === 'network') return GENERATION_ERRORS.offline;
   if (failure === 'limit') return GENERATION_ERRORS.limit;

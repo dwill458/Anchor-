@@ -1,3 +1,4 @@
+import { CreationAuthError } from './CreationAuthError';
 import { Image } from 'react-native';
 import { warmUpBackend } from '@/services/backendWarmup';
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
@@ -24,16 +25,16 @@ import { captureCreationAuthContext } from '@/services/CreationAuthContext';
 export const GENERATION_TIMEOUT_MS = 180_000;
 export const ESTIMATED_PROGRESS_CAP = 94;
 
-export type GenerationFailureKind = 'connection' | 'generic';
+export type GenerationFailureKind = 'auth' | 'connection' | 'generic';
 
 export class AnchorGenerationError extends Error {
   readonly kind: GenerationFailureKind;
-  readonly code: 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed';
+  readonly code: 'firebase_auth_failed' | 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed';
 
   constructor(
     message: string,
     kind: GenerationFailureKind,
-    code: 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed'
+    code: 'firebase_auth_failed' | 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed'
   ) {
     super(message);
     this.name = 'AnchorGenerationError';
@@ -197,7 +198,8 @@ export const AnchorGenerationService = {
     } catch (error) {
       trace.stop({ success: false });
 
-      if (__DEV__ && !devImageModel && (userId === DEVELOPER_MASTER_ACCOUNT_ID || isConnectionError(error))) {
+      const authFailure = error instanceof CreationAuthError;
+      if (!authFailure && __DEV__ && !devImageModel && (userId === DEVELOPER_MASTER_ACCOUNT_ID || isConnectionError(error))) {
         logger.warn('[AnchorGeneration] Dev fallback with bundled fixtures');
         const FIXTURES = [
           require('@/assets/vision/vision-future-desk.jpg'),
@@ -222,7 +224,7 @@ export const AnchorGenerationService = {
 
       const aborted = error instanceof Error && error.name === 'AbortError';
       const connection = isConnectionError(error) && !aborted;
-      const code = connection ? 'network_error' : aborted ? 'ai_generation_timeout' : 'ai_generation_failed';
+      const code = authFailure ? 'firebase_auth_failed' : connection ? 'network_error' : aborted ? 'ai_generation_timeout' : 'ai_generation_failed';
 
       FrictionAnalytics.flowError('anchor_creation', 'ai_generating', code, {
         style_id: styleChoice,
@@ -236,16 +238,18 @@ export const AnchorGenerationService = {
         failure_category: code,
         error_code: code,
       });
-      ErrorTrackingService.captureException(error, {
-        screen: 'AnchorCreationFlow',
-        action: 'generate_ai_variations',
-        style_choice: styleChoice,
-      });
-      logger.error('[AnchorGeneration] AI generation error', error);
+      if (!authFailure) {
+        ErrorTrackingService.captureException(error, {
+          screen: 'AnchorCreationFlow',
+          action: 'generate_ai_variations',
+          style_choice: styleChoice,
+        });
+        logger.error('[AnchorGeneration] AI generation error', error);
+      }
 
       throw new AnchorGenerationError(
         error instanceof Error ? error.message : 'AI enhancement failed',
-        connection ? 'connection' : 'generic',
+        authFailure ? 'auth' : connection ? 'connection' : 'generic',
         code
       );
     } finally {

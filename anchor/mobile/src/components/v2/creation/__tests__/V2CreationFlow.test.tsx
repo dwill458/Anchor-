@@ -1,4 +1,5 @@
 import React from 'react';
+import { CreationAuthError } from '@/services/CreationAuthError';
 import { BackHandler } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
@@ -231,13 +232,17 @@ describe('V2CreationFlow', () => {
     }) }));
   });
 
-  it('preserves the canonical structure when generation fails and retries cleanly', async () => {
+  it.each([new Error('Network error'), new CreationAuthError()])(
+    'preserves the canonical structure and retries after %s', async (failure) => {
     seed(draftAt({ currentStep: 'expression', expression: 'architectural' }));
-    const generateExpression = jest.fn().mockRejectedValueOnce(new Error('Network error')).mockResolvedValueOnce({ candidates: CANDIDATES });
+    const generateExpression = jest.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce({ candidates: CANDIDATES });
     const { screen } = setup({ generateExpression });
     fireEvent.press(screen.getByTestId('expression-generate'));
     await waitFor(() => expect(current().generationState).toBe('error'), { timeout: 10000 });
     expect(current().structureSvg).toBe(STRUCTURE);
+    if (failure instanceof CreationAuthError) {
+      expect(current().generationError).toContain('Switch between Wi-Fi');
+    }
     fireEvent.press(screen.getByTestId('generation-retry'));
     await waitFor(() => expect(current().currentStep).toBe('choose'), { timeout: 10000 });
     expect(generateExpression).toHaveBeenCalledTimes(2);

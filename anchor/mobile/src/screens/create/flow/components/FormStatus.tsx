@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { runOnJS, useAnimatedReaction, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 
 import { colors } from '@/theme/colors';
+import { AUTH_RECOVERY } from '@/services/CreationAuthError';
 import type { GenerationFailureKind } from '@/services/AnchorGenerationService';
 import { DESIGN_WIDTH } from '../creationFlowConfig';
 
@@ -20,8 +21,8 @@ export function FormFailure({ kind, onRetry, onBackToStyle }: FormFailureProps) 
   const connection = kind === 'connection';
   return (
     <View style={styles.root} accessibilityLiveRegion="polite">
-      <Text style={styles.title}>{connection ? 'Connection Lost' : 'Generation paused'}</Text>
-      <Text style={styles.body}>{connection ? 'Your choices are saved.' : 'Your structure and style are still here.'}</Text>
+      <Text style={styles.title}>{kind === 'auth' ? 'We couldn’t verify your session.' : connection ? 'Connection Lost' : 'Generation paused'}</Text>
+      <Text style={styles.body}>{kind === 'auth' ? AUTH_RECOVERY : connection ? 'Your choices are saved.' : 'Your structure and style are still here.'}</Text>
       <View style={styles.actions}>
         <Pressable
           onPress={onRetry}

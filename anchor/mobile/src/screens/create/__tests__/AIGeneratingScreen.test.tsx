@@ -35,7 +35,8 @@ jest.mock('@/stores/firstAnchorFlowStore', () => ({
   flushFirstAnchorFlowDraft: async () => {},
   useFirstAnchorFlowStore: { getState: () => ({ draft: { generationRequestKey: 'persisted-legacy-request' }, updateDraft: mockUpdateDraft }) },
 }));
-jest.mock('@/services/AuthService', () => ({ AuthService: { ensureGuestSession: async () => ({ user: { id: 'user-1' }, token: 'token', isAnonymous: false }) } }));
+const mockEnsureGuest = jest.fn(async () => ({ user: { id: 'user-1' }, token: 'token', isAnonymous: false }));
+jest.mock('@/services/AuthService', () => ({ AuthService: { ensureGuestSession: () => mockEnsureGuest() } }));
 jest.mock('@/services/ApiClient', () => ({ apiClient: {
   post: async (url: string, body: unknown, config: { anchorAuthToken: string }) => {
     if (url.endsWith('creation-sessions')) return { data: { creationSessionId: 'legacy-server-session' } };
@@ -93,6 +94,18 @@ describe('AIGeneratingScreen', () => {
     expect(JSON.parse(request.body)).toEqual(expect.objectContaining({ sigilSvg: routeParams.reinforcedSigilSvg, creationSessionId: 'legacy-server-session' }));
 
     expect(mockUpdateDraft).toHaveBeenCalledWith({ generationStatus: 'complete' });
+  });
+
+  it('keeps the draft after a Firebase denial and retries without leaving creation', async () => {
+    mockEnsureGuest.mockRejectedValueOnce(new Error('[auth/-] <!DOCTYPE html><title>Error 403 (Forbidden)</title>'));
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ variations: [] }) });
+    const screen = render(<AIGeneratingScreen />);
+    await waitFor(() => expect(screen.getByText(/Switch between Wi-Fi/)).toBeTruthy());
+    expect(mockUpdateDraft).toHaveBeenCalledWith({ generationStatus: 'error' });
+    expect(mockFetch).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText('Try generating again'));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expect(mockGoBack).not.toHaveBeenCalled();
   });
 
   it('preserves the selection on a connection failure and retries explicitly', async () => {

@@ -1,3 +1,7 @@
+const mockCapture = jest.fn();
+jest.mock('@/services/ErrorTrackingService', () => ({
+  ErrorTrackingService: { captureException: (...args: unknown[]) => mockCapture(...args) },
+}));
 const mockPost = jest.fn();
 const mockGet = jest.fn();
 const mockEnsureGuest = jest.fn(async (): Promise<{ user: { id: string }; token: string; isAnonymous?: boolean }> =>
@@ -13,6 +17,31 @@ import { generateAuthorizedAnchor } from '../AnchorCreationSession';
 const body = { sigilSvg: '<svg/>', styleChoice: 'cosmic', intentionText: 'I focus' };
 beforeEach(() => { mockPost.mockReset(); mockGet.mockReset(); mockEnsureGuest.mockClear();
   mockAuth = { accountRevision: 1, user: null, token: null, isAuthenticated: false }; });
+it('sanitizes Firebase HTML denials and allows the same draft to retry', async () => {
+  mockEnsureGuest.mockRejectedValueOnce(Object.assign(
+    new Error('[auth/-] <!DOCTYPE html><title>Error 403 (Forbidden)</title> private-data /signupNewUser'),
+    { code: 'auth/-' },
+  ));
+  await expect(generateAuthorizedAnchor(body, 'same-draft')).rejects.toMatchObject({ name: 'CreationAuthError' });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(mockCapture).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+    action: 'firebase_guest_auth', http_status: 403, response_format: 'html',
+  }));
+  expect(String(mockCapture.mock.calls[0][0]) + JSON.stringify(mockCapture.mock.calls)).not.toContain('private-data');
+  mockPost.mockResolvedValueOnce({ data: { creationSessionId: 'session' } }).mockResolvedValueOnce({ data: { variations: [] } });
+  await generateAuthorizedAnchor(body, 'same-draft');
+  expect(mockPost.mock.calls[0][2].headers['Idempotency-Key']).toContain('same-draft');
+});
+
+it('leaves backend sync throttling separate from Firebase failures', async () => {
+  mockCapture.mockClear();
+  const throttled = Object.assign(new Error('Too many requests'), { status: 429 });
+  mockEnsureGuest.mockRejectedValueOnce(throttled);
+  await expect(generateAuthorizedAnchor(body, 'retry-later')).rejects.toBe(throttled);
+  expect(mockCapture).not.toHaveBeenCalled();
+  expect(mockPost).not.toHaveBeenCalled();
+});
+
 it('reserves with verified guest identity and reuses the session after a lost generation response', async () => {
   mockPost.mockImplementation(async (url: string) => {
     if (url.endsWith('creation-sessions')) return { data: { creationSessionId: 'server-session' } };

@@ -21,6 +21,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotionEnabled';
 import { useTrialStatus } from '@/hooks/useTrialStatus';
 import { ErrorTrackingService } from '@/services/ErrorTrackingService';
 import { PerformanceMonitoring } from '@/services/PerformanceMonitoring';
+import { AUTH_RECOVERY, CreationAuthError } from '@/services/CreationAuthError';
 import { generateAuthorizedAnchor } from '@/services/AnchorCreationSession';
 import { FrictionAnalytics } from '@/services/FrictionAnalytics';
 import { useAuthStore } from '@/stores/authStore';
@@ -33,7 +34,7 @@ import { logger } from '@/utils/logger';
 
 type AIGeneratingRouteProp = RouteProp<RootStackParamList, 'AIGenerating'>;
 type AIGeneratingNavigationProp = StackNavigationProp<RootStackParamList, 'AIGenerating'>;
-type GenerationFailure = 'connection' | 'generic' | null;
+type GenerationFailure = 'auth' | 'connection' | 'generic' | null;
 
 const GENERATION_TIMEOUT_MS = 180_000;
 const ESTIMATED_PROGRESS_CAP = 94;
@@ -261,25 +262,28 @@ export default function AIGeneratingScreen() {
       if (!isMountedRef.current) return;
 
       const connectionFailure = isConnectionError(error) && !(error instanceof Error && error.name === 'AbortError');
-      const errorCode = connectionFailure
+      const authFailure = error instanceof CreationAuthError;
+      const errorCode = authFailure ? 'firebase_auth_failed' : connectionFailure
         ? 'network_error'
         : error instanceof Error && error.name === 'AbortError'
           ? 'ai_generation_timeout'
           : 'ai_generation_failed';
       setEstimatedProgress(0);
-      setFailure(connectionFailure ? 'connection' : 'generic');
+      setFailure(authFailure ? 'auth' : connectionFailure ? 'connection' : 'generic');
       useFirstAnchorFlowStore.getState().updateDraft({ generationStatus: 'error' });
       FrictionAnalytics.flowError('anchor_creation', 'ai_generating', errorCode, {
         style_id: styleChoice,
         category,
         attempt: generationAttemptRef.current,
       });
-      ErrorTrackingService.captureException(error, {
-        screen: 'AIGeneratingScreen',
-        action: 'generate_ai_variations',
-        style_choice: styleChoice,
-      });
-      logger.error('[AIGenerating] AI generation error', error);
+      if (!authFailure) {
+        ErrorTrackingService.captureException(error, {
+          screen: 'AIGeneratingScreen',
+          action: 'generate_ai_variations',
+          style_choice: styleChoice,
+        });
+        logger.error('[AIGenerating] AI generation error', error);
+      }
     } finally {
       clearGenerationResources(true);
       isGeneratingRef.current = false;
@@ -382,10 +386,10 @@ export default function AIGeneratingScreen() {
             <View style={styles.errorState} accessibilityLiveRegion="polite">
               <Text style={styles.eyebrow}>{failure === 'connection' ? 'Connection Lost' : 'Generation paused'}</Text>
               <Text style={styles.errorTitle}>
-                {failure === 'connection' ? 'Connection Lost' : 'We couldn’t finish this generation.'}
+                {failure === 'auth' ? 'We couldn’t verify your session.' : failure === 'connection' ? 'Connection Lost' : 'We couldn’t finish this generation.'}
               </Text>
               <Text style={styles.errorBody}>
-                {failure === 'connection' ? 'Your choices are saved.' : 'Your structure and style are still here.'}
+                {failure === 'auth' ? AUTH_RECOVERY : failure === 'connection' ? 'Your choices are saved.' : 'Your structure and style are still here.'}
               </Text>
               <View style={styles.errorActions}>
                 <Pressable

@@ -1,4 +1,5 @@
 import { apiClient, type AccountBoundRequestConfig } from '@/services/ApiClient';
+import { rethrowCreationAuthError } from './CreationAuthError';
 import { AuthService } from '@/services/AuthService';
 import type { GeneratedVariation } from '@/types';
 import { captureCreationAuthContext } from '@/services/CreationAuthContext';
@@ -37,7 +38,7 @@ function localKey(value: string): string {
 /** The persisted flow key recovers the server reservation after retries and restarts. */
 export async function generateAuthorizedAnchor(input: CreationGenerationInput, requestKey: string, signal?: AbortSignal): Promise<CreationGenerationResponse> {
   const auth = captureCreationAuthContext();
-  const identity = await AuthService.ensureGuestSession();
+  const identity = await AuthService.ensureGuestSession().catch(rethrowCreationAuthError);
   auth.assertIdentity(identity.user.id, identity.isAnonymous);
   // The verified owner scopes this key on the server. Keeping account IDs out
   // preserves recovery when guest history is merged into an existing account.

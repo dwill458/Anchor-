@@ -1,4 +1,5 @@
 import { AnchorGenerationService } from '../AnchorGenerationService';
+import { CreationAuthError } from '../CreationAuthError';
 import { Image } from 'react-native';
 import { useDevImageModelStore } from '@/stores/devImageModelStore';
 const mockFlushDraft = jest.fn(async () => {});
@@ -42,6 +43,12 @@ describe('Anchor comparison request', () => {
     useDevImageModelStore.getState().select('anchor', null);
     await AnchorGenerationService.generate(input);
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty('devImageModel');
+  });
+  it('distinguishes a failed Firebase session from a generation error', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new CreationAuthError());
+    await expect(AnchorGenerationService.generate({
+      sigilSvg: '<svg/>', styleChoice: 'cosmic', intentionText: 'I focus', category: 'career', generationAttempt: 1,
+    })).rejects.toMatchObject({ kind: 'auth', code: 'firebase_auth_failed' });
   });
   it('does not call generation when the request key cannot be durably written', async () => {
     mockFlushDraft.mockRejectedValueOnce(new Error('Private storage write failed'));

@@ -21,6 +21,7 @@ import { generationStyleFor } from '@/components/v2/creation/expressionOptions';
 import { logger } from '@/utils/logger';
 import { DEVELOPER_MASTER_ACCOUNT_ID } from '@/utils/developerMasterAccount';
 import { AuthService } from '@/services/AuthService';
+import { CreationAuthError } from '@/services/CreationAuthError';
 import { generateAuthorizedAnchor } from '@/services/AnchorCreationSession';
 import { captureCreationAuthContext } from '@/services/CreationAuthContext';
 
@@ -157,6 +158,7 @@ export async function generateExpressionCandidates({
       },
     };
   } catch (error) {
+    if (error instanceof CreationAuthError) throw error;
     const isDevMaster = __DEV__ && useAuthStore.getState().user?.id === DEVELOPER_MASTER_ACCOUNT_ID;
     if (isDevMaster) {
       logger.warn('[creationPersistence] Dev fallback for expression candidates', error);
