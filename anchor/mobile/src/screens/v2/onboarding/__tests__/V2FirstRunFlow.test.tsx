@@ -101,6 +101,9 @@ jest.mock('../V2SealedSaveScreen', () => ({
   },
 }));
 
+// Decorative Welcome glow; its own tests cover it.
+jest.mock('@/components/v2/anchor/ThreadAura', () => ({ ThreadAura: () => null }));
+
 import { V2FirstRunFlow } from '../V2FirstRunFlow';
 
 beforeEach(() => {
