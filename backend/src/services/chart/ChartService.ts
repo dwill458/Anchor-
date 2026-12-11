@@ -1,3 +1,4 @@
+import type { MoveGuidance } from '../../types/chart';
 import { randomUUID } from 'crypto';
 import { CourseAnchorRole, CourseEventType, CourseStatus, Prisma } from '@prisma/client';
 import { AppError } from '../../api/middleware/errorHandler';
@@ -93,7 +94,9 @@ export type RouteWaypointInput = {
   requirements?: Array<{ id: string; title: string; completed: boolean }>;
   completionCriteria?: string | null;
   /** AI-proposed concrete actions, kept as suggestions until accepted by the person. */
-  suggestedMoves?: Array<{ title: string; rationale?: string | null; cue?: string | null }>;
+  suggestedMoves?: Array<
+    MoveGuidance & { title: string; rationale?: string | null; cue?: string | null }
+  >;
 };
 
 export type ChartAnchorSummary = {
@@ -195,6 +198,17 @@ async function nextMovePosition(tx: Tx, waypointId: string): Promise<number> {
   return (last?.position ?? 0) + 100;
 }
 
+function moveColumns(move?: (MoveGuidance & { rationale?: string | null }) | null) {
+  return {
+    rationale: cleanOptional(move?.whyItMatters ?? move?.rationale, 280),
+    doneWhen: move?.doneWhen,
+    isPrimary: move?.isPrimary,
+    estimatedMinutes: move?.estimatedMinutes,
+    assistMode: move?.assistMode,
+    assistStarterPrompt: move?.assistStarterPrompt,
+  };
+}
+
 export class ChartService {
   async getChartForAnchor(userId: string, anchorId: string): Promise<ChartForAnchor> {
     const anchor = await loadOwnedAnchor(prisma, userId, anchorId);
@@ -273,7 +287,9 @@ export class ChartService {
       proposalId?: string | null;
       complexity?: string | null;
       waypoints: RouteWaypointInput[];
-      oneMove?: { title: string; rationale?: string | null; cue?: string | null } | null;
+      oneMove?:
+        | (MoveGuidance & { title: string; rationale?: string | null; cue?: string | null })
+        | null;
     }
   ): Promise<CourseDetail> {
     const destinationText = cleanTitle(input.destinationText, 140);
@@ -350,6 +366,7 @@ export class ChartService {
           let movePosition = index === 0 && firstMoveTitle ? 200 : 100;
           const seenTitles = new Set<string>(firstMoveTitle ? [firstMoveTitle] : []);
           for (const move of waypoint.suggestedMoves ?? []) {
+            if (index === 0 && firstMoveTitle && move.isPrimary) continue;
             const title = cleanTitle(move.title, 120);
             if (!title || seenTitles.has(title.toLowerCase())) continue;
             seenTitles.add(title.toLowerCase());
@@ -359,9 +376,9 @@ export class ChartService {
                 courseId,
                 waypointId: id,
                 title,
-                rationale: cleanOptional(move.rationale, 280),
+                ...moveColumns(move),
                 source: 'AI',
-                status: 'SUGGESTED',
+                status: move.isPrimary ? 'ACTIVE' : 'SUGGESTED',
                 position: movePosition,
                 planCue: plannerCue(move.cue),
               },
@@ -381,7 +398,7 @@ export class ChartService {
               courseId,
               waypointId: waypointIds[0],
               title: oneMoveTitle,
-              rationale: cleanOptional(input.oneMove?.rationale, 280),
+              ...moveColumns(input.oneMove),
               source: input.proposalId ? 'AI' : 'USER',
               status: 'ACTIVE',
               position: 100,
@@ -1063,7 +1080,7 @@ export class ChartService {
       adjustmentReason?: string | null;
       confirmRewrite?: boolean;
       routeScope?: 'DESTINATION' | 'NEXT_STRETCH';
-      oneMove?: { title: string; rationale?: string | null } | null;
+      oneMove?: (MoveGuidance & { title: string; rationale?: string | null }) | null;
     }
   ): Promise<CourseDetail> {
     const adjustedKey = eventKey('route-adjusted', input.idempotencyKey);
@@ -1238,9 +1255,17 @@ export class ChartService {
                 )
                 .map(move => move.title.toLowerCase())
             );
+            const retainedPrimary = row.moves.find(
+              item =>
+                item.waypointId === waypoint.id &&
+                item.isPrimary &&
+                (item.status === 'ACTIVE' || item.status === 'COMPLETED')
+            );
             for (const move of generatedMoves) {
               const title = cleanTitle(move.title, 120);
               if (!title || seenTitles.has(title.toLowerCase())) continue;
+              // Keep work already committed on a retained waypoint. Never create two required moves.
+              const primary = move.isPrimary && !retainedPrimary;
               seenTitles.add(title.toLowerCase());
               await tx.move.create({
                 data: {
@@ -1248,9 +1273,10 @@ export class ChartService {
                   courseId,
                   waypointId: waypoint.id,
                   title,
-                  rationale: cleanOptional(move.rationale, 280),
+                  ...moveColumns(move),
+                  isPrimary: primary,
                   source: 'AI',
-                  status: 'SUGGESTED',
+                  status: primary ? 'ACTIVE' : 'SUGGESTED',
                   position: movePosition,
                   planCue: plannerCue(move.cue),
                 },
@@ -1285,9 +1311,9 @@ export class ChartService {
                 courseId,
                 waypointId: id,
                 title,
-                rationale: cleanOptional(move.rationale, 280),
+                ...moveColumns(move),
                 source: 'AI',
-                status: 'SUGGESTED',
+                status: move.isPrimary ? 'ACTIVE' : 'SUGGESTED',
                 position: movePosition,
                 planCue: plannerCue(move.cue),
               },
@@ -1336,7 +1362,7 @@ export class ChartService {
             courseId,
             waypointId: nextCurrentId,
             title: cleanTitle(input.oneMove.title, 120),
-            rationale: cleanOptional(input.oneMove.rationale, 280),
+            ...moveColumns(input.oneMove),
             source: 'AI',
             status: 'ACTIVE',
             position: await nextMovePosition(tx, nextCurrentId),

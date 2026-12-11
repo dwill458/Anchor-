@@ -1,3 +1,4 @@
+import { guidanceFields } from '../../../services/chart/chartPlanSchema';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { AuthRequest, authMiddleware } from '../../middleware/auth';
@@ -60,6 +61,7 @@ const RouteWaypoint = z
       .array(
         z
           .object({
+            ...z.object(guidanceFields).partial().shape,
             title: z.string().trim().min(1).max(120),
             rationale: z.string().max(280).nullish(),
             // A planner cue; anything over 60 characters is dropped when saved.
@@ -191,6 +193,7 @@ const CreateSchema = z
       .max(12),
     oneMove: z
       .object({
+        ...z.object(guidanceFields).partial().shape,
         title: z.string().trim().min(1).max(120),
         rationale: z.string().max(280).nullish(),
         cue: z.string().max(400).nullish(),
@@ -211,6 +214,7 @@ const ApplyRouteSchema = z
     routeScope: z.enum(['DESTINATION', 'NEXT_STRETCH']).optional(),
     oneMove: z
       .object({
+        ...z.object(guidanceFields).partial().shape,
         title: z.string().trim().min(1).max(120),
         rationale: z.string().max(280).nullish(),
         cue: z.string().max(400).nullish(),
@@ -400,6 +404,8 @@ router.post(
       idempotencyKey: body.idempotencyKey,
       destinationText: body.destinationText,
       startingContext: body.startingContext ?? null,
+      actualStartingPoint: body.actualStartingPoint ?? null,
+      routeScope: body.routeScope,
       proposalId: body.proposalId ?? null,
       complexity: body.complexity ?? null,
       waypoints: body.waypoints,

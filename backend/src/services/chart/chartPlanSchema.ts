@@ -1,3 +1,4 @@
+import type { MoveGuidance } from '../../types/chart';
 import { z } from 'zod';
 import { normalizeCueText, PLAN_CUE_MAX } from './movePlan';
 
@@ -53,6 +54,18 @@ export const METRIC_LABEL_MAX = 40;
 
 // Raw shape. Every field is present (nullable) so the same schema can be sent
 // to providers that require fully-specified strict JSON schemas.
+export const guidanceFields = {
+  whyItMatters: z.string().trim().min(1).max(280),
+  doneWhen: z.string().trim().min(1).max(280),
+  isPrimary: z.boolean(),
+  estimatedMinutes: z.number().int().min(10).max(30),
+  assistMode: z.enum(['guided_calc', 'mini_checklist', 'draft_builder', 'quick_qa']),
+  assistStarterPrompt: z.string().trim().min(1).max(500),
+};
+const moveGuidance = z.object(guidanceFields);
+const metaTask =
+  /^(choose|think about|research|brainstorm|plan|list|note the main gaps|decide on|create (?:a |an )?plan|(?:write|record|note|document|confirm|restate)\b.*\b(?:window|timeline|deadline|constraints|goal|starting point))\b/i;
+
 const RawWaypointSchema = z.object({
   title: z.string(),
   rationale: z.string().nullable(),
@@ -66,7 +79,13 @@ const RawWaypointSchema = z.object({
   requirements: z.array(z.string()).max(12).nullish(),
   moves: z
     .array(
-      z.object({ title: z.string(), rationale: z.string().nullable(), cue: z.string().nullish() })
+      moveGuidance
+        .partial()
+        .extend({
+          title: z.string(),
+          rationale: z.string().nullable().default(null),
+          cue: z.string().nullish(),
+        })
     )
     .max(4)
     .nullish(),
@@ -207,13 +226,19 @@ export const GENERATION_JSON_SCHEMA = {
           requirements: { type: 'array', items: { type: 'string' } },
           moves: {
             type: 'array',
-            minItems: 3,
-            maxItems: 4,
+            minItems: 2,
+            maxItems: 3,
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['title', 'rationale', 'cue'],
+              required: ['title', 'rationale', 'cue', ...Object.keys(guidanceFields)],
               properties: {
+                whyItMatters: { type: 'string' },
+                doneWhen: { type: 'string' },
+                isPrimary: { type: 'boolean' },
+                estimatedMinutes: { type: 'integer', minimum: 10, maximum: 30 },
+                assistMode: { type: 'string', enum: guidanceFields.assistMode.options },
+                assistStarterPrompt: { type: 'string' },
                 title: { type: 'string' },
                 rationale: { type: ['string', 'null'] },
                 cue: { type: ['string', 'null'] },
@@ -274,7 +299,11 @@ export type PlannedWaypoint = {
 };
 
 /** `cue` is an "After …" / "Before …" phrase from the person's own words, or null. Planners never set dates. */
-export type PlannedMove = { title: string; rationale: string | null; cue?: string | null };
+export type PlannedMove = MoveGuidance & {
+  title: string;
+  rationale: string | null;
+  cue?: string | null;
+};
 
 export type ChartGenerationResult =
   | { needsMoreContext: true; followUpQuestion: string }
@@ -407,33 +436,8 @@ function normalizeWaypoint(
       const move = normalizeMove(candidate);
       if (!move || seenMoves.has(move.title.toLowerCase())) continue;
       seenMoves.add(move.title.toLowerCase());
-      moves.push(move);
+      moves.push({ ...move, ...moveGuidance.partial().parse(candidate) });
       if (moves.length === 4) break;
-    }
-    // If moves were provided by the model but fewer than 3 unique valid moves survived,
-    // supplement with deterministic action steps rather than crashing the entire route.
-    if (moves.length > 0 && moves.length < 3) {
-      const supplements = [
-        {
-          title: `Clarify next milestone requirements for ${title.slice(0, 40)}`,
-          rationale: 'Breaks down the immediate requirements.',
-        },
-        {
-          title: `Complete first action toward ${title.slice(0, 40)}`,
-          rationale: 'Moves the milestone forward.',
-        },
-        {
-          title: `Verify progress toward ${title.slice(0, 40)}`,
-          rationale: 'Confirms completion criteria are met.',
-        },
-      ];
-      for (const sup of supplements) {
-        if (!seenMoves.has(sup.title.toLowerCase())) {
-          seenMoves.add(sup.title.toLowerCase());
-          moves.push(sup);
-          if (moves.length === 3) break;
-        }
-      }
     }
   }
   return {
@@ -476,7 +480,7 @@ export function normalizeMove(
  */
 export function normalizeGenerationResult(
   input: unknown,
-  options: { allowFollowUp: boolean; minWaypoints?: number }
+  options: { allowFollowUp: boolean; minWaypoints?: number; guided?: boolean; revision?: boolean }
 ): ChartGenerationResult {
   const parsed = RawGenerationSchema.safeParse(input);
   if (!parsed.success) throw new ChartPlanValidationError('schema');
@@ -525,6 +529,23 @@ export function normalizeGenerationResult(
   // route, not something to silently truncate into a different plan.
   if (waypoints.length > MAX_GENERATED_WAYPOINTS) throw new ChartPlanValidationError('too_many');
 
+  if (options.guided) {
+    if ((!options.revision && waypoints.length !== 4) || waypoints.length !== raw.waypoints.length)
+      throw new ChartPlanValidationError('route_size');
+    for (const [i, w] of waypoints.entries()) {
+      const moves = w.moves ?? [];
+      if (
+        moves.length < 2 ||
+        moves.length > 3 ||
+        moves.length !== raw.waypoints[i].moves?.length ||
+        moves.filter(m => m.isPrimary).length !== 1 ||
+        moves.some(m => !moveGuidance.safeParse(m).success || metaTask.test(m.title))
+      )
+        throw new ChartPlanValidationError('guided_moves');
+      moves.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+    }
+  }
+
   const claimed = (CHART_COMPLEXITIES as readonly string[]).includes(
     clean(raw.complexity).toUpperCase()
   )
@@ -543,7 +564,7 @@ export function normalizeGenerationResult(
     destination,
     complexity,
     waypoints,
-    suggestedOneMove: normalizeMove(raw.suggestedOneMove),
+    suggestedOneMove: options.guided ? waypoints[0].moves![0] : normalizeMove(raw.suggestedOneMove),
     personalizedGuidance: guidance && !isHype(guidance) ? guidance : null,
   };
 }

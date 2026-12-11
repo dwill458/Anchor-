@@ -11,9 +11,13 @@ import type { MemoryKey } from './askChartSchema';
 /** A move's plan as the model sees it. No `remind`: the model never controls the reminder. */
 export type AskMovePlan = { cue: string | null; date: string | null; time: string | null };
 export type AskMove = {
+  doneWhen?: string | null;
+  assistMode?: string | null;
+  assistStarterPrompt?: string | null;
+  savedNote?: string | null;
   id: string;
   title: string;
-  status: 'ACTIVE' | 'COMPLETED';
+  status: 'ACTIVE' | 'COMPLETED' | 'SUGGESTED';
   plan?: AskMovePlan | null;
 };
 export type AskWaypoint = {
@@ -25,6 +29,7 @@ export type AskWaypoint = {
   moves: AskMove[];
 };
 export type AskChartState = {
+  startingContext?: string | null;
   courseId: string;
   version: number;
   destination: string;
@@ -62,7 +67,8 @@ export async function loadCoachStyle(userId: string): Promise<CoachStyle> {
 
 export async function loadChartState(
   userId: string,
-  anchorId: string
+  anchorId: string,
+  targetMoveId?: string | null
 ): Promise<AskChartState | null> {
   const course = await prisma.course.findFirst({
     where: { userId, anchorId, status: 'ACTIVE', deletedAt: null },
@@ -71,6 +77,7 @@ export async function loadChartState(
       id: true,
       version: true,
       destinationText: true,
+      startingContext: true,
       currentWaypointId: true,
       currentMoveId: true,
       waypoints: {
@@ -85,12 +92,21 @@ export async function loadChartState(
           metricTarget: true,
           metricCurrent: true,
           moves: {
-            where: { status: { in: ['ACTIVE', 'COMPLETED'] } },
+            where: {
+              OR: [
+                { status: { in: ['ACTIVE', 'COMPLETED'] } },
+                ...(targetMoveId ? [{ id: targetMoveId, status: 'SUGGESTED' }] : []),
+              ],
+            },
             orderBy: { position: 'asc' },
             select: {
               id: true,
               title: true,
               status: true,
+              doneWhen: true,
+              assistMode: true,
+              assistStarterPrompt: true,
+              savedNote: true,
               planCue: true,
               planDate: true,
               planTime: true,
@@ -111,6 +127,7 @@ export async function loadChartState(
     courseId: course.id,
     version: course.version,
     destination: course.destinationText,
+    startingContext: course.startingContext,
     currentWaypointId: course.currentWaypointId,
     currentMoveId: course.currentMoveId,
     waypoints: course.waypoints.map(waypoint => ({
@@ -129,6 +146,10 @@ export async function loadChartState(
       moves: waypoint.moves.map(move => ({
         id: move.id,
         title: move.title,
+        doneWhen: move.doneWhen,
+        assistMode: move.assistMode,
+        assistStarterPrompt: move.assistStarterPrompt,
+        savedNote: move.savedNote,
         status: move.status as AskMove['status'],
         plan:
           move.planCue || move.planDate || move.planTime
@@ -152,13 +173,13 @@ export async function loadMemories(userId: string, anchorId: string) {
 export async function loadAskContext(
   userId: string,
   anchorId: string,
-  options: { today?: { date: string; weekday: string } | null } = {}
+  options: { targetMoveId?: string | null; today?: { date: string; weekday: string } | null } = {}
 ): Promise<AskContext> {
   // Throws ANCHOR_NOT_FOUND / ANCHOR_UNAVAILABLE for a foreign or released Anchor.
   const { anchor, vision } = await chartPlannerService.loadAnchorContext(userId, anchorId);
   const [onboarding, chart, memories, style] = await Promise.all([
     getOnboardingContext(userId).catch(() => null),
-    loadChartState(userId, anchorId),
+    loadChartState(userId, anchorId, options.targetMoveId),
     loadMemories(userId, anchorId),
     loadCoachStyle(userId),
   ]);

@@ -49,6 +49,19 @@ export type AskMessageDTO = {
   text: string;
   createdAt: string;
   attachments: Array<{ assetId: string }>;
+  question?: string;
+  chips?: string[];
+  multiSelect?: boolean;
+  readyToBuild?: boolean;
+  extractedContext?: {
+    startingPoint?: string;
+    targetOutcome?: string;
+    timeline?: string;
+    leverage?: string[];
+    bottleneck?: string;
+  };
+  assistMoveId?: string;
+  noteSaved?: boolean;
   suggestions: string[];
   requestPhoto: { reason: string } | null;
   readyToPlan: boolean;
@@ -64,7 +77,16 @@ export type AskMessageDTO = {
   skill: string | null;
 };
 
-type Structured = {
+type Structured = Pick<
+  AskMessageDTO,
+  | 'question'
+  | 'chips'
+  | 'multiSelect'
+  | 'readyToBuild'
+  | 'extractedContext'
+  | 'assistMoveId'
+  | 'noteSaved'
+> & {
   suggestions?: string[];
   requestPhoto?: { reason: string } | null;
   readyToPlan?: boolean;
@@ -98,7 +120,14 @@ export function toMessageDTO(row: {
     text: row.text,
     createdAt: row.createdAt.toISOString(),
     attachments,
-    suggestions: structured.suggestions ?? [],
+    question: structured.question,
+    chips: structured.chips,
+    multiSelect: structured.multiSelect ?? false,
+    readyToBuild: structured.readyToBuild ?? structured.readyToPlan ?? false,
+    extractedContext: structured.extractedContext,
+    assistMoveId: structured.assistMoveId,
+    noteSaved: structured.noteSaved,
+    suggestions: structured.chips ?? structured.suggestions ?? [],
     requestPhoto: structured.requestPhoto ?? null,
     readyToPlan: Boolean(structured.readyToPlan),
     planInput: structured.planInput ?? null,

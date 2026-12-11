@@ -663,6 +663,12 @@ model Waypoint {
 // A Move is the next concrete action toward a waypoint. AI suggestions are
 // stored as SUGGESTED and only become commitments when the user accepts them.
 model Move {
+  isPrimary           Boolean? @map("is_primary")
+  doneWhen            String?  @map("done_when") @db.VarChar(280)
+  estimatedMinutes    Int?     @map("estimated_minutes")
+  assistMode          String?  @map("assist_mode") @db.VarChar(24)
+  assistStarterPrompt String?  @map("assist_starter_prompt") @db.VarChar(500)
+  savedNote           String?  @map("saved_note") @db.VarChar(500)
   id             String    @id @default(uuid())
   userId         String    @map("user_id")
   courseId       String    @map("course_id")

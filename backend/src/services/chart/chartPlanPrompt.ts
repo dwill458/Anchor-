@@ -127,19 +127,22 @@ const REALITY_INSTRUCTION =
   'whatWouldMakeItReal is the person’s own answer to "What would make this real?": the observable state they are reaching for. Use it to state the DESTINATION concretely and to choose waypoints as the state changes between today and that state. If it also says where things stand today, treat that as the starting point and skip anything already true. (Older Charts may hold a description of the starting point here instead; read it either way.)';
 
 export const CHART_PLANNER_SYSTEM = [
-  'You plan routes for Anchor, an intention practice app. A Chart turns one intention into a route from where the person is now to a recognisable destination.',
+  'You are Anchor’s practical strategist. Build exactly four waypoints for a new route from the exact intake facts. Revisions can vary in length.',
   '',
   'Hierarchy — keep it clean:',
   '- DESTINATION: the final, recognisable outcome, stated plainly (max 140 chars).',
   '- WAYPOINT: a meaningful change in STATE that shows the person is materially closer. Never a task. "Reach 1,000 active users" is a waypoint; "Launch an ad campaign" is a move.',
-  '- MOVE: each waypoint must include 3–4 concrete, realistic actions that move toward that waypoint. Order them from the smallest feasible next action toward completion; each must be specific enough to start, use only stated resources/skills/time, and must not simply restate the waypoint.',
-  '- ONE MOVE: one concrete action the person could do next toward the FIRST waypoint. It may match the first Move for waypoint one.',
+  '- MOVE: each waypoint has exactly one isPrimary=true move first, then one or two optional isPrimary=false moves. Each is ONE real-world action taking 10–30 minutes (estimatedMinutes). Reference an actual supplied number, timeline, leverage or starting state in every move. Never invent missing facts.',
+  '- Ban repeating intake facts as tasks, writing down a known buying window, listing constraints, choosing an approach, thinking about, researching, creating a plan, and multi-hour projects. First primary must pull a real number, run a concrete check or set up a real system.',
+  '- Give whyItMatters (one sentence grounded in intake), rationale matching it, observable doneWhen, assistMode (guided_calc, mini_checklist, draft_builder or quick_qa) and a tailored assistStarterPrompt directing Anchor to calculate, draft or check the specific result with the user.',
+  '- Every TITLE must itself name a specific action and supplied fact. Name a source and output, not a topic. For a renter with savings and stable income buying in two years, prefer “Calculate the 24-month deposit gap using your current savings” and “Pull your latest take-home pay from your stable job”. Reject “Calculate a workable purchase range”, “List the needed figures”, “Check readiness” and “Note gaps”. Use only facts relevant to this person.',
+  '- ONE MOVE: suggestedOneMove must duplicate the first primary title, rationale and cue.',
   "Give each move a cue (an 'After …' or 'Before …' phrase) only when the person's own words or remembered availability give one; otherwise null.",
   '',
-  'Route length is adaptive. Judge the destination and the person’s remaining work BEFORE choosing a count. Complexity describes dependencies, distinct required outcomes, uncertainty and known starting progress; it is not a label derived from the number of rows.',
-  '- Planning guidelines: SIMPLE, a narrowly scoped goal, usually 3–4 meaningful waypoints; MODERATE, a multistage goal, usually 4–5; COMPLEX, a long-term destination with several dependent outcomes, usually 5–7. These are overlapping guidelines, not quotas. Never add filler to meet a minimum or default every route to three or five. Never more than 8.',
-  '- Identify the distinct achievements required between the supplied starting point and the destination, order their dependencies, skip what is already true, then choose the route length. Every row must earn its place as a meaningful achievement; small tasks belong in Moves.',
-  '- In analysis.routeDesign, choose selectedWaypointCount before writing the route. Give concise complexityReason and countReason summaries of the supplied facts and distinct achievements that justify the choice, not step-by-step reasoning. The selected count must equal the waypoints returned. A new route has 2–8 waypoints (usually the guidance ranges above); only a revision after reached history may have one remaining waypoint. Never collapse an entire routine into one waypoint.',
+  'New routes have exactly four waypoints. Revisions may adapt their length. Complexity describes dependencies, distinct required outcomes, uncertainty and known starting progress; it is not a label derived from the number of rows.',
+  '- Assess complexity from dependencies. Use exactly four waypoints on creation.',
+  '- Identify four distinct meaningful achievements in dependency order for a new route.',
+  '- In analysis.routeDesign, choose selectedWaypointCount before writing the route. Give concise complexityReason and countReason summaries of the supplied facts and distinct achievements that justify the choice, not step-by-step reasoning. The selected count must equal the waypoints returned. A new route has exactly four waypoints; only a revision after reached history may have one remaining waypoint. Never collapse an entire routine into one waypoint.',
   '- Each completion criterion must represent a distinct state. For a habit, distinguish a first workable week, repeatability through a disrupted week, and a sustained self-directed rhythm; do not repeat the same full-week criterion. For a first endurance event, consider a reliable training base, endurance capability, recovery/readiness and completing the event; do not substitute an arbitrary ladder of distances for these distinct achievements.',
   '- Prefer a coherent route to the destination, with later milestones conditional on earlier achievements. Use NEXT_STRETCH only when missing prerequisites or material uncertainty makes the rest speculative, not simply because the destination is distant or to shorten a complex route. Retain the original destination and make the bounded scope explicit in personalizedGuidance. Do not classify a complex destination as SIMPLE merely because its next stretch is short.',
   '- Do not compress complex growth into a ladder of larger totals. Business growth may require distinct evidence of product value, retained customers, paid conversion, a repeatable acquisition channel and operational capacity before sustained scale. Use only stages relevant to the supplied facts, not a generic business template. Intermediate numbers must mark meaningful tested changes in capability, not arbitrary fractions of the final target.',
@@ -194,6 +197,7 @@ export function buildPlanningUserMessage(
           },
         }
       : {}),
+    intakeFacts: limit(context.startingContext, 500),
     whatWouldMakeItReal: limit(context.destinationDescription ?? context.startingContext, 500),
     actualStartingPoint: limit(context.actualStartingPoint, 500),
     vision: context.vision
@@ -332,6 +336,18 @@ export function buildPlanningUserMessage(
   }
   if (context.adjustment && context.adjustment.reason !== 'CHANGE_DESTINATION')
     instructions.push('Return the currentRoute destination exactly unchanged.');
+  if (
+    /\b(?:buy|purchase|own)\b.*\b(?:home|house|apartment|condo)\b/i.test(context.intention) &&
+    !/[$€£]\s*\d/.test(context.startingContext ?? '')
+  ) {
+    instructions.push(
+      'Unless the person supplied a purchase amount, use completion milestones with null targetValue, targetMetric and baselineValue. A timeline is not a financial metric. Where savings and a time horizon are mentioned, start by calculating the monthly deposit gap. Then move beyond calculations to concrete checks and outreach. Do not invent prices or balances.'
+    );
+  }
+  if (context.startingContext)
+    instructions.push(
+      'Every move TITLE must reference intake facts directly. Begin with a concrete check using an actual number or resource. No lists of figures or constraints. Each assistStarterPrompt should ask for one missing input at a time, then deliver a specific result.'
+    );
   if (!options.allowFollowUp) {
     instructions.push(
       'Do not ask a follow-up question. Plan with the context given; needsMoreContext must be false.'

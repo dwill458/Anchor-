@@ -113,6 +113,9 @@ const baseContext = (overrides: Partial<AskContext> = {}): AskContext => ({
   ...overrides,
 });
 
+const intakeAnswer = (readyToBuild=false) => ({
+  question:'What is working now?', chips:['Time','Money','Tools'], multiSelect:true, readyToBuild,
+});
 const answer = (extra: Record<string, unknown> = {}) => ({
   reply: 'Start with the rust.',
   suggestions: ['Mostly myself'],
@@ -280,7 +283,7 @@ describe('AskChartService.turn', () => {
   });
 
   it('keeps conversations separate per Anchor', async () => {
-    const provider = fakeProvider('openai', () => answer());
+    const provider = fakeProvider('openai', req => req.schemaName==='intake'?intakeAnswer():answer());
     const ask = service(provider);
     await ask.turn('user-1', input({ text: 'about the car' }));
     db.anchors.push({ id: 'anchor-2', userId: 'user-1' });
@@ -336,42 +339,40 @@ describe('AskChartService.turn', () => {
 
     it('uses the creation skill and hands back exactly what the plan endpoint needs once ready', async () => {
       db.assets.push({ id: 'asset-9', userId: 'user-1', storageKey: 'k', mimeType: 'image/png' });
-      const provider = fakeProvider('openai', request => answer({
-        readyToPlan: true, startingPoint: 'Runs, needs paint and wheels', context: 'Has a garage on weekends',
-        action: { type: 'ADD_MOVES', waypointId: 'wp-1', moves: [{ title: 'x', rationale: null }], reason: null, detail: null, summary: 'x' },
-        reply: request.system.includes('Skill for this turn (CREATION)') ? 'Ready when you are.' : 'wrong skill',
+      const provider = fakeProvider('openai', () => ({
+        ...intakeAnswer(true), extractedContext:{startingPoint:'Runs, needs paint and wheels',leverage:['Has a garage on weekends']},
       }));
       const result = await service(provider).turn('user-1', input({ skill: 'STUCK', attachments: ['asset-9'] }));
       expect(result.mode).toBe('CREATE');
-      expect(result.assistantMessage.text).toBe('Ready when you are.');
+      expect(result.assistantMessage.text).toBe('Got it — I have enough to map your route.');
       expect(result.assistantMessage.readyToPlan).toBe(true);
       expect(result.assistantMessage.planInput).toEqual({
-        actualStartingPoint: 'Runs, needs paint and wheels', startingContext: 'Has a garage on weekends', photoAssetIds: ['asset-9'],
+        actualStartingPoint: 'Runs, needs paint and wheels', startingContext: 'startingPoint=Runs, needs paint and wheels · leverage=Has a garage on weekends', photoAssetIds: ['asset-9'],
       });
       // There is no Chart yet, so a Chart action is dropped.
       expect(result.assistantMessage.action).toBeNull();
     });
 
     it('falls back to what the person actually wrote when the model leaves the summary blank', async () => {
-      const provider = fakeProvider('openai', () => answer({ readyToPlan: true }));
+      const provider = fakeProvider('openai', () => intakeAnswer(true));
       const result = await service(provider).turn('user-1', input({ text: 'Just draft something' }));
       expect(result.assistantMessage.planInput?.actualStartingPoint).toBe('Just draft something');
     });
 
     it('does not offer a plan unless the model says it has enough', async () => {
-      const result = await service(fakeProvider('openai', () => answer())).turn('user-1', input());
+      const result = await service(fakeProvider('openai', () => intakeAnswer())).turn('user-1', input());
       expect(result.assistantMessage.planInput).toBeNull();
     });
 
     it('continues the same conversation once the Chart exists', async () => {
-      const ask = service(fakeProvider('openai', () => answer()));
+      const ask = service(fakeProvider('openai', () => intakeAnswer()));
       await ask.turn('user-1', input({ text: 'planning chat' }));
       mockContext.value = baseContext();
   mockCourse.waypoints[0].reachedAt = null;
   mockCourse.currentMoveId = null;
       const provider = fakeProvider('openai', () => answer());
       await service(provider).turn('user-1', input({ text: 'now with a chart' }));
-      expect(provider.calls[0].history?.map(turn => turn.text)).toEqual(['planning chat', 'Start with the rust.']);
+      expect(provider.calls[0].history?.map(turn => turn.text)).toEqual(['planning chat', 'What is working now?']);
       expect(db.conversations).toHaveLength(1);
       expect(db.conversations[0].courseId).toBe('course-1');
     });
@@ -578,4 +579,39 @@ describe('AskChartService.turn — plan-week with real days', () => {
     const result = await service(provider).turn('user-1', input({ clientToday: '2026-11-16' }));
     expect(result.assistantMessage.action).toBeNull();
   });
+});
+
+it('hands rental intake to a guided savings check and saves only the targeted result', async () => {
+  const intention = 'Buy a home within two years';
+  mockContext.value = baseContext({ chart: null, anchor: {id:'anchor-1', intention, category:'HOME'} });
+  const facts = {startingPoint:'Currently renting',timeline:'2 years',targetOutcome:'Buy a home'};
+  const replies = [
+    {question:'Where do you live now?', chips:['Renting','Own','With family'], multiSelect:false, readyToBuild:false},
+    {question:'What do you already have working for you?', chips:['Some savings','Stable income','Family help'], multiSelect:true, readyToBuild:false, extractedContext:facts},
+    {question:'Ready.', chips:[], multiSelect:false, readyToBuild:true, extractedContext:{leverage:['Some savings','Stable income']}},
+    {question:'How much have you saved toward the deposit?',saveMoveNote:null},
+    {question:null,saveMoveNote:{moveId:'mv-1',summaryText:'Saved $4,800 · $7,200 left over 24 months = $300/month'}},
+  ];
+  const provider = fakeProvider('openai',()=>replies.shift());
+  const ask = service(provider);
+  const send = async (text:string, extra = {}) => (await ask.turn('user-1',input({text,...extra}))).assistantMessage;
+  await send('',{opening:true});
+  expect(await send('Currently renting, two years')).toMatchObject({multiSelect:true});
+  const ready = await send('Some savings, stable income');
+  expect(ready).toMatchObject({readyToBuild:true,chips:[],extractedContext:facts});
+  expect(ready.text).toBe('Got it — I have enough to map your route.');
+  const context = baseContext();
+  mockContext.value = context;
+  const move = context.chart!.waypoints[1].moves[0];
+  Object.assign(move,{title:'Check savings against the 24-month deposit target',assistMode:'guided_calc',assistStarterPrompt:'Calculate the monthly gap',doneWhen:'Monthly gap known'});
+  Object.assign(context.chart!,{startingContext:ready.planInput!.startingContext});
+  db.moves.push({...move,userId:'user-1',courseId:'course-1'});
+  const target = {targetMoveId:move.id};
+  expect((await send('Help me move forward',target)).text).toContain('saved');
+  expect(provider.calls[3].user).toContain('Calculate the monthly gap');
+  expect(provider.calls[3].user).toContain('Stable income');
+  const saved = await send('$4800 of $12000',target);
+  expect(saved.noteSaved).toBe(true);
+  expect(db.moves[0].savedNote).toBe(saved.text);
+  expect(db.moves[0].status).toBe('ACTIVE');
 });

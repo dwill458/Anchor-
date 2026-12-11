@@ -1,3 +1,12 @@
+import {
+  assistSchema,
+  assistSystem,
+  intakeSchema,
+  intakeInstructions,
+  normalizeGuided,
+  type Guided,
+  type GuidedTurn,
+} from './guidedTurns';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../../../api/middleware/errorHandler';
@@ -92,7 +101,7 @@ export type AskTurnHooks = {
 };
 
 type RunOutcome = {
-  turn: AskTurn;
+  turn: GuidedTurn;
   provider: ChartModelProvider;
   fallbackUsed: boolean;
   latencyMs: number;
@@ -131,6 +140,7 @@ export class AskChartService {
       system: string;
       user: string;
       history: ChartModelTurn[];
+      guided?: Guided;
       images: ChartModelImage[];
     },
     onReply?: (text: string) => void,
@@ -149,9 +159,17 @@ export class AskChartService {
         try {
           let lastSent = '';
           const modelRequest = {
-            schemaName: 'ask_chart_turn',
-            jsonSchema: ASK_TURN_JSON_SCHEMA as unknown as Record<string, unknown>,
-            system: request.system,
+            schemaName: request.guided?.kind ?? 'ask_chart_turn',
+            jsonSchema: (request.guided?.kind === 'intake'
+              ? intakeSchema
+              : request.guided
+                ? assistSchema
+                : ASK_TURN_JSON_SCHEMA) as unknown as Record<string, unknown>,
+            system:
+              request.system +
+              (attempt && request.guided
+                ? '\nThe previous response was invalid. Ask exactly one question ending in ? (maximum 15 words), or return the required final action. Check the question limit, chips and move ID.'
+                : ''),
             user: request.user,
             history: request.history,
             ...(request.images.length ? { images: request.images } : {}),
@@ -168,7 +186,9 @@ export class AskChartService {
                   }
                 })
               : await provider.generateJson(modelRequest);
-          const turn = normalizeAskTurn(raw, normalizeOptions);
+          const turn = request.guided
+            ? normalizeGuided(raw, request.guided)
+            : normalizeAskTurn(raw, normalizeOptions);
           const latencyMs = Date.now() - started;
           logger.info('ask_chart_attempt', {
             provider: provider.name,
@@ -193,9 +213,10 @@ export class AskChartService {
           });
           const retry =
             attempt === 0 &&
-            error instanceof ChartProviderError &&
-            error.retryable &&
-            elapsed < RETRY_WINDOW_MS;
+            ((error instanceof ChartProviderError &&
+              error.retryable &&
+              elapsed < RETRY_WINDOW_MS) ||
+              (Boolean(request.guided) && error instanceof AskTurnInvalidError));
           if (!retry) break;
           await new Promise(resolve => setTimeout(resolve, 500));
         }
@@ -422,7 +443,10 @@ export class AskChartService {
       throw new AppError('Say something or attach a photo', 400, 'VALIDATION_ERROR');
 
     const today = cleanClientToday(input.clientToday, input.clientWeekday);
-    const context = await loadAskContext(userId, input.anchorId, { today });
+    const context = await loadAskContext(userId, input.anchorId, {
+      today,
+      targetMoveId: input.skill === 'FREE' ? input.targetMoveId : null,
+    });
     const mode: 'CREATE' | 'ONGOING' = context.chart ? 'ONGOING' : 'CREATE';
     const courseId = context.chart?.courseId ?? null;
     const skill: AskSkill = !ASK_SKILLS.includes(input.skill)
@@ -545,7 +569,7 @@ export class AskChartService {
           where: { conversationId, userId, createdAt: { lt: userRow.createdAt } },
           orderBy: { createdAt: 'desc' },
           take: HISTORY_TURNS,
-          select: { role: true, text: true },
+          select: { role: true, text: true, structured: true },
         });
     const history: ChartModelTurn[] = earlier
       .reverse()
@@ -561,22 +585,69 @@ export class AskChartService {
         ? input.targetMoveId
         : null;
 
+    const move =
+      skill === 'FREE' && focusMove
+        ? context.chart?.waypoints
+            .flatMap(w => w.moves)
+            .find(m => m.id === focusMove && m.status !== 'COMPLETED')
+        : undefined;
+    const answers = earlier
+      .filter(r => r.role === 'ASSISTANT')
+      .map(r => r.structured as AskMessageDTO | null);
+    let count = 0;
+    if (move) {
+      for (const answer of [...answers].reverse()) {
+        if (answer?.assistMoveId !== move.id || answer.noteSaved) break;
+        count++;
+      }
+    }
+    const guided: Guided | undefined =
+      mode === 'CREATE'
+        ? { kind: 'intake', prior: answers.at(-1)?.extractedContext ?? {}, count: answers.length }
+        : move
+          ? { kind: 'assist', moveId: move.id, count }
+          : undefined;
     const outcome = await this.run(
       {
-        system: buildAgentSystem(this.agent, context.style, skill),
-        user: buildAskUserMessage({
-          context,
-          mode,
-          skill,
-          message: text || '(no text, photo only)',
-          imageCount: images.length,
-          targetMoveId: focusMove,
-          now: new Date(),
-        }),
-        history,
+        guided,
+        system:
+          mode === 'CREATE'
+            ? intakeInstructions(answers.length)
+            : move
+              ? assistSystem
+              : buildAgentSystem(this.agent, context.style, skill),
+        user: guided
+          ? JSON.stringify({
+              intention: context.anchor.intention,
+              ...(move
+                ? {
+                    move: {
+                      ...move,
+                      assistMode: move.assistMode ?? 'quick_qa',
+                      doneWhen: move.doneWhen ?? move.title,
+                      assistStarterPrompt:
+                        move.assistStarterPrompt ??
+                        'Help finish this action and save its concrete result.',
+                    },
+                    extractedContext: context.chart?.startingContext,
+                    questionsAsked: count,
+                  }
+                : { vision: context.vision, memories: context.memories, ...guided }),
+              message: opening ? null : text,
+            })
+          : buildAskUserMessage({
+              context,
+              mode,
+              skill,
+              message: text || '(no text, photo only)',
+              imageCount: images.length,
+              targetMoveId: focusMove,
+              now: new Date(),
+            }),
+        history: move ? (count ? history.slice(-count * 2) : []) : history,
         images,
       },
-      hooks.onReply,
+      guided ? undefined : hooks.onReply,
       {
         clientToday: today?.date ?? null,
         plannableMoveIds: new Set(
@@ -650,12 +721,14 @@ export class AskChartService {
         .slice(-MAX_ATTACHMENTS);
       planInput = {
         actualStartingPoint: turn.startingPoint ?? (said || context.anchor.intention.slice(0, 500)),
-        startingContext: turn.context,
+        startingContext: turn.context ?? (said || null),
         photoAssetIds,
       };
     }
 
     const structured = {
+      ...turn.intake,
+      ...(move ? { assistMoveId: move.id, noteSaved: Boolean(turn.saveMoveNote) } : {}),
       suggestions: turn.suggestions,
       requestPhoto: images.length ? null : turn.requestPhoto,
       readyToPlan: Boolean(planInput),
@@ -665,8 +738,8 @@ export class AskChartService {
     };
     // The reply carries a key derived from the message, so two attempts at one message can only ever save one answer.
     const replyKey = opening ? messageKey : `${messageKey}:reply`;
-    const created = await prisma.chartMessage
-      .create({
+    const saveReply = async (tx: Prisma.TransactionClient) => {
+      const row = await tx.chartMessage.create({
         data: {
           id: assistantId,
           conversationId,
@@ -687,19 +760,35 @@ export class AskChartService {
           },
         },
         select: { ...askChartStore.MESSAGE_SELECT, meta: true },
-      })
-      .then(
-        row => ({ row, lost: false as const }),
-        async (error: { code?: string }) => {
-          if (error?.code !== 'P2002') throw error;
-          const winner = await prisma.chartMessage.findUnique({
-            where: { idempotencyKey: replyKey },
-            select: { ...askChartStore.MESSAGE_SELECT, meta: true },
-          });
-          if (!winner) throw error;
-          return { row: winner, lost: true as const };
-        }
-      );
+      });
+      if (turn.saveMoveNote && move && courseId) {
+        await tx.move.update({
+          where: {
+            id: move.id,
+            userId,
+            courseId,
+            status: { in: ['ACTIVE', 'SUGGESTED'] },
+            course: { status: 'ACTIVE', deletedAt: null, anchorId: input.anchorId },
+          },
+          data: { savedNote: turn.saveMoveNote.summaryText },
+        });
+      }
+      return row;
+    };
+    const created = await (
+      turn.saveMoveNote ? prisma.$transaction(saveReply) : saveReply(prisma)
+    ).then(
+      row => ({ row, lost: false as const }),
+      async (error: { code?: string }) => {
+        if (error?.code !== 'P2002') throw error;
+        const winner = await prisma.chartMessage.findUnique({
+          where: { idempotencyKey: replyKey },
+          select: { ...askChartStore.MESSAGE_SELECT, meta: true },
+        });
+        if (!winner) throw error;
+        return { row: winner, lost: true as const };
+      }
+    );
     if (created.lost) {
       return {
         conversationId,

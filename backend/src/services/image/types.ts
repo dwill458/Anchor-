@@ -100,6 +100,8 @@ export interface ImageGenerationResult {
   fallbackUsed: boolean;
   sourceProvider?: string;
   generationRequestId: string;
+  /** Wall-clock time from service entry to result, in milliseconds (dev telemetry). */
+  latencyMs?: number;
   metadata?: Record<string, unknown>;
 }
 

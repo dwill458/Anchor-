@@ -131,8 +131,31 @@ export class ImageGenerationService {
     const executionPromise = this.executeWithFallback(requestWithId);
     this.inFlightRequests.set(dedupeKey, executionPromise);
 
+    // Dev telemetry: one line per generation with the resolved model and wall-clock latency,
+    // so pinned models can be compared on speed (success and failure alike).
+    const startedAt = Date.now();
     try {
-      return await executionPromise;
+      const result = await executionPromise;
+      const latencyMs = Date.now() - startedAt;
+      logger.info('[ImageGenerationService] Generation complete', {
+        purpose: request.type,
+        requestId: generationRequestId,
+        devImageModel: request.devImageModel ?? null,
+        provider: result.provider,
+        modelId: result.model,
+        latencyMs,
+        fallbackUsed: result.fallbackUsed,
+      });
+      return { ...result, latencyMs };
+    } catch (err) {
+      logger.warn('[ImageGenerationService] Generation failed', {
+        purpose: request.type,
+        requestId: generationRequestId,
+        devImageModel: request.devImageModel ?? null,
+        latencyMs: Date.now() - startedAt,
+        errorType: err instanceof ImageProviderError ? err.type : 'UNKNOWN',
+      });
+      throw err;
     } finally {
       this.inFlightRequests.delete(dedupeKey);
     }
