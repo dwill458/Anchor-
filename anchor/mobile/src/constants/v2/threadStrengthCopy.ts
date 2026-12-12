@@ -29,12 +29,6 @@ export const THREAD_STRENGTH_EXPLAINER_COPY = {
     'Thread Strength reflects your engagement with this intention through practice. It is not a prediction of how things will turn out.',
 } as const;
 
-export const THREAD_STRENGTH_EDUCATION_COPY = {
-  title: 'Your Anchor is taking hold.',
-  body: "Every time you return to practice, your Thread Strength grows. As it strengthens, your Anchor's glow becomes more vibrant.",
-  support: 'Consistency helps your thread grow stronger.',
-} as const;
-
 export const THREAD_STRENGTH_SENSITIVITY_LABEL: Record<ThreadStrengthSensitivity, string> = {
   lenient: 'Lenient',
   balanced: 'Balanced',

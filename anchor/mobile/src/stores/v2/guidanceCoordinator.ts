@@ -4,6 +4,8 @@ import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 export const DISPLAY_DWELL_MS = 1000;
 export const PRESENT_WINDOW_MS = 1500;
 export const SESSION_BACKGROUND_MS = 30 * 60 * 1000;
+/** Hard ceiling on passive bubbles that reach the 1s displayed threshold in one session. */
+export const MAX_PASSIVE_BUBBLES_PER_SESSION = 3;
 export type GuidanceOutcome = 'dismissed' | 'acknowledged' | 'action_performed' | 'obsolete';
 export type GuidanceRecord = {
   version: number; displayCount: number; presentAttempts: number; interruptCount: number;
@@ -47,6 +49,10 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
   let started = false;
   let serial = 0;
   let bubbles = 0;
+  // Passive bubbles (any bubble, follow-through and Chart included) displayed this session. Scene lines,
+  // whispers and explicit request()s are exempt; suppressed bubbles stay unsettled for the next session.
+  let displayedBubbles = 0;
+  let activeRequested = false;
   let chartAllowance = false;
   let backgroundAt: number | null = null;
   let foreground = true;
@@ -93,7 +99,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     const previous = active;
     clearTimers();
     if (interrupted && displayed) { rec(previous.id).interruptCount++; persist(); }
-    active = null; visible = false; displayed = false; started = false;
+    active = null; visible = false; displayed = false; started = false; activeRequested = false;
     hosts.get(previous.hostKey)?.hide(previous.token);
     emit();
   };
@@ -126,6 +132,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     const candidates = [...hosts.values()].filter(host => host.account === account && host.ready && !visits.has(visitKey(host)))
       .flatMap(host => registry.filter(def => host.candidates.includes(def.id) && (requestedId === def.id || !settled(data.records[def.id], def))
         && (def.surface === 'scene_line' || !quiet.has(visitKey(host)))
+        && (def.surface !== 'bubble' || requestedId === def.id || displayedBubbles < MAX_PASSIVE_BUBBLES_PER_SESSION)
         && (def.surface === 'scene_line' || def.surface === 'whisper' || def.followThrough || requestedId === def.id || (def.priority === 0 ? !chartAllowance : bubbles < 1))).map(def => ({ host, def })))
       .sort((a, b) => {
         if (requestedId) {
@@ -136,7 +143,8 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
       });
     const next = candidates[0];
     if (!next) return;
-    if (requestedId === next.def.id) requestedId = null;
+    activeRequested = requestedId === next.def.id;
+    if (activeRequested) requestedId = null;
     active = { token: `${++serial}`, id: next.def.id, hostKey: next.host.key, account };
     const token = active.token;
     // Reserve the visit. A failed measurement can recover only after a target event.
@@ -161,7 +169,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
   };
   return {
     snapshot: () => active,
-    diagnostics: () => ({ loaded, foreground, locks: [...locks], hosts: [...hosts.values()].map(({ key, ready, candidates }) => ({ key, ready, candidates })), visits: [...visits], quiet: [...quiet], bubbles, chartAllowance }),
+    diagnostics: () => ({ loaded, foreground, locks: [...locks], hosts: [...hosts.values()].map(({ key, ready, candidates }) => ({ key, ready, candidates })), visits: [...visits], quiet: [...quiet], bubbles, chartAllowance, displayedBubbles }),
     data: () => data,
     hasDiscovered: (key: string, signal: DiscoverySignal) => account === key && Boolean(data.discovery[signal]),
     requested: () => requestedId,
@@ -169,7 +177,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     consumePending: () => { const current = pendingStep; pendingStep = null; return current; },
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bind: (key: string, value: GuidanceData | null) => {
-      if (account !== key) { hide(true); visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear(); }
+      if (account !== key) { hide(true); visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; displayedBubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear(); }
       account = key; loaded = value !== null;
       data = value ?? { records: {}, discovery: {} };
       emit();
@@ -214,6 +222,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
         record.displayCount++;
         record.firstDisplayedAt ??= new Date().toISOString();
         record.lastDisplayedAt = new Date().toISOString();
+        if (def.surface === 'bubble' && !activeRequested) displayedBubbles++;
         AnalyticsService.track(AnalyticsEvents.TEACHING_SHOWN, { teaching_id: presentation.id, surface: def.surface, host_key: presentation.hostKey, display_count: record.displayCount });
         persist();
       }, DISPLAY_DWELL_MS);
@@ -272,7 +281,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
       foreground = on;
       if (!on) { backgroundAt = Date.now(); cancelMeasurements(); hide(true); }
       else {
-        if (backgroundAt !== null && Date.now() - backgroundAt >= SESSION_BACKGROUND_MS) { bubbles = 0; chartAllowance = false; }
+        if (backgroundAt !== null && Date.now() - backgroundAt >= SESSION_BACKGROUND_MS) { bubbles = 0; displayedBubbles = 0; chartAllowance = false; }
         backgroundAt = null; schedule();
       }
     },
@@ -331,7 +340,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
         hosts.forEach(host => { if (host.candidates.includes(onlyId)) visits.delete(visitKey(host)); });
         if (registry.find(def => def.id === onlyId)?.priority === 0) chartAllowance = false;
       } else {
-        data.records = {}; visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear();
+        data.records = {}; visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; displayedBubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear();
         if (locks.has('celebration')) hosts.forEach(host => quiet.add(visitKey(host)));
       }
       Object.entries(data.discovery).forEach(([id, at]) => {

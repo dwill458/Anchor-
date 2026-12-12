@@ -4,7 +4,6 @@ import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, Text
 import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CHART_COPY } from '@/constants/v2/chartCopy';
-import { trackTeaching } from '@/utils/v2/teachingAnalytics';
 import { CHART_MAP_TOKENS as T } from '../map/chartMapTokens';
 import type { ChartSheetDetent, ChartSheetViewport } from './ChartSheet';
 import type { ChartOneMoveTargetRefs } from './chartOneMoveTypes';
@@ -55,7 +54,6 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
   const rightScrimStyle = useAnimatedStyle(() => ({ left: spotlightValue.value.x + spotlightValue.value.width, top: spotlightValue.value.y, width: Math.max(0, width - spotlightValue.value.x - spotlightValue.value.width), height: spotlightValue.value.height }));
   const beats = CHART_COPY.teaching.oneMove.beats;
   const current = beats[beat];
-  const beatKey = `chart.oneMove.${beat + 1}`;
 
   const measurementGeneration = useRef(0);
   const visibleRef = useRef(visible);
@@ -105,7 +103,6 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
         setReady(true);
         if (!shownBeatsRef.current.has(beat)) {
           shownBeatsRef.current.add(beat);
-          trackTeaching('teaching_beat_shown', { screen: 'chart', beat: `chart.oneMove.${beat + 1}`, step: beat + 1, total: beats.length, reason: 'ready' });
           onReady();
         }
         onVisible?.();
@@ -163,12 +160,11 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
   useEffect(() => {
     if (!visible) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'back' });
       onDismiss('back');
       return true;
     });
     return () => subscription.remove();
-  }, [beat, beatKey, beats.length, onDismiss, visible]);
+  }, [onDismiss, visible]);
 
   useEffect(() => {
     if (!visible || !current) return;
@@ -176,14 +172,11 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
   }, [beat, beats.length, current, visible]);
 
   const handleScrimDismiss = () => {
-    trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'scrim' });
     onDismiss('scrim');
   };
 
   const advance = () => {
-    trackTeaching('teaching_beat_advanced', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'next' });
     if (beat === beats.length - 1) {
-      trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'complete' });
       onDismiss('complete');
     } else setBeat(value => value + 1);
   };

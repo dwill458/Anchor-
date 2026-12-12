@@ -2,10 +2,8 @@ import React from 'react';
 import { render } from '@testing-library/react-native';
 import { ScreenTeaching } from '../ScreenTeaching';
 import { SpotlightCoach } from '../SpotlightCoach';
-import { trackTeaching } from '@/utils/v2/teachingAnalytics';
 import { AnalyticsService } from '@/services/AnalyticsService';
 jest.mock('../SpotlightCoach', () => ({ SpotlightCoach: jest.fn(() => null) }));
-jest.mock('@/utils/v2/teachingAnalytics', () => ({ trackTeaching: jest.fn() }));
 it.each(['scrim', 'back', 'complete', 'unmeasurable'])('commits only shown steps on %s', reason => {
   const dismiss = jest.fn();
   render(<ScreenTeaching screen="home" reducedMotion queue={{ steps: ['home.today', 'home.progress'], ready: true, markShown: jest.fn(), dismiss }} targets={{}} />);
@@ -41,7 +39,6 @@ it('emits no legacy teaching_beat_* analytics, leaving the coordinator dwell eve
   props.onDismiss('complete');
   tree.rerender(<ScreenTeaching screen="home" reducedMotion queue={{ steps: [], ready: true, markShown: jest.fn(), dismiss }} targets={{}} />);
   tree.unmount();
-  expect(trackTeaching).not.toHaveBeenCalled();
   expect(trackSpy.mock.calls.filter(([event]) => String(event).startsWith('teaching_beat_'))).toEqual([]);
   expect(dismiss).toHaveBeenCalledWith(['home.today', 'home.progress'], 'complete');
   trackSpy.mockRestore();

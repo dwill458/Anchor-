@@ -1,4 +1,4 @@
-import { createGuidanceCoordinator, DISPLAY_DWELL_MS, SESSION_BACKGROUND_MS } from '../guidanceCoordinator';
+import { createGuidanceCoordinator, DISPLAY_DWELL_MS, MAX_PASSIVE_BUBBLES_PER_SESSION, SESSION_BACKGROUND_MS } from '../guidanceCoordinator';
 import { GUIDANCE_REGISTRY } from '@/constants/v2/guidanceRegistry';
 
 const record = () => ({ records: {}, discovery: {} });
@@ -210,5 +210,73 @@ describe('requested "Show me" lifecycle', () => {
     expect(coordinator.requested()).toBeNull();
     coordinator.lock('tips', false);
     expect(coordinator.requested()).toBeNull();
+  });
+});
+
+describe('hard per-session ceiling on passive bubbles', () => {
+  let seq = 0;
+  // Present one teaching, hold it past the 1s displayed threshold, then acknowledge it.
+  const display = (id: string) => {
+    const remove = coordinator.register(host(`cap:${id}:${++seq}`, [id])); tick();
+    const active = coordinator.snapshot();
+    if (active?.id !== id) { remove(); return false; }
+    coordinator.visible(active.token); jest.advanceTimersByTime(DISPLAY_DWELL_MS);
+    coordinator.finish(active.token, 'acknowledged'); remove(); tick();
+    return true;
+  };
+  const spendCap = () => {
+    expect(display('today.recommended')).toBe(true);   // the one general bubble
+    expect(display('home.thread_glow')).toBe(true);    // follow-through
+    expect(display('chart.next_move')).toBe(true);     // P0 Chart allowance
+  };
+
+  it('stops after three displays across general, follow-through and Chart bubbles, leaving the rest unsettled', () => {
+    expect(MAX_PASSIVE_BUBBLES_PER_SESSION).toBe(3);
+    spendCap();
+    expect(coordinator.diagnostics().displayedBubbles).toBe(3);
+    expect(display('home.swipe_anchors')).toBe(false);
+    expect(display('details.chart_next')).toBe(false);
+    expect(coordinator.data().records['home.swipe_anchors']?.outcome).toBeUndefined();
+    expect(coordinator.data().records['details.chart_next']?.outcome).toBeUndefined();
+  });
+
+  it('still holds the one general bubble and one Chart bubble rules before the cap', () => {
+    expect(display('today.recommended')).toBe(true);
+    expect(display('practice.switch_anchor')).toBe(false);
+    expect(display('home.thread_glow')).toBe(true);
+    expect(display('chart.next_move')).toBe(true);
+    expect(display('chart.next_move')).toBe(false);
+  });
+
+  it('counts a bubble only once it reaches the 1s displayed threshold', () => {
+    for (const id of ['home.thread_glow', 'home.swipe_anchors', 'details.chart_next']) {
+      const remove = coordinator.register(host(`early:${id}`, [id])); tick();
+      const active = coordinator.snapshot()!; coordinator.visible(active.token);
+      jest.advanceTimersByTime(DISPLAY_DWELL_MS - 1); coordinator.interrupt(active.token); remove(); tick();
+    }
+    expect(coordinator.diagnostics().displayedBubbles).toBe(0);
+    expect(display('home.progress_section')).toBe(true);
+  });
+
+  it('keeps ambient surfaces and explicit requests presenting after the cap', () => {
+    spendCap();
+    expect(display('thread.glow')).toBe(true);
+    expect(display('vision.first_photo')).toBe(true);
+    const remove = coordinator.register(host('cap:requested', ['practice.switch_anchor']));
+    coordinator.request('practice.switch_anchor'); tick();
+    expect(coordinator.snapshot()?.id).toBe('practice.switch_anchor');
+    const active = coordinator.snapshot()!; coordinator.visible(active.token); jest.advanceTimersByTime(DISPLAY_DWELL_MS);
+    coordinator.finish(active.token, 'acknowledged'); remove();
+    // Ambient and requested displays never spend the passive allowance.
+    expect(coordinator.diagnostics().displayedBubbles).toBe(3);
+    expect(display('home.swipe_anchors')).toBe(false);
+  });
+
+  it('presents suppressed bubbles again in the next session', () => {
+    spendCap();
+    expect(display('home.swipe_anchors')).toBe(false);
+    coordinator.foreground(false); jest.advanceTimersByTime(SESSION_BACKGROUND_MS); coordinator.foreground(true);
+    expect(coordinator.diagnostics().displayedBubbles).toBe(0);
+    expect(display('home.swipe_anchors')).toBe(true);
   });
 });

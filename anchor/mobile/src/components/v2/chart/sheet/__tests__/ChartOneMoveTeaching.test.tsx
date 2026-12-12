@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ChartOneMoveTeaching } from '../ChartOneMoveTeaching';
+import { AnalyticsService } from '@/services/AnalyticsService';
 
 function target(y: number, height: number) {
   return { current: { measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(20, y, 300, height) } } as never;
@@ -43,6 +44,17 @@ it('mounts a measurement root, then presents one accurate lesson with Got it', a
   expect(screen.getByTestId('chart-teaching-target-hole').props.pointerEvents).toBe('none');
   expect(screen.getByTestId('chart-one-move-teaching').props.pointerEvents).toBe('box-none');
   fireEvent.press(screen.getByText('Got it'));
+});
+
+it('emits no legacy teaching_beat_* analytics when it is shown and dismissed', async () => {
+  const track = jest.spyOn(AnalyticsService, 'track').mockImplementation(() => undefined);
+  const screen = renderTeaching();
+  fireEvent(screen.getByTestId('chart-one-move-teaching-measure'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } });
+  await waitFor(() => expect(screen.getByTestId('chart-one-move-teaching')).toBeTruthy());
+  fireEvent.press(screen.getByText('Got it'));
+  expect(track.mock.calls.filter(([event]) => String(event).startsWith('teaching_beat_'))).toEqual([]);
+  expect(track).not.toHaveBeenCalled();
+  track.mockRestore();
 });
 
 it('asks the sheet to rise when the peek scroll viewport clips a target still inside the window', async () => {

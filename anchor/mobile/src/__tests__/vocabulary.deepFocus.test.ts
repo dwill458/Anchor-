@@ -6,6 +6,7 @@ const ROOTS = ['components/v2', 'screens/v2', 'adapters/v2', 'constants/v2', 'ho
 // Server-enum allowlist: the only places 2.0 code may spell "Deep Prime" (the API's recommendation action).
 // Anything user-facing reads its name from v2PracticeModeTitle() / "Deep Focus".
 function files(dir: string): string[] {
+  if (!fs.existsSync(dir)) return []; // a guarded folder may legitimately be empty or removed
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     if (entry.name === '__tests__') return [];
     const file = path.join(dir, entry.name);

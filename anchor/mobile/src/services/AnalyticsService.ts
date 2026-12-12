@@ -370,22 +370,6 @@ const CANONICAL_EVENT_ALIASES: Record<
     eventName: 'restore_attempted',
     properties: { ...props, outcome: props?.outcome ?? 'started' },
   }),
-  teaching_beat_shown: (props) => ({
-    eventName: 'teaching_shown',
-    properties: { ...props, teaching_id: props?.teaching_id ?? props?.beat },
-  }),
-  teaching_beat_dismissed: (props) => ({
-    eventName: 'teaching_dismissed',
-    properties: { ...props, teaching_id: props?.teaching_id ?? props?.beat },
-  }),
-  teaching_beat_advanced: (props) => ({
-    eventName: 'teaching_action_taken',
-    properties: {
-      ...props,
-      teaching_id: props?.teaching_id ?? props?.beat,
-      action: props?.reason ?? 'advance',
-    },
-  }),
   personal_reminder_enabled: (props) => ({
     eventName: 'reminder_enabled',
     properties: { ...props, reminder_type: 'personal_daily' },

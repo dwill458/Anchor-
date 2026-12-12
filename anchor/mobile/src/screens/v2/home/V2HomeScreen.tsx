@@ -47,6 +47,7 @@ import { GETTING_STARTED_COPY, type GettingStartedStepId } from '@/constants/v2/
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
 import { homeTeachingBeats } from '@/hooks/v2/teaching/homeTeaching';
+import { homeTodayTeachingTarget } from '@/components/v2/home/homeTodayTeaching';
 import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
 import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
 import { measureTeachingTarget, scrollToTarget } from '@/components/v2/teaching/scrollToTarget';
@@ -537,12 +538,8 @@ export function V2HomeScreen() {
     doneToday: todayForDisplay.state === 'ready' && Boolean(todayForDisplay.doneToday),
     mode: todayForDisplay.state === 'ready' ? todayForDisplay.mode : undefined, hasCompletedPractice,
     hasVision, progressAvailable: model.progress.state !== 'none', anchorCount: model.anchorList.length, secondAnchorArrival, requestedBeat });
-  // Suppress the 'home.today' ("Start here each day.") spotlight modal on Home so first arrival
-  // never auto-scrolls past the newly sealed Anchor emblem (Day-1 cue is now the inline STEP 1 pill).
   const teachingQueue = useTeachingQueue({ screenId: 'home', accountId: teachingAccountId, contextKey: selectedId ?? undefined, targetRevision: teachingTargetRevision,
-    eligible: homeIsIdle
-      ? eligibleTeaching.filter(beat => beat !== 'home.today')
-      : [],
+    eligible: homeIsIdle ? eligibleTeaching : [],
     cap: 1, blocked: !homeIsIdle, isFocused: teachingFocus.isFocused, presentWhenReady: true });
   const activeAnchorIds = useMemo(() => model.anchorList.map(item => item.anchor.id), [model.anchorList]);
   const recommendedDurationSeconds = todayForDisplay.state === 'ready'
@@ -893,7 +890,8 @@ export function V2HomeScreen() {
       </GestureDetector>
 
       {!heroTip && !inlineProgress && <ScreenTeaching screen="home" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
-        'home.today': { getRect: () => getTeachingRect(todayTeachingRef) },
+        // keepVisible: on first arrival Today is already on screen, so the spotlight must not scroll past the Anchor.
+        'home.today': homeTodayTeachingTarget(todayForDisplay, () => getTeachingRect(todayTeachingRef, true)),
         'home.anchor': { getRect: () => getTeachingRect(anchorTeachingRef), ring: false },
         'home.vision': { getRect: () => getTeachingRect(visionTeachingRef) },
         'home.chart': { getRect: () => getTeachingRect(chartTeachingRef) },
