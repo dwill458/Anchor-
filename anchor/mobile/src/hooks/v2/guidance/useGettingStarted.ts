@@ -14,6 +14,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useAnchorStore } from '@/stores/anchorStore';
 import { useCourseStore } from '@/stores/courseStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { peekV2Vision } from '@/hooks/v2/vision';
 import { peekAnchorChart } from '@/hooks/v2/chart/useAnchorChart';
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
@@ -58,6 +59,9 @@ function visionReadHasContent(vision: ReturnType<typeof peekV2Vision>): boolean 
 export function useGettingStarted(options: UseGettingStartedOptions = {}) {
   const authUserId = useAuthStore(state => state.user?.id ?? null);
   const account = (options.accountId !== undefined ? options.accountId : authUserId) ?? 'guest';
+
+  // "Show tips" off means no teaching surface at all: the card stays hidden and Show me cannot fire.
+  const showTips = useSettingsStore(state => state.showTips !== false);
 
   const [, setRevision] = useState(0);
   useEffect(() => {
@@ -162,7 +166,7 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
   const totalCount = STEP_ORDER.length;
   const allComplete = completedCount === totalCount;
   const dismissed = Boolean(data.gettingStarted?.dismissedAt);
-  const visible = data.hadPracticeBeforeGuidance === false && !dismissed;
+  const visible = showTips && data.hadPracticeBeforeGuidance === false && !dismissed;
 
   const showMeIssuedRef = useRef<Set<GettingStartedStepId>>(new Set());
   const prevDoneRef = useRef<Record<GettingStartedStepId, boolean> | null>(null);
@@ -229,6 +233,7 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
 
   const showMe = useCallback(
     (stepId: GettingStartedStepId, open: () => void) => {
+      if (!showTips) return;
       const step = steps.find(item => item.id === stepId);
       if (!step || step.done || step.locked) return;
       showMeIssuedRef.current.add(stepId);
@@ -239,7 +244,7 @@ export function useGettingStarted(options: UseGettingStartedOptions = {}) {
       }
       open();
     },
-    [steps],
+    [showTips, steps],
   );
 
   const dismiss = useCallback(() => {

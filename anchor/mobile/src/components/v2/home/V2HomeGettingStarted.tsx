@@ -4,6 +4,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import Svg, { Path } from 'react-native-svg';
 import { GETTING_STARTED_COPY, type GettingStartedStepId } from '@/constants/v2/gettingStartedCopy';
 import type { GettingStartedStepState } from '@/hooks/v2/guidance/useGettingStarted';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { typography } from '@/theme/v2';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -84,8 +85,9 @@ function V2HomeGettingStartedComponent({
   testID = 'v2-home-getting-started',
 }: V2HomeGettingStartedProps) {
   const [expanded, setExpanded] = useState(false);
+  const showTips = useSettingsStore(state => state.showTips !== false);
 
-  if (!visible) return null;
+  if (!visible || !showTips) return null;
 
   const toggleExpanded = () => {
     if (!reduceMotion) {

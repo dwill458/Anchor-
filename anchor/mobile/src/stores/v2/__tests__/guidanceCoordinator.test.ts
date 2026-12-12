@@ -141,3 +141,74 @@ it('does not leave a completion lesson pending after navigation during celebrati
   coordinator.lock('celebration', false); coordinator.register(host('home', [])); tick();
   expect(coordinator.snapshot()).toBeNull();
 });
+
+describe('requested "Show me" lifecycle', () => {
+  // practice.switch_anchor is spontaneous (budget-bound) but a request bypasses the session budget,
+  // so a stale request is observable as a bubble that the budget would otherwise block.
+  const spendBudget = () => {
+    const remove = coordinator.register(host('home')); tick();
+    const a = coordinator.snapshot()!; coordinator.visible(a.token); coordinator.finish(a.token, 'acknowledged'); remove(); tick();
+  };
+  const practiceHost = (key: string, visitKey: string, ready: boolean) => ({ ...host(key, ['practice.switch_anchor']), visitKey, ready });
+
+  it('does not resurface a cancelled request on a later visit', () => {
+    spendBudget();
+    const first = practiceHost('practice:1', 'practice:visit-1', false);
+    const remove = coordinator.register(first);
+    coordinator.request('practice.switch_anchor'); tick();
+    expect(coordinator.requested()).toBe('practice.switch_anchor');
+    expect(coordinator.snapshot()).toBeNull();
+
+    remove(); tick();
+    expect(coordinator.requested()).toBeNull();
+
+    const later = practiceHost('practice:2', 'practice:visit-2', true);
+    coordinator.register(later); tick();
+    expect(coordinator.snapshot()).toBeNull();
+    expect(later.present).not.toHaveBeenCalled();
+  });
+
+  it('still presents a request on the visit it was made for', () => {
+    spendBudget();
+    coordinator.register(practiceHost('practice:1', 'practice:visit-1', true));
+    coordinator.request('practice.switch_anchor'); tick();
+    expect(coordinator.snapshot()?.id).toBe('practice.switch_anchor');
+    expect(coordinator.requested()).toBeNull();
+  });
+
+  it('keeps a request across a re-key of the same visit', () => {
+    spendBudget();
+    const remove = coordinator.register(practiceHost('practice:a', 'practice:visit-1', false));
+    coordinator.request('practice.switch_anchor');
+    remove();
+    coordinator.register(practiceHost('practice:b', 'practice:visit-1', true)); tick();
+    expect(coordinator.snapshot()?.id).toBe('practice.switch_anchor');
+  });
+
+  it('keeps a request made after the previous visit ended', () => {
+    spendBudget();
+    const remove = coordinator.register(practiceHost('practice:1', 'practice:visit-1', false));
+    coordinator.request('practice.switch_anchor');
+    remove();
+    coordinator.request('practice.switch_anchor'); tick();
+    expect(coordinator.requested()).toBe('practice.switch_anchor');
+    coordinator.register(practiceHost('practice:2', 'practice:visit-2', true)); tick();
+    expect(coordinator.snapshot()?.id).toBe('practice.switch_anchor');
+  });
+
+  it('leaves a request for another screen alone when an unrelated visit ends', () => {
+    spendBudget();
+    const remove = coordinator.register(host('home-2', ['home.create_anchor']));
+    coordinator.request('practice.switch_anchor');
+    remove(); tick();
+    expect(coordinator.requested()).toBe('practice.switch_anchor');
+  });
+
+  it('ignores requests while tips are turned off', () => {
+    coordinator.lock('tips', true);
+    coordinator.request('practice.switch_anchor');
+    expect(coordinator.requested()).toBeNull();
+    coordinator.lock('tips', false);
+    expect(coordinator.requested()).toBeNull();
+  });
+});

@@ -2,7 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import ts from 'typescript';
 const SRC = path.resolve(__dirname, '..');
-const ROOTS = ['components/v2', 'screens/v2', 'adapters/v2', 'constants/v2', 'hooks/v2', 'widgets'];
+const ROOTS = ['components/v2', 'screens/v2', 'adapters/v2', 'constants/v2', 'hooks/v2', 'stores/v2', 'utils/v2', 'widgets'];
+// Server-enum allowlist: the only places 2.0 code may spell "Deep Prime" (the API's recommendation action).
+// Anything user-facing reads its name from v2PracticeModeTitle() / "Deep Focus".
 function files(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     if (entry.name === '__tests__') return [];
@@ -14,6 +16,11 @@ function allowed(file: string, node: ts.Node, text: string): boolean {
   if (text !== 'Deep Prime') return false;
   if (file === 'constants/v2/practice.ts') {
     return ts.isLiteralTypeNode(node.parent) || (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
+  }
+  if (file === 'screens/v2/chart/V2ChartScreen.tsx') {
+    // Comparing the server's recommendation action, never rendering it.
+    return ts.isBinaryExpression(node.parent) && node.parent.right === node
+      && node.parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && /\.action$/.test(node.parent.left.getText());
   }
   return file === 'adapters/v2/home/todayForDisplay.ts' && ts.isPropertyAssignment(node.parent) && node.parent.name.getText() === 'deep_prime';
 }

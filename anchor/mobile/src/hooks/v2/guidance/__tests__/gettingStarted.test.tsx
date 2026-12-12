@@ -151,28 +151,80 @@ describe('Getting started derivation & card lifecycle', () => {
     expect(hook.result.current.visible).toBe(false);
   });
 
-  it('renders V2HomeGettingStarted rows, locked state, and done state', () => {
+  it('renders V2HomeGettingStarted collapsed by default, then shows rows, locked state, and done state once expanded', () => {
     const onShowMe = jest.fn();
     const onDismiss = jest.fn();
     const hook = renderHook(() => useGettingStarted({ accountId }));
-    const view = render(
-      <V2HomeGettingStarted
-        visible={hook.result.current.visible}
-        steps={hook.result.current.steps}
-        completedCount={hook.result.current.completedCount}
-        totalCount={hook.result.current.totalCount}
-        allComplete={hook.result.current.allComplete}
-        reduceMotion
-        onShowMe={onShowMe}
-        onDismiss={onDismiss}
-      />,
-    );
+    const props = {
+      visible: hook.result.current.visible,
+      steps: hook.result.current.steps,
+      completedCount: hook.result.current.completedCount,
+      totalCount: hook.result.current.totalCount,
+      allComplete: hook.result.current.allComplete,
+      reduceMotion: true,
+      onShowMe,
+      onDismiss,
+    };
+    const view = render(<V2HomeGettingStarted {...props} />);
+
+    // Collapsed by default: only the header is on screen, no rows or locked label.
     expect(view.getByText('Get to know Anchor')).toBeTruthy();
+    expect(view.getByText('Show')).toBeTruthy();
+    expect(view.queryByTestId('v2-getting-started-steps')).toBeNull();
+    expect(view.queryByTestId('v2-getting-started-step-anchor')).toBeNull();
+    expect(view.queryByText('After practice')).toBeNull();
+    expect(view.getByTestId('v2-getting-started-header').props.accessibilityState.expanded).toBe(false);
+
+    // Expanding reveals the rows and the locked Progress step.
+    fireEvent.press(view.getByTestId('v2-getting-started-header'));
+    expect(view.getByTestId('v2-getting-started-header').props.accessibilityState.expanded).toBe(true);
+    expect(view.getByTestId('v2-getting-started-steps')).toBeTruthy();
     expect(view.getByText('After practice')).toBeTruthy();
+    expect(view.getByTestId('v2-getting-started-locked-progress')).toBeTruthy();
     fireEvent.press(view.getByTestId('v2-getting-started-step-progress'));
     expect(onShowMe).not.toHaveBeenCalled();
     fireEvent.press(view.getByTestId('v2-getting-started-step-anchor'));
     expect(onShowMe).toHaveBeenCalledWith('anchor');
+
+    // Done state: the same card, expanded, swaps the rows for the closing line.
+    view.rerender(<V2HomeGettingStarted {...props} allComplete completedCount={props.totalCount} />);
+    expect(view.getByText(GETTING_STARTED_COPY.header.doneTitle)).toBeTruthy();
+    expect(view.getByTestId('v2-getting-started-done-body')).toBeTruthy();
+    expect(view.getByText(GETTING_STARTED_COPY.header.doneSub)).toBeTruthy();
+    expect(view.queryByTestId('v2-getting-started-steps')).toBeNull();
+  });
+
+  it('does not render the Getting started card, or let Show me fire, when tips are turned off', () => {
+    const open = jest.fn();
+    const onShowMe = jest.fn();
+    const hook = renderHook(() => useGettingStarted({ accountId }));
+    expect(hook.result.current.visible).toBe(true);
+    const props = {
+      steps: hook.result.current.steps,
+      completedCount: hook.result.current.completedCount,
+      totalCount: hook.result.current.totalCount,
+      allComplete: hook.result.current.allComplete,
+      reduceMotion: true,
+      onShowMe,
+      onDismiss: jest.fn(),
+    };
+    const view = render(<V2HomeGettingStarted visible {...props} />);
+    expect(view.getByTestId('v2-home-getting-started')).toBeTruthy();
+
+    act(() => { useSettingsStore.setState({ showTips: false }); });
+    expect(hook.result.current.visible).toBe(false);
+    expect(hook.result.current.anchorStepIncomplete).toBe(false);
+    // The card hides itself even if a caller still passes visible.
+    expect(view.queryByTestId('v2-home-getting-started')).toBeNull();
+    hook.result.current.showMe('anchor', open);
+    expect(open).not.toHaveBeenCalled();
+
+    // Turning tips back on restores the card and Show me.
+    act(() => { useSettingsStore.setState({ showTips: true }); });
+    expect(hook.result.current.visible).toBe(true);
+    expect(view.getByTestId('v2-home-getting-started')).toBeTruthy();
+    hook.result.current.showMe('anchor', open);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('enforces vocabulary rules across Getting started and teaching copy', () => {

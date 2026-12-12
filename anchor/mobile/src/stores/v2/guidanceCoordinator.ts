@@ -51,6 +51,11 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
   let backgroundAt: number | null = null;
   let foreground = true;
   let requestedId: GuidanceId | null = null;
+  // A "Show me" request belongs to the screen visit it was made for. Visits that end without
+  // presenting it (navigation, blur, unmount) are recorded here and swept on the next evaluation.
+  let requestSerial = 0;
+  let requestedAt = 0;
+  const departed = new Map<string, { candidates: readonly string[]; at: number }>();
   let pendingStep: GuidancePending | null = null;
   const hosts = new Map<string, GuidanceHost>();
   const visits = new Set<string>();
@@ -100,8 +105,15 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     hide(true);
     if (host) recover(host);
   };
+  const sweepDepartedVisits = () => {
+    if (!departed.size) return;
+    const cancelled = requestedId !== null && [...departed.values()].some(visit => visit.at >= requestedAt && visit.candidates.includes(requestedId!));
+    departed.clear();
+    if (cancelled) { requestedId = null; pendingStep = null; emit(); }
+  };
   const evaluate = () => {
     evaluation = undefined;
+    sweepDepartedVisits();
     if (!loaded || active || locks.size || !foreground) return;
     registry.forEach(def => {
       const record = data.records[def.id];
@@ -139,6 +151,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
   const schedule = () => { if (!evaluation) evaluation = setTimeout(evaluate, 0); };
   const update = (host: GuidanceHost) => {
     hosts.set(host.key, host);
+    departed.delete(visitKey(host));
     const pending = measurements.get(visitKey(host));
     if (!host.ready || host.account !== account || (pending && !host.candidates.includes(pending.id))) cancelMeasurement(visitKey(host));
     recover(host);
@@ -156,7 +169,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     consumePending: () => { const current = pendingStep; pendingStep = null; return current; },
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bind: (key: string, value: GuidanceData | null) => {
-      if (account !== key) { hide(true); visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; }
+      if (account !== key) { hide(true); visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear(); }
       account = key; loaded = value !== null;
       data = value ?? { records: {}, discovery: {} };
       emit();
@@ -164,7 +177,15 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
     },
     register: (host: GuidanceHost) => {
       update(host);
-      return () => { if (active?.hostKey === host.key) hide(true); cancelMeasurement(visitKey(host)); hosts.delete(host.key); schedule(); };
+      return () => {
+        if (active?.hostKey === host.key) hide(true);
+        cancelMeasurement(visitKey(host));
+        const latest = hosts.get(host.key) ?? host;
+        // A re-keyed host of the same visit re-registers before the next evaluation and clears this.
+        if (requestedId && latest.candidates.includes(requestedId)) departed.set(visitKey(host), { candidates: latest.candidates, at: requestSerial });
+        hosts.delete(host.key);
+        schedule();
+      };
     },
     update,
     visible: (token: string) => {
@@ -276,9 +297,11 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
       persist(); emit(); schedule();
     },
     request: (id: GuidanceId, options?: { pending?: GuidancePending }) => {
-      if (!loaded) return;
+      // With tips off nothing may present, so a request would only go stale and resurface later.
+      if (!loaded || locks.has('tips')) return;
       if (options?.pending) pendingStep = options.pending;
       requestedId = id;
+      requestedAt = ++requestSerial;
       delete data.records[id];
       if (active && active.id !== id) hide(true);
       measurements.forEach((pending, key) => { if (pending.id === id) measurements.delete(key); });
@@ -308,7 +331,7 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
         hosts.forEach(host => { if (host.candidates.includes(onlyId)) visits.delete(visitKey(host)); });
         if (registry.find(def => def.id === onlyId)?.priority === 0) chartAllowance = false;
       } else {
-        data.records = {}; visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null;
+        data.records = {}; visits.clear(); measurements.clear(); quiet.clear(); bubbles = 0; chartAllowance = false; requestedId = null; pendingStep = null; departed.clear();
         if (locks.has('celebration')) hosts.forEach(host => quiet.add(visitKey(host)));
       }
       Object.entries(data.discovery).forEach(([id, at]) => {
@@ -325,6 +348,6 @@ export function createGuidanceCoordinator(registry: readonly GuidanceDefinition[
       });
       persist(); emit(); schedule();
     },
-    dispose: () => { hide(true); clearTimeout(evaluation); evaluation = undefined; hosts.clear(); listeners.clear(); requestedId = null; pendingStep = null; },
+    dispose: () => { hide(true); clearTimeout(evaluation); evaluation = undefined; hosts.clear(); listeners.clear(); requestedId = null; pendingStep = null; departed.clear(); },
   };
 }
