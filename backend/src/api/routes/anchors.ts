@@ -22,6 +22,7 @@ import { prisma } from '../../lib/prisma';
 import { BackendAnalyticsService } from '../../services/AnalyticsService';
 import { resolveMonetizationAccess } from '../../services/MonetizationAccessService';
 import { logger } from '../../utils/logger';
+import { isSafeSvg } from '../../utils/svgSafety';
 import { extractStorageObjectKey, resolveStoredAssetUrl } from '../../services/StorageService';
 import { courseService } from '../../services/CourseService';
 import { threadStrengthService } from '../../services/v2/ThreadStrengthService';
@@ -271,26 +272,6 @@ const CLASSIFY_TIER_RESPONSE_SCHEMA = {
   required: ['tier', 'confidenceScore'],
   additionalProperties: false,
 } as const;
-
-/**
- * Lightweight SVG safety check — rejects content containing common XSS vectors:
- * <script> tags, inline event handlers (on*=), javascript: URIs, and external
- * resource references (http/https hrefs/src attributes).
- *
- * This is defence-in-depth. The SVG is still rendered on the client so the
- * client-side renderer should also sanitise, but we reject obviously malicious
- * payloads at the API boundary.
- */
-function isSafeSvg(svg: string): boolean {
-  const normalized = svg.toLowerCase();
-
-  return !(
-    /<script\b/.test(normalized) ||
-    /\son[a-z]+\s*=/.test(normalized) ||
-    /javascript:/.test(normalized) ||
-    /\b(?:href|xlink:href|src)\s*=\s*['"]?\s*https?:\/\//.test(normalized)
-  );
-}
 
 // Validates req.body against a schema; throws AppError on failure.
 function validate<T>(schema: z.ZodSchema<T>, data: unknown): T {

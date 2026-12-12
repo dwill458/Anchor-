@@ -34,6 +34,10 @@ model User {
   hasCompletedOnboarding Boolean   @default(false)
   onboardingContext      Json?     @map("onboarding_context")
   chartSchemaVersion     Int       @default(0) @map("chart_schema_version")
+  // First-touch acquisition attribution for the web creator (create.anchorintentions.com).
+  // Set once, never overwritten. Free-form slug such as "homepage", "worksheet", "journal-<slug>".
+  acquisitionSource      String?   @map("acquisition_source") @db.VarChar(64)
+  acquisitionAt          DateTime? @map("acquisition_at")
 
   // Stats
   totalAnchorsCreated  Int       @default(0)
