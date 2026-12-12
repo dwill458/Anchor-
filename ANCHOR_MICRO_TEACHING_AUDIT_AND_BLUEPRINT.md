@@ -276,3 +276,26 @@ Tap-through alone is never a success metric.
 3. Approve the coordinator (`ANCHOR_GUIDANCE_COORDINATOR_ARCHITECTURE.md`), then Phase 2 → 3.
 
 *v1 is preserved as `ANCHOR_MICRO_TEACHING_AUDIT_V1_EVIDENCE.md`. Its §2 evidence tables remain valid where not contradicted above; its design sections are superseded by this file.*
+
+
+---
+
+## As Shipped (2026-12-11)
+
+Addendum only. The blueprint above is unchanged.
+
+**Shipped**
+
+- **Tips setting respected (D-07 / P-4 follow-up).** Getting Started hides, and "Show me" cannot fire, when `showTips` is off. The coordinator also ignores `request()` while the `tips` lock is held, so nothing goes stale and resurfaces after tips are re-enabled.
+- **No stale "Show me".** A requested guidance id is cancelled when the screen visit that could present it ends without presenting. A re-keyed host of the same visit, and a request made after the old visit ended, are unaffected.
+- **Deep Focus vocabulary (D-01).** The existing guard test (`src/__tests__/vocabulary.deepFocus.test.ts`) now also scans `stores/v2` and `utils/v2`. The only allowlisted `"Deep Prime"` strings are the server enum in `constants/v2/practice.ts`, the `todayForDisplay.ts` mapping, and the `V2ChartScreen` comparison against the server recommendation action.
+- **One analytics source.** `ScreenTeaching` no longer emits `teaching_beat_shown`, `teaching_beat_dismissed` or `teaching_beat_advanced`. Only the coordinator's 1 s dwell events fire: `teaching_shown`, `teaching_dismissed`, `teaching_action_taken`.
+- **P-4 completed.** `ThreadStrengthEducationCard`, `useThreadStrengthEducation` and the `threadStrengthEducationPending` / `hasSeenThreadStrengthEducation` flags are deleted. Persisted copies of those keys in existing installs are inert extra keys; nothing reads them.
+- **Dead code removed.** `HeroHalo` (`V2HomeHeroLight.tsx`) and `homeGlowSeenStore` had no runtime importers and are deleted with their tests.
+- **`teachingSeen.ts` deleted.** It had no runtime callers. Legacy `anchor:v2:teach:*` / `guest:teach:*` migration is read directly in `stores/v2/guidanceRecords.ts` and does not depend on it.
+
+**Intentionally deferred**
+
+- **D-05, duration-aware Today copy.** Today still shows the static approved line. Needs its own PR (templated copy from the saved per-mode duration; not eligible for Release).
+- **Session-budget review for follow-through bubbles.** `followThrough: true` bubbles and requested ids bypass the one-bubble-per-session budget by design. Whether the combined worst case in a first session is acceptable has not been reviewed.
+- **`ChartOneMoveTeaching`** still emits the legacy `teaching_beat_*` events. It is outside the coordinator and was not touched.

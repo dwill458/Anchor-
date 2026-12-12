@@ -2,7 +2,6 @@ import { useTeachingStore } from '../teachingStore';
 import { useAnchorStore } from '../anchorStore';
 import { useSessionStore } from '../sessionStore';
 import { createMockAnchor } from '@/__tests__/utils/testUtils';
-import { getTeachingSeen, setTeachingSeen, resetAllTeachingSeen } from '@/hooks/v2/teaching/teachingSeen';
 let mockV2Enabled = true;
 jest.mock('@/config/v2FeatureFlag', () => ({ isAnchorV2Enabled: () => mockV2Enabled }));
 jest.mock('@/stores/authStore', () => ({ useAuthStore: { getState: () => ({ token: null, user: null, isGuest: true }) } }));
@@ -21,7 +20,7 @@ it.each([true, false])('keeps legacy flags but queues legacy milestones only out
   expect(state.userFlags.hasCompletedFirstCharge).toBe(true);
   expect(state.pendingMilestones).toHaveLength(enabled ? 0 : 2);
 });
-it('Replay resets teaching records and V2 seen keys while preserving every story flag', async () => {
+it('Replay resets teaching records while preserving every story flag', async () => {
   const store = useTeachingStore.getState();
   store.setUserFlag('hasSeenFirstAnchorArrival', true);
   store.setUserFlag('hasSeenFirstPracticeScene', true);
@@ -31,14 +30,11 @@ it('Replay resets teaching records and V2 seen keys while preserving every story
   store.recordTraceHintSeen('trace');
   store.exhaustTraceHint('trace');
   const flags = useTeachingStore.getState().userFlags;
-  setTeachingSeen('a', 'home.today');
   store.resetTeachingRecords();
-  await resetAllTeachingSeen('a');
   expect(useTeachingStore.getState()).toMatchObject({
     showCounts: {}, lastShownAt: {}, exhaustedIds: {}, pendingMilestones: [], lastVeilCardAt: null,
     traceHintSeenCounts: {}, traceHintExhaustedIds: {}, sessionSeenIds: [], sessionSeenPatterns: [], userFlags: flags,
   });
-  expect(await getTeachingSeen('a', 'home.today')).toBe(false);
 });
 it('full reset still clears story flags for account isolation', () => {
   useTeachingStore.getState().setUserFlag('hasSeenFirstAnchorArrival', true);

@@ -3,7 +3,6 @@ import { useCelebrationActive } from '../useCelebrationActive';
 import { useTeachingQueue } from '../useTeachingQueue';
 import { useMilestoneCelebrationStore } from '@/stores/v2/milestoneCelebrationStore';
 import { useCelebrationStore } from '@/stores/v2/celebrationStore';
-import { resetTeachingSeenCache } from '../teachingSeen';
 import { bindGuidanceAccount, guidanceCoordinator } from '@/hooks/v2/guidance/guidanceRuntime';
 import fs from 'fs';
 import path from 'path';
@@ -14,7 +13,6 @@ beforeEach(async () => {
   guidanceCoordinator.bind('test-reset', null); guidanceCoordinator.bind('guest', { records: {}, discovery: {} });
   useMilestoneCelebrationStore.setState({ queue: [], holds: [] });
   useCelebrationStore.getState().reset();
-  resetTeachingSeenCache();
 });
 function useQueue() {
   return useTeachingQueue({ screenId: 'home', accountId: null, eligible: ['home.today'], cap: 1, isFocused: true, blocked: useCelebrationActive() });

@@ -774,19 +774,6 @@ describe('V2AnchorDetailsScreen options menu', () => {
       await waitFor(() => expect(screen.getByText('Your Thread Strength')).toBeTruthy());
       expect(onOpenProgress).not.toHaveBeenCalled();
     });
-
-    it('does not resurrect automatic Details education from retained legacy pending history', async () => {
-      stubThread();
-      useAnchorStore.setState({ anchors: [makeAnchor({ id: 'a' })] });
-      useTeachingStore.getState().reset();
-      act(() => useTeachingStore.getState().setUserFlag('threadStrengthEducationPending', true));
-      renderDetails();
-      await waitFor(() => expect(screen.getByTestId('v2-anchor-today')).toBeTruthy());
-      expect(screen.queryByTestId('thread-strength-education')).toBeNull();
-      expect(useTeachingStore.getState().userFlags.threadStrengthEducationPending).toBe(true);
-      fireEvent.press(screen.getByTestId('v2-anchor-thread-explain'));
-      await waitFor(() => expect(screen.getByText('Your Thread Strength')).toBeTruthy());
-    });
   });
 
 });
