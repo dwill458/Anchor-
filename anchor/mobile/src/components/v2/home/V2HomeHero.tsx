@@ -47,6 +47,8 @@ type Props = {
   highlightRim?: boolean;
   tip?: React.ReactNode;
   showTapAnchorChip?: boolean;
+  /** dp the hero gives back so Home's first viewport ends on a whole Getting started card. */
+  fitReduction?: number;
   testID?: string;
 };
 
@@ -56,6 +58,7 @@ type Props = {
  */
 const INTENTION_MARK_WIDTH = 88;
 const INTENTION_MARK_HEIGHT = 7;
+const INTENTION_MARK_GOLD = '#B8935A';
 function IntentionMark({ color }: { color: string }) {
   return (
     <Svg width={INTENTION_MARK_WIDTH} height={INTENTION_MARK_HEIGHT} viewBox="0 0 88 7" fill="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -439,7 +442,8 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
         </Text>
         <View style={styles.intentionMark}>
           <HomeArrivalUnderline active={slot === 0} width={INTENTION_MARK_WIDTH} height={INTENTION_MARK_HEIGHT}>
-            {slot === 0 ? <IntentionMark color={accent} /> : <View style={{ width: INTENTION_MARK_WIDTH, height: INTENTION_MARK_HEIGHT }} />}
+            {/* Brand gold, not the category hue: a warm ink accent rather than a coloured underline. */}
+            {slot === 0 ? <IntentionMark color={INTENTION_MARK_GOLD} /> : <View style={{ width: INTENTION_MARK_WIDTH, height: INTENTION_MARK_HEIGHT }} />}
           </HomeArrivalUnderline>
         </View>
         </View>
@@ -483,7 +487,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
 }
 
 /** The entire visible hero is one of five mounted items on a shared track. */
-function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip }: Props) {
+function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip, fitReduction = 0 }: Props) {
   const eagerThreadValues = useAppPerformanceTier() !== 'low';
   const { width, height, fontScale } = useWindowDimensions();
   const arrival = useHomeArrivalContext();
@@ -501,7 +505,7 @@ function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, o
   );
   const layout = resolveHomeHeroLayout({
     platform: Platform.OS,
-    width, height, fontScale, evolvedScene, topInset: insets.top, bottomInset: insets.bottom,
+    width, height, fontScale, evolvedScene, topInset: insets.top, bottomInset: insets.bottom, fitReduction,
   });
   const [tipHeight, setTipHeight] = useState(52);
   const arrivalActive = Boolean(arrival?.active);

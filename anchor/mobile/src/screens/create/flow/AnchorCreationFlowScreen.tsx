@@ -8,7 +8,7 @@ import * as Haptics from 'expo-haptics';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { StackNavigationProp } from '@react-navigation/stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { DailyReminderPrompt } from '@/components/notifications';
 import { isAnchorV2Enabled } from '@/config/v2FeatureFlag';
@@ -69,11 +69,12 @@ import { useFlowFonts } from './flowFonts';
 import { useFlowLayout } from './flowLayout';
 import { normalizeGeneratedForms, type GeneratedForm } from './generatedForms';
 import { clamp, smooth } from './motion';
-import { FpsProbe } from './components/FpsProbe';
+import { FpsProbe, fpsSegment } from './components/FpsProbe';
 import { estimatedFormProgress } from './formProgress';
 import { formCraftCues } from './formCraft';
 import { useIntentionHandoffStore } from './intentionHandoff';
-import { trace } from '@/utils/dev/creationTrace';
+import { trace, traceReset } from '@/utils/dev/creationTrace';
+import { DISSOLVE_SECONDS } from './scenes/FormScene';
 import { buildSceneContext } from './sceneContext';
 import { MEDALLION } from './sealMath';
 import {
@@ -89,10 +90,19 @@ import { useStyleStep } from './useStyleStep';
 type FlowNavigation = StackNavigationProp<RootStackParamList, 'AnchorCreationFlow'>;
 type FlowRoute = RouteProp<RootStackParamList, 'AnchorCreationFlow'>;
 
-type Phase = 'auto' | 'draw' | 'style' | 'form' | 'sweep' | 'choose';
+/**
+ * 'pickStyle' is the style step of a typed anchor, held right after the handoff (before Distill);
+ * 'dissolve' is the warm-gold hand-off into Choose when the Forms finished during the ritual.
+ */
+type Phase = 'auto' | 'pickStyle' | 'draw' | 'style' | 'form' | 'sweep' | 'dissolve' | 'choose';
+
+/** Longest the Choose reveal waits for both Forms to decode once the request has resolved. */
+const FORMS_DECODE_WAIT_MS = 4000;
 
 /** After the hand-off, Home's arrival (~1.7 s) plays first; deferred bookkeeping runs after it. */
 const DEFERRED_WORK_DELAY_MS = 2200;
+/** The Style screen's chips and "Form it" have finished revealing (~0.7 s) before the ritual's players are made. */
+const RITUAL_SOUND_PREWARM_DELAY_MS = 900;
 
 /** Design-space styling for the overlay container. */
 const DESIGN = { width: 390, height: 844 } as const;
@@ -100,8 +110,17 @@ const DESIGN = { width: 390, height: 844 } as const;
 type BeatId = 'intention_handoff' | 'distill' | 'map' | 'forget' | 'style' | 'form' | 'choose' | 'seal';
 
 /**
- * The one-screen creation flow: intention -> distill -> map -> forget -> style -> form -> choose
- * -> seal, as a single continuous transformation on a cream page with a rising ink band.
+ * The one-screen creation flow, as a single continuous transformation on a cream page with a
+ * rising ink band:
+ *   typed:  intention -> style -> distill -> map -> forget -> [form, only if still rendering] -> choose -> seal
+ *   drawn:  intention -> draw -> forget -> style -> form -> choose -> seal
+ *
+ * Typed anchors choose their style first so "Form it" can start generation (Form I and Form II,
+ * rendered concurrently by the server) while the ~12 s ritual plays. When both Forms are ready as
+ * the ritual ends, the Form beat is skipped for a short warm-gold dissolve into Choose.
+ *
+ * The handoff glide, the style hold and Distill (the letter lift-off) are rendered on the UI thread
+ * (`scenes/distillLayer.ts`); Map onward is recorded on the JS thread.
  *
  * Structure: a Skia canvas paints beats 2-6 (and the draw pad's strokes); React views paint the
  * header, the style chips, the images and the seal. A small phase machine, advanced by the
@@ -110,7 +129,8 @@ type BeatId = 'intention_handoff' | 'distill' | 'map' | 'forget' | 'style' | 'fo
  * DECISION D1: structure is fixed to 'balanced' ("Focused"); there is no trace step during
  * creation, and `reinforcementMetadata` stays undefined. Post-practice tracing is untouched.
  * DECISION D2: after the seal animation the post-save routing is exactly AnchorReveal's.
- * DECISION D4: nothing is generated until a style is committed (see creationFlowConfig).
+ * DECISION D4: nothing is generated until a style is committed (see creationFlowConfig); for
+ * typed anchors that commit now happens before the ritual instead of after it.
  */
 export default function AnchorCreationFlowScreen() {
   const navigation = useNavigation<FlowNavigation>();
@@ -119,6 +139,11 @@ export default function AnchorCreationFlowScreen() {
   const insets = useSafeAreaInsets();
   const layout = useFlowLayout();
   const fonts = useFlowFonts();
+  const mountTracedRef = useRef(false);
+  if (!mountTracedRef.current) {
+    mountTracedRef.current = true;
+    trace('flow first render', { fontsReady: Boolean(fonts) });
+  }
   const reduceMotion = useCreationReduceMotion();
   // The seal and the hand-off to Home are the flow's most animated moments: ask for the panel's top rate.
   useHighRefreshRate(true, 2600);
@@ -157,23 +182,26 @@ export default function AnchorCreationFlowScreen() {
     root.measureInWindow((x, y) => setRootOrigin({ x: x || 0, y: y || 0 }));
   }, []);
 
-  /** The Intention field's glyph origin, converted into design px relative to this root. */
+  /**
+   * The Intention field's glyph origin in design px. The Intention screen measures the field
+   * relative to its own full-screen root, which sits exactly where this root does, so the frame
+   * needs no measurement here and the very first render is already aligned (no blank mount).
+   */
   const field = useMemo(() => {
     const frame = params.fieldFrame;
-    if (!frame || !wantsGlide || !rootOrigin) return undefined;
+    if (!frame || !wantsGlide) return undefined;
     const lineHeight = frame.lineHeight / layout.scale;
     return {
-      x: (frame.x - rootOrigin.x - layout.offsetX) / layout.scale,
+      x: (frame.x - layout.offsetX) / layout.scale,
       // Baseline of the first line, from the field's top.
-      y: (frame.y - rootOrigin.y - layout.offsetY) / layout.scale + lineHeight * 0.78,
+      y: (frame.y - layout.offsetY) / layout.scale + lineHeight * 0.78,
       width: frame.width / layout.scale,
       lineHeight,
     };
-  }, [layout.offsetX, layout.offsetY, layout.scale, params.fieldFrame, rootOrigin, wantsGlide]);
+  }, [layout.offsetX, layout.offsetY, layout.scale, params.fieldFrame, wantsGlide]);
 
   const built = useMemo(() => {
-    // Wait for the root's origin when gliding, so the very first frame is already aligned.
-    if (!fonts || (wantsGlide && !rootOrigin)) return null;
+    if (!fonts) return null;
     return buildSceneContext({
       intentionText: params.intentionText,
       category: params.category,
@@ -185,7 +213,7 @@ export default function AnchorCreationFlowScreen() {
       field,
       drawnStrokes,
     });
-  }, [drawnStrokes, field, fonts, mode, params.category, params.intentionText, params.source, reduceMotion, rootOrigin, wantsGlide]);
+  }, [drawnStrokes, field, fonts, mode, params.category, params.intentionText, params.source, reduceMotion]);
 
   const builtRef = useRef(built);
   builtRef.current = built;
@@ -201,6 +229,16 @@ export default function AnchorCreationFlowScreen() {
 
   const tRef = useRef(0);
   const lastNowRef = useRef(0);
+  /**
+   * The UI-thread clock for the handoff, style hold and Distill (seconds on the timeline), and the
+   * JS mirror of its current linear segment, so events and the header stay on the same clock.
+   */
+  const uiClock = useSharedValue(0);
+  const uiSegRef = useRef<{ from: number; to: number; startMs: number } | null>(null);
+  const uiArmedRef = useRef(false);
+  const styleCommittedRef = useRef(false);
+  const formsReadyRef = useRef(false);
+  const dissolveURef = useRef(0);
   const styleURef = useRef(0);
   const drawRiseRef = useRef(0);
   const formTfRef = useRef(0);
@@ -221,12 +259,24 @@ export default function AnchorCreationFlowScreen() {
   // The canvas owns the typed words from its first drawn frame: the Intention field underneath
   // stops drawing them on that same frame, so they are never on screen twice.
   const claimIntentionGlyphs = useCallback(() => {
+    trace('canvas first frame');
     if (field) useIntentionHandoffStore.getState().claim();
   }, [field]);
   useEffect(() => () => useIntentionHandoffStore.getState().release(), []);
-  useEffect(() => {
+  // Creating an audio player is a blocking native call. Prewarming the ritual's ~16 players at
+  // mount kept the Style screen blank for ~2 s after Continue on Android, so a typed intention
+  // prewarms them once the Style screen has settled. A cue played before that creates its player
+  // on demand.
+  const ritualSoundsPrewarmedRef = useRef(false);
+  const prewarmRitualSounds = useCallback(() => {
+    if (ritualSoundsPrewarmedRef.current) return;
+    ritualSoundsPrewarmedRef.current = true;
     SoundPool.prewarm(['creation:uiTap', 'creation:distillTick']);
     void NodeToneService.prepare();
+  }, []);
+  useEffect(() => {
+    // A drawn anchor has no Style step to wait for.
+    if (isDrawn) prewarmRitualSounds();
     return () => {
       NodeToneService.release();
       // Only this flow's own cues: the next screen (Vision ceremony, Home) prewarms its own keys
@@ -235,7 +285,16 @@ export default function AnchorCreationFlowScreen() {
     };
   }, []);
 
+  const previousPhaseRef = useRef<Phase>(phase);
   useEffect(() => {
+    const previous = previousPhaseRef.current;
+    previousPhaseRef.current = phase;
+    if (phase === 'pickStyle') {
+      const timer = setTimeout(prewarmRitualSounds, RITUAL_SOUND_PREWARM_DELAY_MS);
+      return () => clearTimeout(timer);
+    }
+    // Leaving Style before the timer fired (an early "Form it"): the ritual starts now.
+    if (previous === 'pickStyle') prewarmRitualSounds();
     if (phase === 'style' || phase === 'form') {
       NodeToneService.release();
       SoundPool.releaseIdle(['creation:distillTick']);
@@ -255,7 +314,7 @@ export default function AnchorCreationFlowScreen() {
         });
       }
     }
-  }, [phase]);
+  }, [phase, prewarmRitualSounds]);
 
   /**
    * Work that must not run while the seal plays (analytics, persisted counters). It is flushed once
@@ -305,7 +364,8 @@ export default function AnchorCreationFlowScreen() {
   const currentBeatRef = useRef<BeatId | null>(null);
   const enterBeat = useCallback((beat: BeatId) => {
     if (currentBeatRef.current === beat) return;
-    if (beat === 'forget' || beat === 'style') {
+    // The pre-ritual style beat keeps the Mapping tones: Map has not played yet.
+    if (beat === 'forget' || (beat === 'style' && phaseRef.current !== 'pickStyle')) {
       NodeToneService.release();
     }
     if (currentBeatRef.current) {
@@ -381,12 +441,6 @@ export default function AnchorCreationFlowScreen() {
     },
     []
   );
-
-  // Build the Mapping tones (a few KB each, cached on disk) before the line reaches the first node.
-  useEffect(() => {
-    const cells = built?.context.map?.points.map((point) => point.cell);
-    if (cells && cells.length > 0) void NodeToneService.prepare(cells);
-  }, [built]);
 
   const mapEventTimes = useMemo(
     () => (built ? mapLetterEventTimes(built.context.timeline, built.context.map?.points.length ?? 0) : []),
@@ -465,13 +519,20 @@ export default function AnchorCreationFlowScreen() {
     generationRef.current.result = null;
     targetProgressRef.current = 0;
     displayProgressRef.current = 0;
-    formTfRef.current = 0;
     formFailedRef.current = false;
-    setFormBackLocked(true);
+    formsReadyRef.current = false;
+    // Under the ritual (style chosen first) the Form beat has not started: no bed, no lock yet.
+    const inForm = phaseRef.current === 'form';
+    if (inForm) {
+      formTfRef.current = 0;
+      setFormBackLocked(true);
+      startFormBedSound();
+    }
     setFormRetryReady(false);
     generationRef.current.status = 'running';
     setGeneration({ status: 'running' });
-    startFormBedSound();
+    const requestedAt = Date.now();
+    trace('generation request start', { forms: 'Form I + Form II', style: style.generationStyle, phase: phaseRef.current, attempt: generationRef.current.attempt });
 
     try {
       const result = await AnchorGenerationService.generate({
@@ -489,9 +550,20 @@ export default function AnchorCreationFlowScreen() {
       generationRef.current.status = 'done';
       targetProgressRef.current = 100;
       const nextForms = normalizeGeneratedForms(result.variations);
-      // Warm both Forms while the Form beat still plays, so nothing downloads once Choose is up.
-      nextForms.forEach((form) => {
-        if (form.uri && /^https?:/i.test(form.uri)) Image.prefetch(form.uri).catch(() => undefined);
+      trace('generation resolved', { ms: Date.now() - requestedAt, forms: nextForms.length, phase: phaseRef.current });
+      // Warm both Forms into the image cache while the ritual (or the Form beat) still plays, so
+      // nothing downloads once Choose is up. Choose is revealed only once they have decoded (or the
+      // short cap passes: a slow image then fills in place rather than holding the whole flow).
+      const warming = nextForms
+        .filter((form) => form.uri && /^https?:/i.test(form.uri))
+        .map((form) => Image.prefetch(form.uri).catch(() => false));
+      void Promise.race([
+        Promise.all(warming),
+        new Promise((resolve) => setTimeout(resolve, FORMS_DECODE_WAIT_MS)),
+      ]).then(() => {
+        if (generationRef.current.result !== result) return;
+        formsReadyRef.current = true;
+        trace('forms cached', { ms: Date.now() - requestedAt });
       });
       setForms(nextForms);
       setStyleName(style.displayName);
@@ -514,6 +586,22 @@ export default function AnchorCreationFlowScreen() {
       });
     }
   }, [params.category, params.intentionText, startFormBedSound, stopFormBedSound, stopFormSounds, user?.id]);
+
+  /** Run the UI-thread clock linearly from `from` to `to` (timeline seconds), mirrored on JS. */
+  const armUiSegment = useCallback(
+    (from: number, to: number) => {
+      uiArmedRef.current = true;
+      uiSegRef.current = { from, to, startMs: typeof performance !== 'undefined' ? performance.now() : Date.now() };
+      uiClock.value = from;
+      uiClock.value = withTiming(to, {
+        duration: Math.max(0, (to - from) * 1000),
+        easing: Easing.linear,
+        // The scenes do their own reduced-motion choreography; the clock itself always runs.
+        reduceMotion: ReduceMotion.Never,
+      });
+    },
+    [uiClock]
+  );
 
   /** Returns false when a gate (sign-in, entitlement) stopped the request. */
   const commitStyle = useCallback(
@@ -562,6 +650,23 @@ export default function AnchorCreationFlowScreen() {
       generationRef.current.attempt = 1;
       formTfRef.current = 0;
       formCuesFiredRef.current.clear();
+
+      if (phaseRef.current === 'pickStyle') {
+        // Style first: the request starts NOW and renders while the ritual plays on screen.
+        traceReset('Form it tapped');
+        fpsSegment('style-hold');
+        styleCommittedRef.current = true;
+        const tl = flow.context.timeline;
+        armUiSegment(tl.handoff, tl.start.map);
+        showLabel(FLOW_LABELS.distill);
+        headerBeat.value = 3;
+        headerProgress.value = 0;
+        headerLabelAlpha.value = 1;
+        setPhase('auto');
+        void runGeneration();
+        return true;
+      }
+
       startBloomSound();
       // Sync top header immediately on Form it press so it never lags behind the 3-step tracker.
       showLabel(FLOW_LABELS.form);
@@ -574,6 +679,7 @@ export default function AnchorCreationFlowScreen() {
     },
     [
       anchorCount,
+      armUiSegment,
       entitlementReady,
       hasActiveEntitlement,
       headerBeat,
@@ -878,10 +984,50 @@ export default function AnchorCreationFlowScreen() {
   });
   chooseRef.current = choose;
 
-  // ---- the frame source ---------------------------------------------------------------------
+  // ---- end of the ritual (style-first) ------------------------------------------------------
 
   const chooseOpacity = useSharedValue(0);
   const chooseFade = useAnimatedStyle(() => ({ opacity: chooseOpacity.value }));
+
+  /**
+   * "N letters. One line. Only yours." has had its moment. If the Forms are ready, skip the Form
+   * beat for a warm-gold dissolve into Choose; otherwise the Form beat plays as the fallback wait
+   * (and shows the failure, if the background request failed).
+   */
+  const finishRitual = useCallback(() => {
+    const gen = generationRef.current;
+    fpsSegment('map-forget');
+    trace('ritual end', { generation: gen.status, formsReady: formsReadyRef.current });
+    if (gen.status === 'done' && formsReadyRef.current) {
+      dissolveURef.current = 0;
+      chooseOpacity.value = 0;
+      stopFormSounds();
+      if (foregroundRef.current) {
+        formSoundRef.current = playCreationSound('formSettle', 0.35);
+        tick(Haptics.ImpactFeedbackStyle.Medium);
+      }
+      setPhase('dissolve');
+      return;
+    }
+    formTfRef.current = 0;
+    formCuesFiredRef.current.clear();
+    sweepURef.current = 0;
+    if (gen.status !== 'failed') {
+      startBloomSound();
+      // The bed only plays while something is still rendering (a resolved request is just decoding).
+      if (gen.status === 'running') {
+        setFormBackLocked(true);
+        startFormBedSound();
+      }
+    }
+    showLabel(FLOW_LABELS.form);
+    headerBeat.value = 6;
+    headerProgress.value = 0;
+    setPhase('form');
+  }, [chooseOpacity, headerBeat, headerProgress, setPhase, showLabel, startBloomSound, startFormBedSound, stopFormSounds, tick]);
+
+  // ---- the frame source ---------------------------------------------------------------------
+
 
   const getFrame = useCallback((): FlowFrameSource => {
     const flow = builtRef.current;
@@ -896,8 +1042,13 @@ export default function AnchorCreationFlowScreen() {
 
     switch (phaseRef.current) {
       case 'auto': {
+        // Typed anchors open on the UI-thread clock: arm the handoff segment on the first frame.
+        if (ctx.styleFirst && !uiArmedRef.current) armUiSegment(0, tl.handoff);
         const prev = tRef.current;
-        const next = prev + dt;
+        const seg = uiSegRef.current;
+        // On a UI segment the JS clock is wall time on the same linear segment, so haptics, sounds
+        // and the header land exactly with what the UI thread is drawing.
+        const next = seg ? Math.min(seg.to, seg.from + Math.max(0, now - seg.startMs) / 1000) : prev + dt;
         tRef.current = next;
 
         // Events on the timeline.
@@ -919,28 +1070,31 @@ export default function AnchorCreationFlowScreen() {
           }
         });
 
-        // Header.
+        // Header. Style-first puts the style beat second, so the ritual's beats shift by one.
+        const shift = ctx.styleFirst ? 1 : 0;
         let beat = 1;
         let u = 0;
-        if (next < tl.handoff) {
+        // Until a style is committed, a typed intention stays on the handoff beat: on the tick that
+        // reaches the handoff, the Distill branch would flash its label before 'pickStyle' takes over.
+        if (next < tl.handoff || (ctx.styleFirst && !styleCommittedRef.current)) {
           beat = 1;
-          u = next / tl.handoff;
+          u = Math.min(1, next / tl.handoff);
           headerLabelAlpha.value = rm ? 1 : smooth(0.45, 0.9, u);
-          showLabel(isDrawn ? FLOW_LABELS.draw : FLOW_LABELS.distill);
+          showLabel(isDrawn ? FLOW_LABELS.draw : ctx.styleFirst ? FLOW_LABELS.style : FLOW_LABELS.distill);
           enterBeat('intention_handoff');
         } else if (!isDrawn && next < tl.start.map) {
-          beat = 2;
+          beat = 2 + shift;
           u = (next - tl.start.distill) / tl.distill;
           headerLabelAlpha.value = 1;
           showLabel(FLOW_LABELS.distill);
           enterBeat('distill');
         } else if (!isDrawn && next < tl.start.forget) {
-          beat = 3;
+          beat = 3 + shift;
           u = (next - tl.start.map) / tl.map;
           showLabel(FLOW_LABELS.map);
           enterBeat('map');
         } else {
-          beat = 4;
+          beat = 4 + shift;
           u = clamp((next - tl.start.forget) / tl.forget);
           showLabel(FLOW_LABELS.forget);
           enterBeat('forget');
@@ -960,13 +1114,63 @@ export default function AnchorCreationFlowScreen() {
           setPhase('draw');
           return { frame: { kind: 'auto', t: tl.handoff }, boundary: autoBoundary(ctx, tl.handoff) };
         }
+        if (ctx.styleFirst && !styleCommittedRef.current && next >= tl.handoff) {
+          // Hold right after the handoff: the words are centred, the band has risen to the style
+          // line, and the style is chosen before anything is distilled.
+          tRef.current = tl.handoff;
+          uiSegRef.current = null;
+          styleURef.current = 0;
+          fpsSegment('handoff');
+          setPhase('pickStyle');
+          return { frame: { kind: 'none' }, boundary: INK_HIDDEN, ui: true };
+        }
+        if (seg && next >= seg.to) {
+          // Distill is complete on the UI thread; Map onward is recorded here, on the normal clock.
+          uiSegRef.current = null;
+          fpsSegment('distill');
+        }
         if (next >= tl.styleAt) {
           tRef.current = tl.styleAt;
+          if (ctx.styleFirst && styleCommittedRef.current) {
+            finishRitual();
+            return { frame: { kind: 'auto', t: tRef.current }, boundary: autoBoundary(ctx, tRef.current) };
+          }
           styleURef.current = 0;
           setPhase('style');
         }
 
+        if (ctx.styleFirst && tRef.current < tl.start.map) {
+          return { frame: { kind: 'none' }, boundary: INK_HIDDEN, ui: true };
+        }
         return { frame: { kind: 'auto', t: tRef.current }, boundary: autoBoundary(ctx, tRef.current) };
+      }
+
+      case 'pickStyle': {
+        styleURef.current = Math.min(1, styleURef.current + dt / 0.6);
+        headerBeat.value = 2;
+        headerProgress.value = styleURef.current;
+        headerLabelAlpha.value = 1;
+        showLabel(FLOW_LABELS.style);
+        enterBeat('style');
+        return { frame: { kind: 'none' }, boundary: INK_HIDDEN, ui: true };
+      }
+
+      case 'dissolve': {
+        dissolveURef.current = Math.min(1, dissolveURef.current + dt / DISSOLVE_SECONDS);
+        const u = dissolveURef.current;
+        headerBeat.value = 7;
+        headerProgress.value = u;
+        headerLabelAlpha.value = 1;
+        showLabel(FLOW_LABELS.choose);
+        enterBeat('choose');
+        chooseOpacity.value = rm ? (u >= 1 ? 1 : 0) : smooth(0.45, 1, u);
+        if (u >= 1) {
+          chooseOpacity.value = 1;
+          trace('choose visible (dissolve)');
+          fpsSegment('dissolve');
+          setPhase('choose');
+        }
+        return { frame: { kind: 'dissolve', u }, boundary: sweepBoundary(u, rm) };
       }
 
       case 'draw': {
@@ -1028,7 +1232,7 @@ export default function AnchorCreationFlowScreen() {
         showLabel(FLOW_LABELS.form);
         enterBeat('form');
 
-        if (gen.result && tf >= tl.formMin) {
+        if (gen.result && formsReadyRef.current && tf >= tl.formMin) {
           if (!formCuesFiredRef.current.has('settle')) {
             formCuesFiredRef.current.add('settle');
             stopFormBedSound();
@@ -1072,6 +1276,7 @@ export default function AnchorCreationFlowScreen() {
         chooseOpacity.value = rm ? (u >= 1 ? 1 : 0) : smooth(0.5, 1, u);
         if (u >= 1) {
           chooseOpacity.value = 1;
+          trace('choose visible (after Form beat)');
           setPhase('choose');
           if (!firedEventsRef.current.has('revealSettle')) {
             firedEventsRef.current.add('revealSettle');
@@ -1100,8 +1305,10 @@ export default function AnchorCreationFlowScreen() {
         return { frame: { kind: 'none' }, boundary: INK_HIDDEN, key: 'choose-rest' };
     }
   }, [
+    armUiSegment,
     chooseOpacity,
     enterBeat,
+    finishRitual,
     headerBeat,
     headerLabelAlpha,
     headerProgress,
@@ -1125,11 +1332,30 @@ export default function AnchorCreationFlowScreen() {
   // ---- back ---------------------------------------------------------------------------------
 
   const sealing = choose.phase !== 'choosing';
+  const leaveConfirmOpenRef = useRef(false);
   const goBack = useCallback(() => {
-    if (sealing || formBackLocked) return;
-    generationRef.current.abort?.abort();
-    stopFormSounds();
-    navigation.goBack();
+    if (sealing || formBackLocked || leaveConfirmOpenRef.current) return;
+    const leave = () => {
+      generationRef.current.abort?.abort();
+      stopFormSounds();
+      navigation.goBack();
+    };
+    // A live render (started by "Form it", playing under the ritual or the Form beat) is never
+    // one stray tap from being abandoned.
+    if (generationRef.current.status === 'running') {
+      leaveConfirmOpenRef.current = true;
+      Alert.alert(
+        'Leave while your Anchor forms?',
+        'It is being rendered right now. Leaving stops it.',
+        [
+          { text: 'Stay', style: 'cancel', onPress: () => { leaveConfirmOpenRef.current = false; } },
+          { text: 'Leave', style: 'destructive', onPress: () => { leaveConfirmOpenRef.current = false; leave(); } },
+        ],
+        { cancelable: true, onDismiss: () => { leaveConfirmOpenRef.current = false; } }
+      );
+      return;
+    }
+    leave();
   }, [formBackLocked, navigation, sealing, stopFormSounds]);
 
   useEffect(() => {
@@ -1169,9 +1395,11 @@ export default function AnchorCreationFlowScreen() {
   // ---- render -------------------------------------------------------------------------------
 
   const heroStrokes = built?.context.hero.strokes ?? [];
-  const showStyle = phase === 'style';
+  const showStyle = phase === 'style' || phase === 'pickStyle';
   const showDraw = phase === 'draw';
-  const showChoose = phase === 'sweep' || phase === 'choose';
+  const showChoose = phase === 'sweep' || phase === 'dissolve' || phase === 'choose';
+  // In the Form beat a live render hides the back arrow until the slow caption (then it asks first).
+  const backHidden = phase === 'form' && generation.status === 'running' && formBackLocked;
   const slowRetryVisible =
     // DEFERRED: ref-only threshold never scheduled a render at 45 seconds.
     phase === 'form' && generation.status === 'running' && formRetryReady;
@@ -1190,6 +1418,7 @@ export default function AnchorCreationFlowScreen() {
           layout={layout}
           getFrame={getFrame}
           onFirstFrame={claimIntentionGlyphs}
+          uiClock={uiClock}
         />
       ) : null}
 
@@ -1221,7 +1450,8 @@ export default function AnchorCreationFlowScreen() {
             labelAlpha={headerLabelAlpha}
             label={headerLabel}
             onBack={goBack}
-            backDisabled={sealing || formBackLocked}
+            backDisabled={sealing}
+            backHidden={backHidden}
           />
         </Animated.View>
 
@@ -1231,6 +1461,7 @@ export default function AnchorCreationFlowScreen() {
               step={styleStep}
               strokes={heroStrokes}
               reduceMotion={reduceMotion}
+              showGlyph={phase !== 'pickStyle'}
               onOpenAll={() => {
                 playCreationSound('uiTap');
                 styleStep.openSheet();
@@ -1259,7 +1490,7 @@ export default function AnchorCreationFlowScreen() {
         ) : null}
 
         {phase === 'form' && generation.status === 'running' ? (
-          <FormProgressOverlay progress={headerProgress} />
+          <FormProgressOverlay progress={headerProgress} reduceMotion={reduceMotion} />
         ) : null}
         {phase === 'form' && generation.status === 'failed' ? (
           <FormFailure kind={generation.kind} onRetry={retryGeneration} onBackToStyle={backToStyle} />

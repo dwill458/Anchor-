@@ -5,7 +5,7 @@ import Animated, { FadeInDown, ReduceMotion, runOnJS, useAnimatedStyle, useShare
 import { Check, GripVertical, Lock, Plus, Trash2 } from 'lucide-react-native';
 import { colors, spacing, typography } from '@/theme/v2';
 import { CHART_COPY } from '@/constants/v2/chartCopy';
-import type { WaypointKind, WaypointProgressMode } from '@/types/chart';
+import type { MoveGuidance, WaypointKind, WaypointProgressMode } from '@/types/chart';
 
 export type DraftWaypoint = {
   /** Stable local key. */
@@ -21,7 +21,7 @@ export type DraftWaypoint = {
   metricLabel: string | null;
   metricTarget: number | null;
   metricBaseline: number | null;
-  suggestedMoves?: Array<{ title: string; rationale: string | null; cue?: string | null }>;
+  suggestedMoves?: Array<MoveGuidance & { title: string; rationale: string | null; cue?: string | null }>;
   /** Reached waypoints are history: shown, never editable or movable. */
   locked?: boolean;
   /** Set when a revision added, changed or dropped this waypoint. A removed one stays visible, struck through, until confirmed. */

@@ -276,6 +276,16 @@ describe('AskChartView', () => {
     expect(ready.onSend).toHaveBeenCalledTimes(1);
   });
 
+  it('collects multiple leverage chips in the composer for a single send', () => {
+    const ask = stub({messages:[msg({multiSelect:true})]}, {suggestions:['Some savings','Stable income','Family help']});
+    const {screen,onComposerChange}=view(ask,{composerValue:'Some savings'});
+    fireEvent.press(screen.getByLabelText('Stable income'));
+    expect(onComposerChange).toHaveBeenCalledWith('Some savings; Stable income');
+    expect(ask.send).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText('Some savings'));
+    expect(onComposerChange).toHaveBeenLastCalledWith('');
+  });
+
   it('suggestions send on one tap and disappear while an action is offered', () => {
     const ask = stub({}, { suggestions: ['Mostly myself', 'Body shop'] });
     const first = view(ask);

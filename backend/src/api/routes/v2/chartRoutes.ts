@@ -17,6 +17,7 @@ import {
   chartPlanLimiter,
   chartAdjustLimiter,
   chartPlanConcurrencyGuard,
+  freeChartPreviewDailyLimiter,
 } from '../../middleware/aiRateLimit';
 
 /**
@@ -309,15 +310,43 @@ async function writeUser(req: AuthRequest): Promise<string> {
 }
 
 /**
- * Creating a Chart (planning a route, revising a draft, saving it) is Pro. Opening and
- * working an existing Chart stays open to every account. Checked before `writeUser`
- * so a refused request leaves no trace.
+ * Saving/activating a new Chart is Pro. Generating a Route Preview (plan / draft adjust)
+ * stays open so free accounts can experience Ask Anchor and see their personalized route
+ * before committing on "Reveal my Chart". Checked before `writeUser` so a refused save
+ * leaves no trace.
  */
 async function requireChartCreationAccess(req: AuthRequest): Promise<void> {
   requireChartWriteEnabled();
   const access = await getMonetizationAccess(await getAuthenticatedUserId(req));
   if (!access.hasProAccess) {
     throw new AppError('Creating a Chart requires Anchor Pro', 403, 'CHART_PREMIUM_REQUIRED');
+  }
+}
+
+/**
+ * Lightweight per-user daily rate limit for free accounts previewing routes
+ * (`/chart/plan` and draft `/chart/plan/adjust`). Pro accounts bypass this daily cap;
+ * adjusting an existing saved Chart (`courseId` present) also bypasses it.
+ */
+async function enforceFreeChartPreviewDailyLimit(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (req.body && typeof req.body === 'object' && 'courseId' in req.body && req.body.courseId) {
+      next();
+      return;
+    }
+    const userId = await getAuthenticatedUserId(req);
+    const access = await getMonetizationAccess(userId);
+    if (access.hasProAccess) {
+      next();
+      return;
+    }
+    freeChartPreviewDailyLimiter(req, res, next);
+  } catch (error) {
+    next(error);
   }
 }
 
@@ -347,9 +376,9 @@ router.post(
   '/anchors/:anchorId/chart/plan',
   globalAiCeilingLimiter,
   chartPlanLimiter,
+  enforceFreeChartPreviewDailyLimit,
   chartPlanConcurrencyGuard,
   handle(async (req, res) => {
-    await requireChartCreationAccess(req);
     const userId = await writeUser(req);
     const body = validate(PlanSchema, req.body);
     const requestId =
@@ -375,10 +404,9 @@ router.post(
   '/anchors/:anchorId/chart/plan/adjust',
   globalAiCeilingLimiter,
   chartAdjustLimiter,
+  enforceFreeChartPreviewDailyLimit,
   handle(async (req, res) => {
     const body = validate(AdjustSchema, req.body);
-    // Revising a draft is part of creating; adjusting a saved Chart is not.
-    if (!body.courseId) await requireChartCreationAccess(req);
     const userId = await writeUser(req);
     const result = await chartPlannerService.adjust(userId, {
       anchorId: req.params.anchorId,

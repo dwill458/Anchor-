@@ -494,7 +494,7 @@ describe('V2ChartScreen — active Chart', () => {
     const screen = render(<V2ChartScreen />);
     await openFullSheet(screen);
     fireEvent.press(await screen.findByTestId('chart-help-forward'));
-    expect(mockNavigate).toHaveBeenCalledWith('V2ChartAsk', { anchorId: 'anchor-1', source: 'sheet' });
+    expect(mockNavigate).toHaveBeenCalledWith('V2ChartAsk', { anchorId: 'anchor-1', source: 'sheet', prompt: { targetMoveId: 'm1', text: 'Help me move forward' } });
   });
 
   it('without Vision: shows the destination with no stand-in image and no View Vision', async () => {
@@ -709,19 +709,16 @@ describe('V2ChartScreen — destination and errors', () => {
   });
 });
 
-describe('V2ChartScreen — free accounts view but do not create', () => {
+describe('V2ChartScreen — free accounts preview routes and gate on Reveal my Chart', () => {
   beforeEach(() => useSubscriptionStore.setState({ devOverrideEnabled: true, devTierOverride: 'free' }));
   afterEach(() => useSubscriptionStore.setState({ devOverrideEnabled: false, devTierOverride: 'pro' }));
 
-  it('opens the Chart paywall directly when a free account tries to create a Chart', async () => {
+  it('lets a free account enter Chart creation and preview a route instead of immediately redirecting to the paywall', async () => {
     serve({ chart: readModel(null), vision: null });
     const screen = render(<V2ChartScreen />);
-    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('V2Paywall', {
-      context: 'CHART',
-      resumeIntent: { type: 'open_chart', anchorId: 'anchor-1' },
-    }));
-    expect(screen.queryByTestId('chart-create-cta')).toBeNull();
-    expect(screen.queryByText('See Anchor Pro')).toBeNull();
+    expect(await screen.findByTestId('chart-create-cta')).toBeTruthy();
+    expect(mockReplace).not.toHaveBeenCalledWith('V2Paywall', expect.anything());
+    expect(mockNavigate).not.toHaveBeenCalledWith('V2Paywall', expect.anything());
   });
 
   it('still opens an existing Chart', async () => {

@@ -74,8 +74,6 @@ export function ChooseScene({
 }: ChooseSceneProps) {
   const { page, hold, sealU, flash, phase, activePage, panHandlers } = controller;
   const sealing = phase !== 'choosing';
-  const [styleLineY, setStyleLineY] = useState<number | null>(null);
-  const styleLabelFade = useAnimatedStyle(() => ({ opacity: 1 - Math.min(1, sealU.value * 4) }));
 
   const breathe = useSharedValue(0);
   const sheen = useSharedValue(0);
@@ -112,7 +110,6 @@ export function ChooseScene({
           key={form.id}
           index={index}
           form={form}
-          styleName={styleName}
           page={page}
           hold={hold}
           sealU={sealU}
@@ -120,18 +117,8 @@ export function ChooseScene({
           isActive={index === activePage}
           sheen={sheen}
           holdHint={holdHint}
-          onStyleLineLayout={index === 0 ? setStyleLineY : undefined}
         />
       ))}
-
-      {styleLineY !== null ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[{ position: 'absolute', left: 0, top: CARD.y + CARD.height + 26 + styleLineY, width: DESIGN_WIDTH }, styleLabelFade]}
-        >
-          <Text style={[styles.styleName, { marginTop: 0 }]}>{styleName}</Text>
-        </Animated.View>
-      ) : null}
 
       {/* Hold ring: breathes while idle, fills clockwise in gold as the hold fills. */}
       <HoldRing
@@ -155,7 +142,7 @@ export function ChooseScene({
           {...panHandlers}
           accessible
           accessibilityRole="adjustable"
-          accessibilityLabel={`${FORM_LABELS[activePage] ?? 'Form'}. Swipe to change. Hold to seal.`}
+          accessibilityLabel={`${FORM_LABELS[activePage] ?? 'Form'}${styleName ? `, ${styleName}` : ''}. Swipe to change. Hold to seal.`}
           accessibilityActions={[
             { name: 'increment', label: 'Next Form' },
             { name: 'decrement', label: 'Previous Form' },
@@ -184,7 +171,6 @@ export function ChooseScene({
 interface FormCardProps {
   index: number;
   form: GeneratedForm;
-  styleName: string;
   page: ChooseController['page'];
   hold: ChooseController['hold'];
   sealU: ChooseController['sealU'];
@@ -192,10 +178,9 @@ interface FormCardProps {
   isActive: boolean;
   sheen: SharedValue<number>;
   holdHint: 'idle' | 'holding';
-  onStyleLineLayout?: (y: number) => void;
 }
 
-function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive, sheen, holdHint, onStyleLineLayout }: FormCardProps) {
+function FormCard({ index, form, page, hold, sealU, sealing, isActive, sheen }: FormCardProps) {
   // DEFERRED: transform-only sealing card (polish brief F1). The contraction animates layout props
   // (left/top/width/height/borderRadius), but entirely on the UI thread: no JS work per frame now
   // that the seal clock runs there too. A transform-only version needs a non-uniform clip (a Skia
@@ -211,7 +196,8 @@ function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive
         top: CARD.y,
         width: CARD.width,
         height: CARD.height,
-        borderRadius: CARD.radius,
+        // The same circle the sealed medallion shows: what is visible here is exactly what is kept.
+        borderRadius: CARD.width / 2,
         opacity: 1,
         transform: [{ scale: 1 + 0.025 * hold.value }],
       };
@@ -223,7 +209,7 @@ function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive
         top: CARD.y,
         width: CARD.width,
         height: CARD.height,
-        borderRadius: CARD.radius,
+        borderRadius: CARD.width / 2,
         opacity: 1 - Math.min(1, sealU.value * 4),
         transform: [{ scale: 1 }],
       };
@@ -235,7 +221,8 @@ function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive
       top: shape.centerY - shape.height / 2,
       width: shape.width,
       height: shape.height,
-      borderRadius: shape.radius,
+      // Card and medallion are both squares, so a half-width radius keeps one unbroken circle.
+      borderRadius: shape.width / 2,
       opacity: 1,
       transform: [{ scale: sealPress(sealU.value) * sealPulse(sealU.value) }],
     };
@@ -290,14 +277,9 @@ function FormCard({ index, form, styleName, page, hold, sealU, sealing, isActive
       </Animated.View>
     </Animated.View>
     <Animated.View style={[styles.labels, labels]} pointerEvents="none">
+      {/* One label per card, centred on the card's own axis and travelling with it. The style was
+          already chosen on the previous beat, so it is not repeated under both Forms. */}
       <Text style={styles.formLabel}>{FORM_LABELS[index].toUpperCase()}</Text>
-      {/* DEFERRED: duplicate per-card style labels; retain their measured spacing for the hint. */}
-      <Text
-        style={[styles.styleName, { opacity: 0 }]}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        onLayout={onStyleLineLayout ? (event) => onStyleLineLayout(event.nativeEvent.layout.y) : undefined}
-      >{styleName}</Text>
     </Animated.View>
     </>
   );
@@ -474,6 +456,7 @@ function HoldToSealPill({
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: 1 - Math.min(1, sealU.value * 5),
   }));
+  const [pillWidth, setPillWidth] = useState(0);
   const fillStyle = useAnimatedStyle(() => ({
     width: `${Math.max(0, Math.min(1, hold.value)) * 100}%`,
   }));
@@ -488,16 +471,41 @@ function HoldToSealPill({
         onPressIn={onPressIn}
         onPressOut={onPressOut}
         style={styles.holdPill}
+        onLayout={(event) => setPillWidth(event.nativeEvent.layout.width)}
       >
-        <Animated.View style={[styles.holdPillFill, fillStyle]} pointerEvents="none" />
         <View style={styles.holdPillContent} pointerEvents="none">
-          <View style={styles.holdPillIconOuter}>
-            <View style={styles.holdPillIconInner} />
-          </View>
-          <Text style={styles.holdPillText}>Hold to seal Anchor</Text>
+          <HoldPillLabel tone="light" />
         </View>
+        {/* The gold fill carries its own navy copy of the label, clipped to the fill, so every
+            letter flips from cream to navy exactly as the gold passes under it. */}
+        <Animated.View style={[styles.holdPillFill, fillStyle]} pointerEvents="none">
+          {pillWidth > 0 ? (
+            <View style={[styles.holdPillContent, styles.holdPillContentOnFill, { width: pillWidth }]}>
+              <HoldPillLabel tone="dark" />
+            </View>
+          ) : null}
+        </Animated.View>
       </Pressable>
     </Animated.View>
+  );
+}
+
+/** Hold-pill navy: matches the app's ink, so the label reads crisply on the warm-gold fill. */
+const HOLD_PILL_INK = '#0F1419';
+
+function HoldPillLabel({ tone }: { tone: 'light' | 'dark' }) {
+  const ink = tone === 'dark' ? HOLD_PILL_INK : 'rgba(247, 244, 238, 0.85)';
+  return (
+    <View
+      style={styles.holdPillLabelRow}
+      accessibilityElementsHidden={tone === 'dark'}
+      importantForAccessibility={tone === 'dark' ? 'no-hide-descendants' : 'auto'}
+    >
+      <View style={[styles.holdPillIconOuter, { borderColor: ink }]}>
+        <View style={[styles.holdPillIconInner, { borderColor: ink }]} />
+      </View>
+      <Text style={[styles.holdPillText, tone === 'dark' && { color: HOLD_PILL_INK }]}>Hold to seal Anchor</Text>
+    </View>
   );
 }
 
@@ -516,14 +524,6 @@ const styles = StyleSheet.create({
     letterSpacing: 3,
     color: colors.creation.ink,
     opacity: 0.9,
-  },
-  styleName: {
-    marginTop: 8,
-    textAlign: 'center',
-    fontFamily: 'Figtree-Regular',
-    fontSize: 13,
-    color: colors.creation.ink,
-    opacity: 0.7,
   },
   hint: {
     marginTop: 22,
@@ -610,8 +610,19 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     backgroundColor: '#C9A978',
+    overflow: 'hidden',
   },
   holdPillContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  holdPillContentOnFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+  },
+  holdPillLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

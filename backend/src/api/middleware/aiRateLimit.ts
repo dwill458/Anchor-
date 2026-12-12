@@ -165,6 +165,19 @@ export const chartAdjustLimiter = createAiRateLimiter({
   message: 'Chart route adjustment limit reached. Please try again shortly.',
 });
 
+// 2a. Free-account daily ceiling for Route Preview (/chart/plan & draft /chart/plan/adjust):
+// Prevents free accounts from spamming LLM route calls while letting them preview real routes.
+// Prod: 5 per 24 hours per user | Dev allowlist: 100 per 24 hours
+export const freeChartPreviewDailyLimiter = createAiRateLimiter({
+  feature: 'chart',
+  windowMs: 24 * 60 * 60 * 1000,
+  prodLimit: 5,
+  devLimit: 100,
+  keyPrefix: 'rl:ai:chart_free_daily:',
+  message:
+    "You've reached today's free Route Preview limit. Upgrade to Anchor Pro for unlimited route planning, or try again tomorrow.",
+});
+
 // 2b. Ask Chart conversation turns (short, frequent, cheaper than a route plan):
 // Prod: 40 per 10 minutes | Dev: 200 per 10 minutes
 export const chartAskLimiter = createAiRateLimiter({

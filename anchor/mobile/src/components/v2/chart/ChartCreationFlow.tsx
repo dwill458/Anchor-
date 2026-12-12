@@ -59,6 +59,7 @@ import { ChartCreationAsk, type AskPlanSource } from './ask/ChartCreationAsk';
 import type { AskPlanInput } from '@/services/v2/askChartApi';
 import type { DraftWaypoint } from './ChartRouteEditor';
 import { CHART_EASING, CHART_INTRO_TIMING, CHART_TRANSITION_TIMING as TT, chartTiming } from './chartMotion';
+import { useChartCreationDraftStore } from '@/stores/v2/chartCreationDraftStore';
 
 export type ChartCreationVision = {
   imageUrl: string | null;
@@ -81,6 +82,8 @@ type Props = {
   anchorId: string;
   identity: ChartIdentity;
   anchorArt: ChartAnchorArt | null;
+  /** Real Thread Strength value for the Home-identical Skia aura in Ask Anchor. */
+  threadStrength?: number | null;
   vision: ChartCreationVision | null;
   reducedMotion: boolean;
   onBack: () => void;
@@ -88,7 +91,9 @@ type Props = {
   /** Persisted Chart; the caller publishes it to the shared cache. */
   onCreated: (chart: CourseDetail) => void;
   onExplore: () => void;
-  /** Creating a Chart is Pro; opens the paywall when the server refuses a free account. */
+  /** Whether the user currently has Pro entitlement to commit/activate a Chart on Reveal. */
+  canCommitChart?: boolean;
+  /** Creating/activating a Chart is Pro; opens the paywall on Reveal my Chart. */
   onPremiumRequired?: () => void;
   /** Open at a given phase with a given proposal (fixture previews and tests). */
   initialPhase?: Phase;
@@ -200,14 +205,16 @@ export function ChartCreationFlow({
   anchorId,
   identity,
   anchorArt,
+  threadStrength = null,
   vision,
   reducedMotion,
   onBack,
   onOpenVision,
   onCreated,
   onExplore,
+  canCommitChart = true,
   onPremiumRequired,
-  initialPhase = 'intro',
+  initialPhase,
   initialProposal = null,
   api = chartV2Api,
   introReplayMode,
@@ -216,7 +223,13 @@ export function ChartCreationFlow({
 }: Props) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [phase, setPhase] = useState<Phase>(initialPhase);
+  const savedDraft = useMemo(() => {
+    if (initialPhase || initialProposal) return null;
+    return useChartCreationDraftStore.getState().drafts[anchorId] ?? null;
+  }, [anchorId, initialPhase, initialProposal]);
+  const resolvedInitialPhase: Phase = initialPhase ?? (savedDraft?.phase === 'review' && savedDraft.draft.length > 0 ? 'review' : 'intro');
+  const resolvedInitialProposal = initialProposal ?? savedDraft?.proposal ?? null;
+  const [phase, setPhase] = useState<Phase>(resolvedInitialPhase);
   const introMountedAt = useRef(Date.now());
   const markIntro = useCallback((mark: string) => {
     if (__DEV__) console.info('[Chart entrance timing]', JSON.stringify({ mark, ms: Date.now() - introMountedAt.current }));
@@ -244,40 +257,40 @@ export function ChartCreationFlow({
   }, [phase, introCoverExpired]);
   // The cover (and the held paper) shows until the art and the surface are ready, but never past the cap.
   const introCoverHeld = !introCoverExpired && (introViewportWidth === null || introPreparation?.width !== introViewportWidth || introSurfaceWidth !== introViewportWidth);
-  const [startingContext, setStartingContext] = useState('');
-  const [actualStartingPoint, setActualStartingPoint] = useState('');
+  const [startingContext, setStartingContext] = useState(savedDraft?.startingContext ?? '');
+  const [actualStartingPoint, setActualStartingPoint] = useState(savedDraft?.actualStartingPoint ?? '');
   // The conversation stays mounted once opened, so going back from the review returns to the same conversation.
-  const [askMounted, setAskMounted] = useState(false);
+  const [askMounted, setAskMounted] = useState(resolvedInitialPhase === 'ask' || resolvedInitialPhase === 'review');
   const [askDeparting, setAskDeparting] = useState(false);
   const lastPlan = useRef<AskPlanInput | null>(null);
   // 1 = the opening is fully shown; it fades out as the conversation fades in.
-  const introOpacity = useSharedValue(1);
-  const askIn = useSharedValue(0);
-  const [proposal, setProposal] = useState<ChartProposal | null>(initialProposal);
+  const introOpacity = useSharedValue(resolvedInitialPhase === 'intro' ? 1 : 0);
+  const askIn = useSharedValue(resolvedInitialPhase === 'ask' ? 1 : 0);
+  const [proposal, setProposal] = useState<ChartProposal | null>(resolvedInitialProposal);
   const reviewEnteredKeys = useRef(new Set<string>());
   const reviewEnteredProposals = useRef(new Set<string | number>());
   const [reviewProposalKey, setReviewProposalKey] = useState(0);
   const reviewTracked = useRef<number | null>(null);
   const nextMoveEdited = useRef(false);
-  const [draft, setDraft] = useState<DraftWaypoint[]>(() => (initialProposal ? toDraft(initialProposal) : []));
-  const [oneMove, setOneMove] = useState(initialProposal?.suggestedOneMove?.title ?? '');
-  const [destination, setDestination] = useState(initialProposal?.destination ?? '');
-  const [needsNaming, setNeedsNaming] = useState(false);
-  const [revised, setRevised] = useState(false);
+  const [draft, setDraft] = useState<DraftWaypoint[]>(() => (savedDraft?.draft?.length ? savedDraft.draft : resolvedInitialProposal ? toDraft(resolvedInitialProposal) : []));
+  const [oneMove, setOneMove] = useState(savedDraft?.oneMove ?? resolvedInitialProposal?.suggestedOneMove?.title ?? '');
+  const [destination, setDestination] = useState(savedDraft?.destination ?? resolvedInitialProposal?.destination ?? '');
+  const [needsNaming, setNeedsNaming] = useState(savedDraft?.needsNaming ?? false);
+  const [revised, setRevised] = useState(savedDraft?.revised ?? false);
   const [error, setError] = useState<ChartRequestError | null>(null);
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [generationMarkers, setGenerationMarkers] = useState<ChartMarker[] | null>(() =>
-    initialProposal ? markersFor(toDraft(initialProposal)) : null
+    savedDraft?.draft?.length ? markersFor(savedDraft.draft) : resolvedInitialProposal ? markersFor(toDraft(resolvedInitialProposal)) : null
   );
   // A new mapping attempt remounts the map; review, adjust and reveal keep it.
   const [mappingKey, setMappingKey] = useState(0);
   const [stageSize, setStageSize] = useState({ height: 0, pageY: 0 });
   // DEFERRED: const [heroHeight, setHeroHeight] = useState(0);
   // DEFERRED: const [introArea, setIntroArea] = useState({ width: 0, height: 0 });
-  const [panelMounted, setPanelMounted] = useState(initialPhase === 'review' || initialPhase === 'adjusting');
+  const [panelMounted, setPanelMounted] = useState(resolvedInitialPhase === 'review' || resolvedInitialPhase === 'adjusting');
   const [exploring, setExploring] = useState(false);
   // One key per creation attempt, so a retried submit cannot create two Charts.
   const createKey = useRef(freshKey(`chart-create:${anchorId}`));
@@ -286,8 +299,8 @@ export function ChartCreationFlow({
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   // Review panel: 0 = risen over the map, 1 = below the screen.
-  const panelOffset = useSharedValue(initialPhase === 'review' || initialPhase === 'adjusting' ? 0 : 1);
-  const ctaOpacity = useSharedValue(initialPhase === 'revealed' ? 1 : 0);
+  const panelOffset = useSharedValue(resolvedInitialPhase === 'review' || resolvedInitialPhase === 'adjusting' ? 0 : 1);
+  const ctaOpacity = useSharedValue(resolvedInitialPhase === 'revealed' ? 1 : 0);
   const explore = useSharedValue(0);
   const exploreDelta = useSharedValue(0);
 
@@ -353,11 +366,25 @@ export function ChartCreationFlow({
       reviewEnteredKeys.current.clear();
       setReviewProposalKey(key => key + 1);
       nextMoveEdited.current = false;
+      const nextDraft = toDraft(next);
       setProposal(next);
-      setDraft(toDraft(next));
+      setDraft(nextDraft);
       setDestination(next.destination);
       setOneMove(next.suggestedOneMove?.title ?? '');
       setNeedsNaming(next.generation.needsNaming);
+      useChartCreationDraftStore.getState().saveDraft({
+        anchorId,
+        phase: 'review',
+        startingContext,
+        actualStartingPoint,
+        proposal: next,
+        draft: nextDraft,
+        oneMove: next.suggestedOneMove?.title ?? '',
+        destination: next.destination,
+        needsNaming: next.generation.needsNaming,
+        revised: false,
+        updatedAt: Date.now(),
+      });
       trackChart('chart_generation_succeeded', {
         source: next.generation.source,
         fallbackUsed: next.generation.fallbackUsed,
@@ -521,6 +548,24 @@ export function ChartCreationFlow({
   const save = async () => {
     const waypoints = draft.filter((waypoint) => waypoint.title.trim());
     if (waypoints.length === 0) return;
+    // Persist the Route Preview draft before gating or saving so dismissing the paywall never wipes user work.
+    useChartCreationDraftStore.getState().saveDraft({
+      anchorId,
+      phase: 'review',
+      startingContext,
+      actualStartingPoint,
+      proposal,
+      draft,
+      oneMove,
+      destination,
+      needsNaming,
+      revised,
+      updatedAt: Date.now(),
+    });
+    if (!canCommitChart && onPremiumRequired) {
+      onPremiumRequired();
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
@@ -543,7 +588,7 @@ export function ChartCreationFlow({
           metricBaseline: waypoint.metricBaseline,
           suggestedMoves: waypoint.suggestedMoves,
         })),
-        oneMove: oneMove.trim() ? { title: oneMove.trim(), rationale: proposal?.suggestedOneMove?.rationale ?? null, cue: proposal?.suggestedOneMove?.cue ?? null } : null,
+        oneMove: oneMove.trim() ? { ...proposal?.suggestedOneMove, title: oneMove.trim(), rationale: proposal?.suggestedOneMove?.rationale ?? null, cue: proposal?.suggestedOneMove?.cue ?? null } : null,
       });
       trackChart('chart_route_reviewed', {
         waypointCount: waypoints.length,
@@ -557,6 +602,7 @@ export function ChartCreationFlow({
         hasVision,
         hasOneMove: Boolean(oneMove.trim()),
       });
+      useChartCreationDraftStore.getState().clearDraft(anchorId);
       onCreated(chart);
       // PLAN → MAP: the review surface falls away; the map it was resting on becomes the Chart.
       // "Looks right" is the confirmation; the First Waypoint reveal is the payoff, and it flows straight into the Chart.
@@ -761,6 +807,8 @@ export function ChartCreationFlow({
             anchorId={anchorId}
             identity={identity}
             anchorArt={anchorArt}
+            threadStrength={threadStrength}
+            vision={vision}
             reducedMotion={reducedMotion}
             onBack={goBack}
             onPlan={requestPlan}
@@ -869,6 +917,7 @@ export function ChartCreationFlow({
                 saveError={saveError}
                 saving={saving}
                 canConfirm={namedCount > 0 && (!needsNaming || namedCount >= draft.length)}
+                onBack={goBack}
                 onAdjust={() => setPhase('adjusting')}
                 onConfirm={() => void save()}
                 topInset={insets.top}

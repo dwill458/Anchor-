@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pencil } from 'lucide-react-native';
-import { Platform, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ArrowLeft, Clock, Pencil } from 'lucide-react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BlurView } from 'expo-blur';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { ChartKeyboardFrame } from './ChartKeyboardFrame';
 import { ChartEyebrow } from './ChartChrome';
@@ -33,6 +35,7 @@ type Props = {
   saveError?: string | null;
   saving: boolean;
   canConfirm: boolean;
+  onBack?: () => void;
   onAdjust: () => void;
   onConfirm: () => void;
   topInset: number;
@@ -44,6 +47,9 @@ type Props = {
 };
 
 const ROUTE_GOLD = '#B99855';
+const BERRY = '#C83E74';
+const CREAM_FROST = 'rgba(246, 242, 235, 0.96)';
+
 /** A direction cue only. The real etched landscape belongs to the reveal. */
 export function ChartDestinationCard({ destination, compact = false }: { destination: string; compact?: boolean }) {
   return (
@@ -61,6 +67,14 @@ export function ChartDestinationCard({ destination, compact = false }: { destina
   );
 }
 
+function splitWaypointMoves(waypoint: DraftWaypoint) {
+  const moves = waypoint.suggestedMoves ?? [];
+  if (moves.length === 0) return { requiredMove: null, optionalMoves: [] as typeof moves };
+  const primary = moves.find((m) => m.isPrimary) ?? moves.find((m) => m.isPrimary == null) ?? moves[0];
+  const optional = moves.filter((m) => m !== primary);
+  return { requiredMove: primary, optionalMoves: optional };
+}
+
 export function ChartCourseReviewScreen({
   mode = 'view',
   canEditRoute,
@@ -75,6 +89,7 @@ export function ChartCourseReviewScreen({
   saveError,
   saving,
   canConfirm,
+  onBack,
   onAdjust,
   onConfirm,
   topInset,
@@ -84,12 +99,14 @@ export function ChartCourseReviewScreen({
   proposalKey = 0,
   enteredProposals,
 }: Props) {
+  const insets = useSafeAreaInsets();
   const systemReducedMotion = useV2ReduceMotion();
   const reducedMotion = motionOverride ?? systemReducedMotion;
   const { fontScale } = useWindowDimensions();
   const largeType = fontScale >= 1.3;
   const isEdit = mode === 'edit';
   const editable = canEditRoute ?? isEdit;
+  const effectiveTopInset = isEdit ? topInset : Math.max(topInset, insets.top);
   // The next-move card sits on the active waypoint: the first one that is neither reached nor being removed.
   const firstNamedIndex = waypoints.findIndex((waypoint) => waypoint.title.trim() && !waypoint.locked && waypoint.change !== 'removed');
   const liveCount = waypoints.filter((waypoint) => waypoint.change !== 'removed').length;
@@ -99,14 +116,53 @@ export function ChartCourseReviewScreen({
   const playArrival = useMemo(() => !proposals.current.has(proposalKey), [proposalKey, proposals]);
   useEffect(() => { proposals.current.add(proposalKey); }, [proposalKey, proposals]);
   const introArrival = useMemo(() => reducedMotion || !playArrival ? undefined : FadeIn.duration(220).delay(arrival).reduceMotion(ReduceMotion.Never), [arrival, playArrival, reducedMotion, proposalKey]);
-  const destinationArrival = useMemo(() => reducedMotion || !playArrival ? undefined : FadeIn.duration(220).delay(arrival + 220).reduceMotion(ReduceMotion.Never), [arrival, playArrival, reducedMotion, proposalKey]);
 
   return (
     <View style={styles.screen} testID={testID}>
+      {/* Sticky safe-area frosted cream header so destination never collides with status bar on scroll */}
+      {!isEdit ? (
+        <View
+          style={[styles.stickyHeader, { paddingTop: effectiveTopInset + spacing[2] }]}
+          testID="chart-review-sticky-header"
+        >
+          {Platform.OS === 'ios' ? (
+            <BlurView intensity={24} tint="light" style={StyleSheet.absoluteFill} pointerEvents="none" />
+          ) : null}
+          <View style={styles.stickyHeaderRow}>
+            <View style={styles.stickyHeaderSide}>
+              {onBack ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Back"
+                  onPress={onBack}
+                  hitSlop={10}
+                  style={styles.backButton}
+                  testID="chart-review-back"
+                >
+                  <ArrowLeft size={21} color={colors.text.primary} />
+                </Pressable>
+              ) : null}
+            </View>
+            <Text
+              accessibilityRole="header"
+              style={styles.stickyTitle}
+              numberOfLines={2}
+              testID="chart-review-destination"
+            >
+              {destination}
+            </Text>
+            <View style={styles.stickyHeaderSide} />
+          </View>
+        </View>
+      ) : null}
+
       <ChartKeyboardFrame
         resetKey={proposalKey}
         nativeKeyboardFallback
-        contentContainerStyle={[styles.scrollContent, { paddingTop: topInset + spacing[2] }]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingTop: isEdit ? effectiveTopInset + spacing[2] : spacing[4] },
+        ]}
         restingBottom={spacing[3]}
         footer={(
           <View style={[styles.actions, largeType && styles.actionsWrap]}>
@@ -120,26 +176,62 @@ export function ChartCourseReviewScreen({
         )}
         footerStyle={styles.footer}
       >
-        <Text accessibilityRole="header" style={styles.headline}>{(isEdit ? CHART_COPY.adjust.review : CHART_COPY.review.headline).replace(/[’]/g, "'")}</Text>
-        <Animated.View key={`intro-${proposalKey}`} entering={introArrival}>
-          <Text style={styles.intro}>{isEdit ? CHART_COPY.adjust.reviewSupport : needsNaming ? CHART_COPY.review.outline : `We found ${liveCount} meaningful waypoint${liveCount === 1 ? '' : 's'} for this destination. Keep what fits. Change what doesn't.`}</Text>
-        </Animated.View>
-        <Animated.View key={`destination-${proposalKey}`} entering={destinationArrival}>
-          <ChartDestinationCard destination={destination} compact />
-        </Animated.View>
+        {isEdit ? (
+          <>
+            <Text accessibilityRole="header" style={styles.headline}>{CHART_COPY.adjust.review.replace(/[’]/g, "'")}</Text>
+            <Animated.View key={`intro-${proposalKey}`} entering={introArrival}>
+              <Text style={styles.intro}>{CHART_COPY.adjust.reviewSupport}</Text>
+            </Animated.View>
+            <ChartDestinationCard destination={destination} compact />
+          </>
+        ) : needsNaming ? (
+          <Animated.View key={`intro-${proposalKey}`} entering={introArrival}>
+            <Text style={styles.intro}>{CHART_COPY.review.outline}</Text>
+          </Animated.View>
+        ) : null}
 
-        {/* DEFERRED: the top one-move card is folded into the first waypoint row (Oct 2026). */}
-
-        <View style={styles.routeSection}>
+        <View style={[styles.routeSection, !isEdit && styles.routeSectionTop]}>
           <View style={styles.routeHeader}>
             <ChartEyebrow tone="cream">YOUR ROUTE</ChartEyebrow>
             <View style={styles.routeCount} testID="chart-review-count"><Text style={styles.routeCountText}>{`${liveCount} waypoint${liveCount === 1 ? '' : 's'}`}</Text></View>
           </View>
           {guidance ? <Text style={styles.guidance}>{guidance}</Text> : null}
-          <ChartRouteEditor key={proposalKey} waypoints={waypoints} onChange={onWaypointsChange} onEdit={onEdit} showRail editable={editable} testID="chart-route-editor" reducedMotion={reducedMotion} entranceDelayMs={arrival + 440} enteredKeys={enteredWaypointKeys}
-            renderRowExtra={(_, index) => index === firstNamedIndex ? (
-              <OneMoveBlock oneMove={oneMove} onOneMoveChange={onOneMoveChange} waypointNumber={index + 1} waypointTitle={waypoints[index].title} />
-            ) : null}
+          <ChartRouteEditor
+            key={proposalKey}
+            waypoints={waypoints}
+            onChange={onWaypointsChange}
+            onEdit={onEdit}
+            showRail
+            editable={editable}
+            testID="chart-route-editor"
+            reducedMotion={reducedMotion}
+            entranceDelayMs={arrival + 440}
+            enteredKeys={enteredWaypointKeys}
+            renderRowExtra={(waypoint, index) => {
+              const { requiredMove, optionalMoves } = splitWaypointMoves(waypoint);
+              if (index === firstNamedIndex) {
+                return (
+                  <OneMoveBlock
+                    oneMove={oneMove}
+                    onOneMoveChange={onOneMoveChange}
+                    waypointNumber={index + 1}
+                    waypointTitle={waypoint.title}
+                    estimatedMinutes={requiredMove?.estimatedMinutes}
+                    optionalMoves={optionalMoves}
+                  />
+                );
+              }
+              if (requiredMove || optionalMoves.length > 0) {
+                return (
+                  <WaypointMovesPreview
+                    requiredMove={requiredMove}
+                    optionalMoves={optionalMoves}
+                    index={index}
+                  />
+                );
+              }
+              return null;
+            }}
           />
           {isEdit ? <Text style={styles.protectedNote} testID="chart-review-protected">{CHART_COPY.adjust.protected}</Text> : null}
           {saveError ? <Text style={styles.saveError} accessibilityLiveRegion="polite">{saveError}</Text> : null}
@@ -149,45 +241,138 @@ export function ChartCourseReviewScreen({
   );
 }
 
-function OneMoveBlock({oneMove,onOneMoveChange,waypointNumber,waypointTitle}:Pick<Props,'oneMove'|'onOneMoveChange'> & {waypointNumber:number;waypointTitle:string}) {
-  const [moveHeight,setMoveHeight]=useState(48);
-  return <View style={styles.oneMoveCard} testID="chart-review-one-move-card">
-          <View style={styles.oneMoveHeader}>
-            <View style={styles.oneMoveLabel}>
-              <Text style={styles.sparkle}>✦</Text>
-              <Text style={styles.oneMoveEyebrow}>YOUR NEXT MOVE</Text>
-            </View>
-            <View style={styles.oneMoveFor}>
-              <Text style={styles.oneMoveForText}>FOR WAYPOINT {waypointNumber}</Text>
-            </View>
+function MinutesPill({ minutes }: { minutes?: number }) {
+  if (!minutes || !Number.isFinite(minutes) || minutes <= 0) return null;
+  return (
+    <View style={styles.minutesPill}>
+      <Clock size={12} color={colors.text.secondary} />
+      <Text style={styles.minutesText}>{`${Math.round(minutes)} min`}</Text>
+    </View>
+  );
+}
+
+function OptionalMovesSection({ optionalMoves }: { optionalMoves: NonNullable<DraftWaypoint['suggestedMoves']> }) {
+  if (optionalMoves.length === 0) return null;
+  return (
+    <View style={styles.optionalWrap}>
+      <View style={styles.moveDivider} />
+      <Text style={styles.optionalLabel}>OPTIONAL MOVES</Text>
+      {optionalMoves.map((move, idx) => (
+        <View key={`${move.title}-${idx}`} style={styles.optionalRow}>
+          <Text style={styles.optionalSpark}>✦</Text>
+          <Text style={styles.optionalTitle}>{move.title}</Text>
+          <MinutesPill minutes={move.estimatedMinutes} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function WaypointMovesPreview({
+  requiredMove,
+  optionalMoves,
+  index,
+}: {
+  requiredMove: NonNullable<DraftWaypoint['suggestedMoves']>[number] | null;
+  optionalMoves: NonNullable<DraftWaypoint['suggestedMoves']>;
+  index: number;
+}) {
+  return (
+    <View style={styles.previewCard} testID={`chart-review-waypoint-moves-${index}`}>
+      {requiredMove ? (
+        <>
+          <View style={styles.previewHeader}>
+            <Text style={styles.requiredEyebrow}>REQUIRED MOVE</Text>
+            <MinutesPill minutes={requiredMove.estimatedMinutes} />
           </View>
-          <Text style={styles.oneMoveExplainer}>{CHART_COPY.review.oneMoveFor(waypointTitle)}</Text>
-          <View style={styles.oneMoveRow}>
-            <TextInput
-              value={oneMove}
-              onChangeText={onOneMoveChange}
-              placeholder={CHART_COPY.active.noMove}
-              placeholderTextColor={colors.text.tertiary}
-              maxLength={120}
-              multiline
-              scrollEnabled={false}
-              blurOnSubmit={false}
-              textAlignVertical="top"
-              onContentSizeChange={(event) => {
-                const nextHeight=Math.ceil(event.nativeEvent.contentSize.height);
-                if (Number.isFinite(nextHeight) && nextHeight>0) setMoveHeight(Math.max(48,nextHeight));
-              }}
-              accessibilityLabel="Your first move"
-              style={[styles.oneMoveInput, Platform.OS === 'android' && styles.androidOneMoveInput, { height: moveHeight }]}
-              testID="chart-review-one-move"
-            />
-            <Pencil size={17} color={colors.text.secondary} style={styles.pencil} />
-          </View>
-        </View>;
+          <Text style={styles.requiredMoveTitle}>{requiredMove.title}</Text>
+        </>
+      ) : null}
+      <OptionalMovesSection optionalMoves={optionalMoves} />
+    </View>
+  );
+}
+
+function OneMoveBlock({
+  oneMove,
+  onOneMoveChange,
+  estimatedMinutes,
+  optionalMoves,
+}: Pick<Props, 'oneMove' | 'onOneMoveChange'> & {
+  waypointNumber: number;
+  waypointTitle: string;
+  estimatedMinutes?: number;
+  optionalMoves: NonNullable<DraftWaypoint['suggestedMoves']>;
+}) {
+  const [moveHeight, setMoveHeight] = useState(44);
+  return (
+    <View style={styles.oneMoveCard} testID="chart-review-one-move-card">
+      <View style={styles.previewHeader}>
+        <Text style={styles.requiredEyebrow}>REQUIRED MOVE</Text>
+        <MinutesPill minutes={estimatedMinutes} />
+      </View>
+      <View style={styles.oneMoveRow}>
+        <TextInput
+          value={oneMove}
+          onChangeText={onOneMoveChange}
+          placeholder={CHART_COPY.active.noMove}
+          placeholderTextColor={colors.text.tertiary}
+          maxLength={120}
+          multiline
+          scrollEnabled={false}
+          blurOnSubmit={false}
+          textAlignVertical="top"
+          onContentSizeChange={(event) => {
+            const nextHeight = Math.ceil(event.nativeEvent.contentSize.height);
+            if (Number.isFinite(nextHeight) && nextHeight > 0) setMoveHeight(Math.max(44, nextHeight));
+          }}
+          accessibilityLabel="Your first move"
+          style={[styles.oneMoveInput, Platform.OS === 'android' && styles.androidOneMoveInput, { height: moveHeight }]}
+          testID="chart-review-one-move"
+        />
+        <Pencil size={16} color={colors.text.secondary} style={styles.pencil} />
+      </View>
+      <OptionalMovesSection optionalMoves={optionalMoves} />
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.canvas },
+  stickyHeader: {
+    backgroundColor: CREAM_FROST,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#E2DCD1',
+    paddingHorizontal: spacing[4],
+    paddingBottom: spacing[3],
+    zIndex: 10,
+    overflow: 'hidden',
+  },
+  stickyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  stickyHeaderSide: {
+    width: 40,
+    minHeight: 40,
+    justifyContent: 'center',
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  stickyTitle: {
+    flex: 1,
+    fontFamily: CHART_MAP_TOKENS.serif,
+    fontSize: 20,
+    lineHeight: 24,
+    color: colors.text.primary,
+    textAlign: 'center',
+  },
   scrollContent: { paddingHorizontal: spacing[5], paddingBottom: spacing[4], gap: spacing[3] },
   headline: { ...typography.displayMedium, fontFamily: CHART_MAP_TOKENS.serif, fontSize: 34, lineHeight: 39, color: colors.text.primary },
   intro: { ...typography.bodyLG, lineHeight: 25, color: colors.text.secondary },
@@ -196,19 +381,95 @@ const styles = StyleSheet.create({
   destinationText: { ...typography.headingSM, fontFamily: CHART_MAP_TOKENS.serif, fontSize: 21, lineHeight: 27, color: colors.text.primary, flexShrink: 1 },
   destinationCompact: { padding: 0, borderWidth: 0, borderRadius: 0, backgroundColor: 'transparent' },
   destinationTextCompact: { fontSize: 19, lineHeight: 25 },
-  oneMoveCard: { padding: spacing[3], gap: spacing[3], borderRadius: radii.xl, backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border.default },
-  oneMoveHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing[2] },
-  oneMoveLabel: { flexDirection: 'row', alignItems: 'center', gap: spacing[2], flexBasis: 190, flexGrow: 1, flexShrink: 1 },
-  oneMoveEyebrow: { ...typography.labelSM, letterSpacing: 1.1, color: colors.text.secondary, flexShrink: 1 },
-  sparkle: { fontSize: 20, color: colors.semantic.warning },
-  oneMoveFor: { maxWidth: '100%', paddingHorizontal: spacing[2], paddingVertical: 4, borderRadius: radii.pill, backgroundColor: colors.grouped },
-  oneMoveForText: { ...typography.labelSM, color: colors.text.secondary, flexShrink: 0 },
-  oneMoveExplainer: { ...typography.bodyMD, lineHeight: 23, color: colors.text.secondary },
-  oneMoveRow: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing[2], borderWidth: 1, borderColor: colors.border.default, borderRadius: radii.md, paddingHorizontal: spacing[3], paddingVertical: spacing[3], backgroundColor: colors.canvas },
-  oneMoveInput: { flex: 1, ...typography.bodyLG, lineHeight: 25, color: colors.text.primary, minHeight: 48, padding: 0, margin: 0 },
+  previewCard: {
+    padding: spacing[3],
+    gap: spacing[2],
+    borderRadius: radii.lg,
+    backgroundColor: '#FFFCF7',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.default,
+  },
+  oneMoveCard: {
+    padding: spacing[3],
+    gap: spacing[2],
+    borderRadius: radii.xl,
+    backgroundColor: '#FFFCF7',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.default,
+  },
+  previewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  requiredEyebrow: {
+    fontFamily: CHART_MAP_TOKENS.sansStrong,
+    fontSize: 10.5,
+    lineHeight: 15,
+    letterSpacing: 1.4,
+    textTransform: 'uppercase',
+    color: BERRY,
+  },
+  requiredMoveTitle: {
+    ...typography.bodyMD,
+    fontWeight: '600',
+    lineHeight: 21,
+    color: colors.text.primary,
+  },
+  minutesPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.grouped,
+  },
+  minutesText: {
+    fontFamily: CHART_MAP_TOKENS.sansStrong,
+    fontSize: 11.5,
+    lineHeight: 15,
+    color: colors.text.secondary,
+  },
+  moveDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border.default,
+    marginVertical: spacing[1],
+  },
+  optionalWrap: {
+    gap: 6,
+  },
+  optionalLabel: {
+    fontFamily: CHART_MAP_TOKENS.sansStrong,
+    fontSize: 10,
+    lineHeight: 14,
+    letterSpacing: 1.3,
+    textTransform: 'uppercase',
+    color: colors.text.secondary,
+  },
+  optionalRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  optionalSpark: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: BERRY,
+  },
+  optionalTitle: {
+    flex: 1,
+    ...typography.bodySM,
+    lineHeight: 19,
+    color: colors.text.primary,
+  },
+  oneMoveRow: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing[2], borderWidth: 1, borderColor: colors.border.default, borderRadius: radii.md, paddingHorizontal: spacing[3], paddingVertical: spacing[2], backgroundColor: colors.canvas },
+  oneMoveInput: { flex: 1, ...typography.bodyMD, fontWeight: '600', lineHeight: 22, color: colors.text.primary, minHeight: 44, padding: 0, margin: 0 },
   androidOneMoveInput: { includeFontPadding: false },
-  pencil: { marginBottom: 3 },
+  pencil: { marginBottom: 4 },
   routeSection: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border.default, paddingTop: spacing[3] },
+  routeSectionTop: { borderTopWidth: 0, paddingTop: 0 },
   routeHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing[2] },
   routeCount: { paddingHorizontal: spacing[3], paddingVertical: 5, borderRadius: radii.pill, backgroundColor: colors.grouped },
   routeCountText: { ...typography.labelMD, color: colors.text.secondary },

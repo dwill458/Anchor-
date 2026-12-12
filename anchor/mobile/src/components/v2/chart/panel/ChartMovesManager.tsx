@@ -67,16 +67,48 @@ export function ChartMovesManager({ waypoint, isCurrent, oneMoveId, accent, char
         </View>
       ))}
       {pills ? (
-        <View style={styles.pillRow} testID="chart-move-pills">
-          <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.waypoint.suggest} onPress={() => void suggest()} disabled={suggesting} style={styles.pill} testID="chart-suggest-moves">
-            <Sparkles size={16} color={T.light} />
-            <Text style={styles.suggestText}>{suggesting ? 'Finding moves…' : CHART_COPY.waypoint.suggest}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.waypoint.addMove} accessibilityState={{ expanded: addOpen }} onPress={() => setAddOpen(value => !value)} style={styles.pill} testID="chart-add-move-pill">
-            <Plus size={16} color={T.light} />
-            <Text style={styles.suggestText}>{CHART_COPY.waypoint.addMove}</Text>
-          </Pressable>
-        </View>
+        addOpen ? (
+          <View style={styles.addRow} testID="chart-add-move-inline">
+            <TextInput
+              value={newMove}
+              onChangeText={setNewMove}
+              placeholder="New optional move"
+              placeholderTextColor={T.muted}
+              maxLength={120}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={() => void submitMove()}
+              accessibilityLabel={CHART_COPY.waypoint.addMove}
+              style={styles.addInput}
+              testID="chart-add-move"
+            />
+            {newMove.trim() ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Save move" onPress={() => void submitMove()} style={styles.icon} testID="chart-add-move-submit">
+                <Check size={18} color="#F18EB2" />
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel adding move"
+              onPress={() => { setNewMove(''); setAddOpen(false); }}
+              style={styles.icon}
+              testID="chart-add-move-cancel"
+            >
+              <X size={16} color={T.muted} />
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.pillRow} testID="chart-move-pills">
+            <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.waypoint.suggest} onPress={() => void suggest()} disabled={suggesting} style={styles.pill} testID="chart-suggest-moves">
+              <Sparkles size={15} color="#F18EB2" />
+              <Text style={[styles.suggestText, styles.suggestAccent]}>{suggesting ? 'Finding moves…' : CHART_COPY.waypoint.suggest}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.waypoint.addMove} accessibilityState={{ expanded: addOpen }} onPress={() => setAddOpen(true)} style={styles.pill} testID="chart-add-move-pill">
+              <Plus size={15} color={T.light} />
+              <Text style={styles.suggestText}>{CHART_COPY.waypoint.addMove}</Text>
+            </Pressable>
+          </View>
+        )
       ) : waypoint.suggestedMoves.length === 0 ? (
         <Pressable
           accessibilityRole="button"
@@ -91,7 +123,7 @@ export function ChartMovesManager({ waypoint, isCurrent, oneMoveId, accent, char
         </Pressable>
       ) : null}
       {suggestState === 'unavailable' ? <Text style={styles.hint}>{CHART_COPY.waypoint.suggestUnavailable}</Text> : null}
-      {pills && !addOpen ? null : <View style={styles.addRow}>
+      {pills ? null : <View style={styles.addRow}>
         <Plus size={18} color={T.light} />
         <TextInput
           value={newMove}
@@ -126,6 +158,7 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 16, borderRadius: 22, borderWidth: 1, borderColor: T.line, backgroundColor: 'rgba(239,234,223,.04)' },
   suggestButton: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 14, borderRadius: 22, borderWidth: 1, borderColor: T.line, alignSelf: 'flex-start' },
   suggestText: { fontFamily: T.sansStrong, fontSize: 14, color: T.light },
+  suggestAccent: { color: '#F18EB2' },
   hint: { fontFamily: T.sans, fontSize: 13, color: T.muted },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: T.line, borderRadius: 12, paddingLeft: 12, marginTop: 6 },
   addInput: { flex: 1, fontFamily: T.sans, fontSize: 15, color: T.light, minHeight: 46 },

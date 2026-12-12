@@ -22,7 +22,11 @@ import revenueCatService from '@/services/RevenueCatService';
 import { ChartStaticMap } from '@/components/v2/chart/panel/ChartStaticMap';
 import { queueMilestoneAction } from '@/milestones/queueMilestoneAction';
 import { toThreadPresentation } from '@/adapters/v2/home/threadAdapter';
+import { getNextPractice } from '@/adapters/v2/home/nextPractice';
+import { peekV2RecommendationContext } from '@/adapters/v2/practice/recommendationCache';
+import { useSessionStore } from '@/stores/sessionStore';
 import { useThreadStrengthPreview } from '@/stores/devThreadStrengthStore';
+import type { ChartPracticeMode } from '@/components/v2/chart/sheet/ChartSheetAnchorCard';
 
 export interface V2ChartRouteParams {
   anchorId?: string;
@@ -74,10 +78,10 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
   const threadStrength = useThreadStrengthPreview(
     context.anchor ? toThreadPresentation(context.anchor).value : null,
   );
-  // Saved Charts remain available after expiry. A new Chart requires a
-  // hydrated RevenueCat entitlement before its creation flow can mount.
+  // Saved Charts remain available after expiry. Free users can run Ask Anchor
+  // and preview their personalized Route; committing/activating on "Reveal my Chart" is Pro.
   const { entitlementReady, hasActiveEntitlement } = useTrialStatus();
-  const creationLocked = !entitlementReady || !hasActiveEntitlement;
+  const canCommitChart = entitlementReady && hasActiveEntitlement;
   const [celebration, setCelebration] = useState<ChartCelebration | null>(null);
   const [spatialFocused, setSpatialFocused] = useState(Boolean(props.initialWaypointId));
   // The creation flow stays on screen through its reveal ("Your route is
@@ -146,8 +150,10 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
   };
 
   const openPaywall = () => {
-    trackChart('chart_paywall_opened', { from: 'chart' });
-    navigation.replace('V2Paywall', { context: 'CHART', resumeIntent: { type: 'open_chart', anchorId } });
+    trackChart('chart_paywall_opened', { from: 'chart_reveal' });
+    // Push (navigate) instead of replace so V2Chart + Route Preview stay mounted underneath;
+    // tapping "Maybe later" returns directly to the preserved Route Preview.
+    navigation.navigate('V2Paywall', { context: 'CHART', resumeIntent: { type: 'open_chart', anchorId } });
   };
 
   const entitlementRefreshStarted = useRef(false);
@@ -161,14 +167,11 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
 
   useEffect(() => {
     if (chart.loading || chart.error || !chart.data || chart.data.chart || !entitlementReady || hasActiveEntitlement || paywallOpened.current) return;
-    paywallOpened.current = true;
     if (chart.data.history.length > 0) {
+      paywallOpened.current = true;
       navigation.replace('V2ChartJourney', { anchorId });
-      return;
     }
-    trackChart('chart_paywall_opened', { from: route.params?.source ?? 'create_chart' });
-    navigation.replace('V2Paywall', { context: 'CHART', resumeIntent: { type: 'open_chart', anchorId } });
-  }, [anchorId, chart.data, chart.error, chart.loading, entitlementReady, hasActiveEntitlement, navigation, route.params?.source]);
+  }, [anchorId, chart.data, chart.error, chart.loading, entitlementReady, hasActiveEntitlement, navigation]);
 
   const openAnchor = () => {
     trackChart('chart_anchor_opened', { from: 'sheet' });
@@ -177,13 +180,45 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
 
   const openAskChart = () => {
     trackChart('chart_ask_opened', { from: 'sheet' });
-    navigation.navigate('V2ChartAsk', { anchorId, source: 'sheet' });
+    const move = chart.view?.oneMove ?? chart.view?.current?.moves.find(item => item.status === 'ACTIVE');
+    navigation.navigate('V2ChartAsk', { anchorId, source: 'sheet',
+      ...(move ? { prompt: { text: 'Help me move forward', targetMoveId: move.id } } : {}),
+    });
   };
 
-  const openPractice = (mode?: 'focus' | 'deep_prime') => {
+  const openPractice = (mode?: ChartPracticeMode) => {
     trackChart('chart_practice_opened', { from: 'chart', mode: mode ?? null });
     navigation.navigate('V2Practice', { anchorId, recommendedMode: mode, source: 'chart', returnRoute: 'V2Chart' });
   };
+
+  // Bind the single Practice bar button dynamically to the user's current Today card practice mode/action.
+  const practiceHistory = useSessionStore((state) => state.practiceHistory);
+  const todayBinding = (() => {
+    const rec = peekV2RecommendationContext(anchorId);
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const completedToday = new Set(
+      (practiceHistory ?? [])
+        .filter((s) => (s.anchorId === anchorId || s.anchorLocalId === anchorId || s.anchorServerId === anchorId) && s.completedAt?.slice(0, 10) === todayKey)
+        .map((s) => s.practiceMode as ChartPracticeMode)
+    );
+    let mode: ChartPracticeMode = 'focus';
+    if (completedToday.size > 0) {
+      const next = getNextPractice({
+        completedModes: completedToday,
+        hasVision: Boolean(context.vision?.imageUrl || context.vision?.description),
+        chartArcComplete: Boolean(chart.view?.isFinished),
+      });
+      if (next === 'visualize' || next === 'deep_prime' || next === 'focus') mode = next;
+    } else if (rec?.recommendation?.action === 'Visualize') {
+      mode = 'visualize';
+    } else if (rec?.recommendation?.action === 'Deep Prime') {
+      mode = 'deep_prime';
+    } else if (rec?.recommendation?.action === 'Focus') {
+      mode = 'focus';
+    }
+    const label = mode === 'visualize' ? 'Visualize' : mode === 'deep_prime' ? 'Deep Focus' : 'Focus';
+    return { mode, label };
+  })();
 
   if (!anchorId) {
     return (
@@ -276,6 +311,8 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
         }}
         onOpenVision={openVision}
         onOpenPractice={openPractice}
+        practiceMode={todayBinding.mode}
+        practiceLabel={todayBinding.label}
         onOpenAnchor={openAnchor}
         onAskChart={openAskChart}
         onOpenLog={() => navigation.navigate('V2ChartJourney', { anchorId })}
@@ -298,17 +335,6 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
         </ChartInkScreen>
       );
     }
-    if (creationLocked && !revealing && !handingOff) {
-      return (
-        <ChartInkScreen testID={entitlementReady ? 'v2-chart-screen-premium-gate' : 'v2-chart-screen-entitlement-loading'}>
-          <ChartTopBar title={CHART_COPY.title} onBack={handleBack} identity={identity} />
-          <CenteredMessage
-            title={entitlementReady ? 'Opening Anchor Pro' : 'Checking subscription access'}
-            action={!entitlementReady ? { label: 'Try again', onPress: () => setEntitlementRefreshAttempt((attempt) => attempt + 1) } : undefined}
-          />
-        </ChartInkScreen>
-      );
-    }
     // The creation flow and the permanent Chart share one host, each in a fixed slot, so neither remounts.
     return (
       <ChartRevealHandoff
@@ -322,12 +348,14 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
             anchorId={anchorId}
             identity={identity}
             anchorArt={context.anchorArt}
+            threadStrength={threadStrength}
             introReplayMode={__DEV__ ? route.params?.introReplayMode : undefined}
             onIntroStarted={route.params?.introReplayMode ? () => navigation.setParams({ introReplayMode: undefined }) : undefined}
             vision={context.vision}
             reducedMotion={reducedMotion}
             onBack={handleBack}
             onOpenVision={openVision}
+            canCommitChart={canCommitChart}
             onPremiumRequired={openPaywall}
             onCreated={(created) => {
               setRevealing(true);

@@ -195,7 +195,59 @@ export function V2ChartJourneyScreen() {
       }
     }
 
-    // 3. This device's practice history for the anchor, unless the server record already has the session
+    // 3. Resilient local timeline derived from the cached Chart (reached waypoints, completed moves, and saved notes)
+    // so Course Log never shows a blank screen when offline or when server log fetch fails.
+    if (view) {
+      for (const wp of view.waypoints) {
+        if (wp.state === 'completed') {
+          const ts = wp.reachedAt ?? view.plottedAt;
+          const dup = items.some(
+            (i) => i.eventType === 'WAYPOINT_REACHED' && (i.title === wp.title || i.detail === wp.title)
+          );
+          if (!dup) {
+            items.push({
+              id: `local-wp-${wp.id}`,
+              timestamp: ts,
+              kind: 'event',
+              eventType: 'WAYPOINT_REACHED',
+              title: wp.title,
+              detail: `Reached Waypoint ${wp.number}`,
+            });
+          }
+        }
+        for (const move of wp.moves) {
+          if (move.status === 'COMPLETED') {
+            const ts = move.completedAt ?? move.createdAt ?? view.plottedAt;
+            const dup = items.some(
+              (i) => i.eventType === 'MOVE_COMPLETED' && (i.title === move.title || i.detail === move.title)
+            );
+            if (!dup) {
+              items.push({
+                id: `local-move-${move.id}`,
+                timestamp: ts,
+                kind: 'event',
+                eventType: 'MOVE_COMPLETED',
+                title: move.title,
+                detail: 'Completed move',
+                note: move.savedNote?.trim() ? `Saved: ${move.savedNote.trim()}` : null,
+              });
+            }
+          } else if (move.savedNote?.trim()) {
+            const ts = move.createdAt ?? view.plottedAt;
+            items.push({
+              id: `local-note-${move.id}`,
+              timestamp: ts,
+              kind: 'event',
+              eventType: 'OTHER',
+              title: `Saved: ${move.savedNote.trim()}`,
+              detail: move.title,
+            });
+          }
+        }
+      }
+    }
+
+    // 4. This device's practice history for the anchor, unless the server record already has the session
     const matchingSessions = practiceHistory.filter(
       (sess) => sess.anchorId === anchorId || sess.anchorLocalId === anchorId || sess.anchorServerId === anchorId
     );
@@ -205,7 +257,7 @@ export function V2ChartJourneyScreen() {
       items.push({ id: session.id, timestamp: session.completedAt, kind: 'session', title: v2PracticeModeTitle(mode), mode, seconds: session.completedDurationSeconds ?? 0, note: null });
     }
     return items;
-  }, [log, recordedEvents, practiceHistory, anchorId]);
+  }, [log, recordedEvents, practiceHistory, anchorId, view]);
 
   // NOTE (open decision): move, waypoint and progress events stay on the thread as plain rows (no session count or time). The prototype lists sessions only.
   const days = useMemo(() => buildCourseLogDays(rows, new Date()), [rows]);
@@ -288,35 +340,34 @@ export function V2ChartJourneyScreen() {
               <Text style={styles.statsDays}>
                 {(() => {
                   const count = daysOnCourse(view.plottedAt, new Date());
-                  return `${count} ${count === 1 ? 'day' : 'days'} on course`;
+                  return `${count} ${count === 1 ? 'day' : 'days'} on course · ${view.reachedCount} of ${view.total} reached`;
                 })()}
               </Text>
-              <Text style={styles.statsProgress}>
-                {view.reachedCount} of {view.total} reached
-              </Text>
+              {bannerVisible ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={bannerOk ? CHART_COPY.log.upToDate : 'Offline, showing saved log. Tap to refresh.'}
+                  onPress={() => void retry()}
+                  style={styles.offlinePill}
+                  testID="course-log-banner"
+                >
+                  <View style={styles.bannerDot} />
+                  <Text style={styles.offlinePillText}>
+                    {bannerOk ? CHART_COPY.log.upToDate : 'Offline · saved'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </>
         ) : null}
 
-        {bannerVisible ? (
-          <View style={[styles.banner, !hasData && !bannerOk && styles.bannerEmpty]} testID="course-log-banner" accessibilityLiveRegion="polite">
-            <View style={styles.bannerDot} />
-            <Text style={styles.bannerText}>{bannerOk ? CHART_COPY.log.upToDate : CHART_COPY.log.error}</Text>
-            {!bannerOk ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.log.retry} onPress={() => void retry()} style={styles.retry} testID="course-log-retry">
-                <Text style={styles.retryText}>{CHART_COPY.log.retry}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {!log && !logError ? (
+        {!log && !logError && !hasData ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator color={colors.text.secondary} />
           </View>
         ) : null}
 
-        {hasData || !logError ? (
+        {(hasData || startedAt || !logError) ? (
           <>
             <View style={styles.listHead}>
               <Text style={styles.listTitle} accessibilityRole="header">{CHART_COPY.log.sessions}</Text>
@@ -399,9 +450,11 @@ const styles = StyleSheet.create({
   categoryDot: { width: 6, height: 6, borderRadius: 3 },
   categoryText: { ...typography.labelSM, fontSize: 11, letterSpacing: 0.6 },
   headerDestination: { ...typography.bodySM, color: colors.text.secondary, lineHeight: 19 },
-  statsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing[3], marginTop: spacing[3], paddingHorizontal: spacing[1] },
-  statsDays: { ...typography.labelMD, flexShrink: 1, color: colors.text.primary },
+  statsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing[3], marginTop: spacing[3], paddingHorizontal: spacing[1] },
+  statsDays: { ...typography.labelMD, flex: 1, flexShrink: 1, color: colors.text.primary },
   statsProgress: { ...typography.labelMD, flexShrink: 1, textAlign: 'right', color: colors.text.secondary },
+  offlinePill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: '#EFEAE1', borderWidth: StyleSheet.hairlineWidth, borderColor: '#D9D2C7' },
+  offlinePillText: { fontSize: 11.5, fontWeight: '600', color: colors.text.secondary },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: spacing[4], paddingVertical: 11, paddingLeft: 14, paddingRight: 8, backgroundColor: '#EAE1CE', borderRadius: 12 },
   bannerEmpty: { marginTop: spacing[6], paddingVertical: spacing[4] },
   bannerDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: GOLD },

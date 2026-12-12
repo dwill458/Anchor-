@@ -18,6 +18,13 @@ describe('developer image model picker', () => {
     expect(screen.getByLabelText(`Dev model: ${option.label}`)).toBeTruthy();
   });
 
+  it('offers Nano Banana 3 for Vision but not the Anchor-only Flash Lite model', () => {
+    const screen = render(<DevImageModelPicker purpose="vision" />);
+    fireEvent.press(screen.getByLabelText('Dev model: Auto'));
+    expect(screen.getByLabelText('Nano Banana 3')).toBeTruthy();
+    expect(screen.queryByLabelText('Nano Banana 2 Lite')).toBeNull();
+  });
+
   it('dismisses the keyboard before opening the selector', () => {
     const dismiss = jest.spyOn(Keyboard, 'dismiss');
     const screen = render(<DevImageModelPicker purpose="vision" tone="paper" />);
@@ -44,7 +51,7 @@ describe('developer image model picker', () => {
     fireEvent.press(screen.getByLabelText('Dev model: Nano Banana 2.1'));
     fireEvent.press(screen.getByLabelText('Auto — normal routing'));
     expect(selectedDevImageModel('vision')).toBeUndefined();
-    useDevImageModelStore.getState().select('vision', 'gpt-image-2.5-flare');
+    useDevImageModelStore.getState().select('vision', 'gpt-image-2.6-flare');
     global.__DEV__ = false;
     screen.rerender(<DevImageModelPicker purpose="vision" />);
     expect(screen.queryByTestId('dev-image-model-vision')).toBeNull();

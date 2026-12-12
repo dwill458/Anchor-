@@ -23,11 +23,24 @@ function summarize(s: Stats) {
   };
 }
 
+/** Per-segment counters, reset at every `fpsSegment` call (dev only). */
+let segment: { ui: Stats; js: Stats } | null = null;
+
+/**
+ * Logs UI- and JS-thread frame stats since the previous mark as `[creation-trace] fps:<label>`,
+ * then starts a new segment. Call it at beat boundaries to read one beat's smoothness in isolation.
+ */
+export function fpsSegment(label: string): void {
+  if (!creationTraceEnabled || !segment) return;
+  trace(`fps:${label}`, { ui: summarize(segment.ui), js: summarize(segment.js) });
+  segment = { ui: fresh(), js: fresh() };
+}
+
 /**
  * Dev-only frame probe: UI-thread frames (Reanimated `useFrameCallback`) and JS-thread frames
  * (rAF) are counted separately across the whole creation run. Shows a tiny readout and logs
  * `[creation-trace] fps …` on unmount, so Style → Choose → Seal → Home can be read in one line.
- * Renders nothing outside `__DEV__`.
+ * Renders nothing unless creation tracing is on (`__DEV__`, or EXPO_PUBLIC_CREATION_TRACE=1).
  */
 export function FpsProbe() {
   if (!creationTraceEnabled) return null;
@@ -39,12 +52,15 @@ function FpsProbeInner() {
   const js = useRef<Stats>(fresh());
   const [readout, setReadout] = useState('');
 
-  const onUiFrame = (dt: number) => {
-    const s = ui.current;
+  const add = (s: Stats, dt: number) => {
     s.frames += 1;
     s.totalMs += dt;
     if (dt > s.maxMs) s.maxMs = dt;
     if (dt > SLOW_FRAME_MS) s.slow += 1;
+  };
+  const onUiFrame = (dt: number) => {
+    add(ui.current, dt);
+    if (segment) add(segment.ui, dt);
   };
   useFrameCallback((info) => {
     'worklet';
@@ -56,17 +72,14 @@ function FpsProbeInner() {
     let last = 0;
     const loop = (t: number) => {
       if (last) {
-        const dt = t - last;
-        const s = js.current;
-        s.frames += 1;
-        s.totalMs += dt;
-        if (dt > s.maxMs) s.maxMs = dt;
-        if (dt > SLOW_FRAME_MS) s.slow += 1;
+        add(js.current, t - last);
+        if (segment) add(segment.js, t - last);
       }
       last = t;
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
+    segment = { ui: fresh(), js: fresh() };
     const timer = setInterval(() => {
       const u = summarize(ui.current);
       const j = summarize(js.current);
@@ -76,6 +89,7 @@ function FpsProbeInner() {
       cancelAnimationFrame(raf);
       clearInterval(timer);
       trace('fps', { ui: summarize(ui.current), js: summarize(js.current) });
+      segment = null;
     };
   }, []);
 

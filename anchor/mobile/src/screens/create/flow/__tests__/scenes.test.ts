@@ -4,7 +4,8 @@ import { INK_BOUNDARY } from '../creationFlowConfig';
 import { H, HERO, fieldLineText } from '../geometry';
 import { buildSceneContext, type BuiltFlow } from '../sceneContext';
 import { drawFrameContent } from '../scenes/drawFrame';
-import { FORM_REVEAL_SECONDS, drawForm } from '../scenes/FormScene';
+import { FORM_HIGHLIGHT, FORM_REVEAL_SECONDS, drawForm } from '../scenes/FormScene';
+import { DISTILL, STYLE_BAND_Y, distillBoundary } from '../scenes/distillTiming';
 import { drawMap } from '../scenes/MapScene';
 import { STYLE_STROKES, strokeTreatmentFor } from '../scenes/styleStrokes';
 import {
@@ -302,11 +303,11 @@ describe('Form (D5)', () => {
     // From the moment styling begins to well past the reveal, nothing is identical half a second
     // apart (a static hold of ~1s is the failure), including the whole resting wait.
     for (let tf = 1; tf <= 14; tf += 0.25) expect(frame(tf)).not.toBe(frame(tf + 0.5));
-    // Resting wait: a lit head (white core + glow disc) is painted on every frame.
+    // Resting wait: a lit head (warm parchment core + gold glow disc) is painted on every frame.
     for (let tf = FORM_REVEAL_SECONDS + 0.6; tf <= FORM_REVEAL_SECONDS + 5.5; tf += 0.37) {
       const p = new RecordingPainter();
       drawForm(p, CREAM_PALETTE, context, { tf, progress: 0.5, slow: false, fade: 1, styleId });
-      const heads = p.of('circle').filter((op) => op.fill?.color === '#FFFFFF' && (op.fill?.alpha ?? 0) > 0.9);
+      const heads = p.of('circle').filter((op) => op.fill?.color === FORM_HIGHLIGHT && (op.fill?.alpha ?? 0) > 0.9);
       expect(heads.length).toBeGreaterThanOrEqual(1);
     }
   });
@@ -335,11 +336,12 @@ describe('Map captions', () => {
 });
 
 describe('Ink boundary', () => {
-  it('rises from below the screen to 618 over the handoff, then to 104, then 98', () => {
+  it('rises from below the screen to the style band over the handoff (typed), then to 104, then 98', () => {
     const { context } = build(TEXT, 'desire');
     const tl = context.timeline;
+    expect(context.styleFirst).toBe(true);
     expect(autoBoundary(context, 0)).toBe(INK_HIDDEN);
-    expect(autoBoundary(context, tl.handoff - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterHandoff, 0);
+    expect(autoBoundary(context, tl.handoff - 1e-6)).toBeCloseTo(STYLE_BAND_Y, 0);
     expect(autoBoundary(context, tl.start.distill + tl.distill - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterDistill, 0);
     expect(autoBoundary(context, tl.start.map + tl.map - 1e-6)).toBeCloseTo(INK_BOUNDARY.held, 0);
     expect(autoBoundary(context, tl.rawGeometryAt)).toBe(INK_BOUNDARY.held);
@@ -355,9 +357,32 @@ describe('Ink boundary', () => {
     }
   });
 
+  it('keeps the drawn path rising to 618 (it chooses its style after drawing)', () => {
+    const { context } = build(TEXT, 'desire', { source: 'drawn' });
+    expect(context.styleFirst).toBe(false);
+    expect(autoBoundary(context, context.timeline.handoff - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterHandoff, 0);
+  });
+
+  it('parks under the sentence until every removed letter has faded and survivors have lifted, then sweeps', () => {
+    const { context } = build(TEXT, 'desire');
+    const { band, layout, timeline: tl } = context;
+    const lowest = Math.max(...layout.chars.map((c) => c.by));
+    // The parked torn edge (±13.5 px of noise) stays clear of the sentence's lowest line.
+    expect(band.parkY - 13.5).toBeGreaterThan(lowest);
+    // Duplicates and vowels are gone before the band leaves its parking line.
+    const lastDup = Math.max(0, ...layout.chars.filter((c) => c.type === 'dup').map((c) => c.j));
+    const lastVowel = Math.max(0, ...layout.chars.filter((c) => c.type === 'vowel' || c.type === 'other').map((c) => c.j));
+    expect(DISTILL.dup.start + lastDup * DISTILL.dup.stagger + DISTILL.dup.dur).toBeLessThanOrEqual(band.sweepStart);
+    expect(DISTILL.vowel.start + lastVowel * DISTILL.vowel.stagger + DISTILL.vowel.dur).toBeLessThanOrEqual(band.sweepStart);
+    // Parked through the middle of Distill, then up to 104 by its end.
+    expect(distillBoundary(band, (DISTILL.park + band.sweepStart) / 2, false)).toBe(band.parkY);
+    const end = tl.start.distill + tl.distill - 1e-6;
+    expect(autoBoundary(context, end)).toBeCloseTo(INK_BOUNDARY.afterDistill, 0);
+  });
+
   it('skips the rise under reduce motion', () => {
     const { context } = build(TEXT, 'desire', { reduceMotion: true });
-    expect(autoBoundary(context, 0)).toBe(INK_BOUNDARY.afterHandoff);
+    expect(autoBoundary(context, 0)).toBe(STYLE_BAND_Y);
     expect(drawBoundary(0, true)).toBe(INK_BOUNDARY.held);
     expect(sweepBoundary(0.5, true)).toBe(INK_BOUNDARY.held);
   });

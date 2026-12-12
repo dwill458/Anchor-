@@ -19,6 +19,8 @@ interface StyleSceneProps {
   /** The anchor's own strokes, drawn small on every swatch. */
   strokes: Pt[][];
   reduceMotion: boolean;
+  /** Static preview art only: the style is chosen before the ritual reveals the mark. */
+  showGlyph?: boolean;
   onOpenAll: () => void;
   onPick: (style: RefineStyleOption) => void;
 }
@@ -30,7 +32,7 @@ interface StyleSceneProps {
  *
  * Laid out in the 390x844 design space on the ink band, so everything here is cream on ink.
  */
-export function StyleScene({ step, strokes, reduceMotion, onOpenAll, onPick }: StyleSceneProps) {
+export function StyleScene({ step, strokes, reduceMotion, showGlyph = true, onOpenAll, onPick }: StyleSceneProps) {
   const chips = step.chipIds.map((id) => getStyleById(id)).filter((s): s is RefineStyleOption => Boolean(s));
   // Chips present on arrival fade in with the scene. One swapped in later (picked from All) is
   // simply there: fading it up from zero under a fresh selection ring read as dimmed.
@@ -58,6 +60,7 @@ export function StyleScene({ step, strokes, reduceMotion, onOpenAll, onPick }: S
               selected={selected}
               onPress={() => step.select(style.id)}
               strokes={strokes}
+              showGlyph={showGlyph}
               accessibilityHint={style.id === step.defaultId ? 'Recommended' : undefined}
             />
             <Text style={[styles.name, selected && styles.nameSelected]} numberOfLines={2}>
@@ -103,6 +106,7 @@ export function StyleScene({ step, strokes, reduceMotion, onOpenAll, onPick }: S
         open={step.sheetOpen}
         selectedId={step.selectedId}
         strokes={strokes}
+        showGlyph={showGlyph}
         onPick={(style) => {
           step.select(style.id);
           step.closeSheet();

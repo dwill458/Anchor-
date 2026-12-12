@@ -56,6 +56,19 @@ export type AskMessage = {
   text: string;
   createdAt: string;
   attachments: Array<{ assetId: string }>;
+  question?: string;
+  chips?: string[];
+  multiSelect?: boolean;
+  readyToBuild?: boolean;
+  extractedContext?: {
+    startingPoint?: string;
+    targetOutcome?: string;
+    timeline?: string;
+    leverage?: string[];
+    bottleneck?: string;
+  };
+  assistMoveId?: string;
+  noteSaved?: boolean;
   suggestions: string[];
   requestPhoto: { reason: string } | null;
   readyToPlan: boolean;

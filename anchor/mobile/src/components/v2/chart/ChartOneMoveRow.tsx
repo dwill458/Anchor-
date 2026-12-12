@@ -38,6 +38,8 @@ type ChartOneMoveRowProps = {
   /** Every Move on the Chart, for the plan sheet's cue and time chips. */
   chartMoves?: readonly MoveSummary[];
   now?: Date;
+  /** Single primary berry CTA rendered inside the hero card when all required moves are complete. */
+  advanceCta?: { label: string; busy?: boolean; onPress: () => void } | null;
 };
 
 function optionalMoveDetail(move: MoveSummary, key: 'why' | 'doneWhen'): string | null {
@@ -48,7 +50,7 @@ function optionalMoveDetail(move: MoveSummary, key: 'why' | 'doneWhen'): string 
 /** The One Move has separate completion and reading targets. */
 export function ChartOneMoveRow({
   accent, move, waypointTitle, waypointCriteria = null, progressText = null, checked, busy, reducedMotion, onCheck, onExpandSheet,
-  rowRef, circleRef, bodyRef, firstBatchMoveCompleted = false, onSavePlan, planBusy = false, chartMoves, now: nowProp,
+  rowRef, circleRef, bodyRef, firstBatchMoveCompleted = false, onSavePlan, planBusy = false, chartMoves, now: nowProp, advanceCta = null,
 }: ChartOneMoveRowProps) {
   const [planOpen, setPlanOpen] = useState(false);
   const [toastText, setToastText] = useState<string>(CHART_COPY.sheet.moveDoneToast);
@@ -191,9 +193,15 @@ export function ChartOneMoveRow({
     <View ref={rowRef} collapsable={false} style={styles.wrap} testID="chart-one-move-row">
       <View style={styles.moveLabelRow}>
         <Text style={[styles.moveLabel, { color: accent.text }]}>{CHART_COPY.sheet.oneMove}</Text>
-        {progressText ? <Text style={styles.count} testID="chart-one-move-progress">{progressText}</Text> : null}
+        <View style={styles.moveLabelRight}>
+          {move.estimatedMinutes && move.estimatedMinutes > 0 ? (
+            <Text style={styles.minutesText} testID="chart-one-move-minutes">{`${Math.round(move.estimatedMinutes)} min`}</Text>
+          ) : null}
+          {progressText ? <Text style={styles.count} testID="chart-one-move-progress">{progressText}</Text> : null}
+        </View>
       </View>
-      <View style={[styles.card, checked && styles.cardDone]}>
+      <View style={[styles.cardWrap, checked && styles.cardDone]}>
+      <View style={styles.card}>
         <View ref={circleRef} collapsable={false} style={styles.checkTarget}>
           <Pressable
             testID="chart-one-move-check"
@@ -225,6 +233,11 @@ export function ChartOneMoveRow({
             {move.title}
           </Text>
           <Text numberOfLines={expanded ? undefined : 2} style={styles.why} testID="chart-one-move-why">{why}</Text>
+          {move.savedNote?.trim() ? (
+            <View style={styles.savedNoteBadge} testID="chart-one-move-saved-note">
+              <Text style={styles.savedNoteText} numberOfLines={2}>{`Saved: ${move.savedNote.trim()}`}</Text>
+            </View>
+          ) : null}
           {expanded && (doneWhen || criteria) ? (
             <View style={styles.details} testID="chart-one-move-details">
               {doneWhen ? (
@@ -250,6 +263,20 @@ export function ChartOneMoveRow({
         {planRow}
         </View>
         <View pointerEvents="none" style={styles.chevron}>{expanded ? <ChevronUp size={18} color={T.muted} /> : <ChevronDown size={18} color={T.muted} />}</View>
+      </View>
+      {advanceCta ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={advanceCta.label}
+          accessibilityState={{ busy: Boolean(advanceCta.busy), disabled: Boolean(advanceCta.busy) }}
+          disabled={Boolean(advanceCta.busy)}
+          onPress={advanceCta.onPress}
+          style={({ pressed }) => [styles.advanceCta, pressed && { opacity: 0.85 }]}
+          testID="chart-advance-waypoint-cta"
+        >
+          <Text style={styles.advanceCtaText}>{advanceCta.label}</Text>
+        </Pressable>
+      ) : null}
       </View>
       {updated ? <View style={styles.moveLabelRow}><Text style={styles.why}>Updated from chat</Text>{!firstBatchMoveCompleted && !checked ? <Pressable accessibilityRole="button" disabled={undoing} onPress={() => void undo()} testID="chat-proposal-undo"><Text style={styles.count}>Undo</Text></Pressable> : null}</View> : null}
       {/* DEFERRED: helper line "Tap the circle when it's done..."; the first-time teaching and the ? replay cover it. */}
@@ -278,10 +305,17 @@ const COPY_PLAN = CHART_COPY.plan;
 const styles = StyleSheet.create({
   wrap: { gap: 4 },
   moveLabelRow: { minHeight: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
+  moveLabelRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  minutesText: { fontFamily: T.sans, fontSize: 11, lineHeight: 14, color: T.muted },
   moveLabel: { fontFamily: T.sansStrong, fontSize: 10, lineHeight: 14, letterSpacing: 1.1, textTransform: 'uppercase', flexShrink: 1 },
   count: { flexShrink: 0, fontFamily: T.sansStrong, fontSize: 11, lineHeight: 14, color: T.light },
-  card: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(239,234,223,.12)', backgroundColor: T.panel, paddingVertical: 0, paddingLeft: 6, paddingRight: 10 },
+  cardWrap: { borderRadius: 14, borderWidth: 1, borderColor: 'rgba(239,234,223,.12)', backgroundColor: T.panel, overflow: 'hidden' },
+  card: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 0, paddingLeft: 6, paddingRight: 10 },
   cardDone: { borderColor: 'rgba(111,143,116,.3)', backgroundColor: 'rgba(111,143,116,.12)' },
+  savedNoteBadge: { marginTop: 8, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: 'rgba(200, 62, 116, 0.12)', borderWidth: 1, borderColor: 'rgba(200, 62, 116, 0.32)' },
+  savedNoteText: { fontFamily: T.sansStrong, fontSize: 12, lineHeight: 17, color: '#F5F3EE' },
+  advanceCta: { marginHorizontal: 12, marginTop: 6, marginBottom: 12, minHeight: 46, borderRadius: 23, backgroundColor: '#C83E74', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  advanceCtaText: { fontFamily: T.sansStrong, fontSize: 15, lineHeight: 20, color: '#FFFFFF' },
   checkTarget: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   checkHit: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   checkCircle: { width: 34, height: 34, borderRadius: 17, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },

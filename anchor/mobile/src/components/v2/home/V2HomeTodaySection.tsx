@@ -16,6 +16,8 @@ type Props = {
   today: V2HomeTodayState;
   /** Day-1 cue: show subtle muted-gold STEP 1 pill when the user has 0 completed practices. */
   showStep1?: boolean;
+  /** First arrival: the card keeps only the practice and Begin, so Getting started fits above the fold. */
+  compact?: boolean;
   /**
    * The image Today borrows to illustrate a Visualize recommendation. Used
    * ONLY when the recommended mode is Visualize — it never changes which
@@ -114,7 +116,7 @@ export function todayReasonCopy(reason: string, mode: keyof typeof V2_RECOMMENDA
  */
 type ReadyToday = Extract<V2HomeTodayState, { state: 'ready' }>;
 
-function V2HomeTodaySectionComponent({ today, showStep1 = false, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
+function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
   const lastReadyRef = useRef<ReadyToday | null>(today.state === 'ready' ? today : null);
   if (today.state === 'ready') {
     lastReadyRef.current = today;
@@ -205,7 +207,7 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, visionCoverUri,
         : `Begin ${V2_PRACTICE_MODE_BY_ID[activeToday.mode].title} practice`;
 
   return (
-    <View testID={testID} style={styles.container}>
+    <View testID={testID} style={[styles.container, compact && !doneToday && styles.compactContainer]}>
       <Pressable
         testID="v2-home-today-artwork-launch"
         accessibilityRole="button"
@@ -320,13 +322,13 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, visionCoverUri,
         {doneToday ? doneToday.completedMode === 'visualize' ? 'Seen today.' : 'Held today.' : todayReasonCopy(activeToday.reason, activeToday.mode)}
       </Text>
       */}
-      <Text testID="v2-home-today-reason" style={styles.reason}>
+      {compact && !doneToday ? null : <Text testID="v2-home-today-reason" style={styles.reason}>
         {doneToday
           ? `${completedVerb} today${completedDuration ? ` · ${completedDuration}` : ''}`
           : todayReasonCopy(activeToday.reason, activeToday.mode)}
-      </Text>
+      </Text>}
 
-      {!doneToday ? allPractices : null}
+      {!doneToday && !compact ? allPractices : null}
       </Animated.View>
     </View>
   );
@@ -339,6 +341,7 @@ const styles = StyleSheet.create({
     // now reads richer than Today, so Today gets a little more room to match.
     minHeight: 158,
   },
+  compactContainer: { minHeight: 0 },
   kickerRow: {
     flexDirection: 'row',
     alignItems: 'center',

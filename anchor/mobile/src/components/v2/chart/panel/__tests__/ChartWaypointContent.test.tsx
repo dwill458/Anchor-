@@ -446,7 +446,7 @@ describe('ChartWaypointContent — progress by metric type', () => {
   it('moves: shows "n of m moves done" and a check-off sheet, with no counter or steppers', async () => {
     const qualitative = withW2({ kind: 'MILESTONE', metric: null, progressMode: 'moves' });
     const { getByText, getByTestId, queryByTestId, queryByText, actions } = renderContent(viewOf(qualitative));
-    expect(getByText('0 of 2 moves done')).toBeTruthy();
+    expect(getByText('0 of 1 move done')).toBeTruthy();
     expect(queryByText(/\/ 1,000/)).toBeNull();
     fireEvent.press(getByTestId('chart-update-progress-button'));
     expect(getByTestId('chart-progress-moves')).toBeTruthy();

@@ -193,7 +193,18 @@ export type MovePlanInput = {
   remind?: boolean;
 };
 
-export type MoveSummary = {
+export type MoveGuidance = {
+  isPrimary?: boolean;
+  whyItMatters?: string;
+  doneWhen?: string;
+  estimatedMinutes?: number;
+  assistMode?: 'guided_calc' | 'mini_checklist' | 'draft_builder' | 'quick_qa';
+  assistStarterPrompt?: string;
+};
+
+export type MoveSummary = MoveGuidance & {
+  savedNote?: string;
+  completed?: boolean;
   batchId?: string | null;
   id: string;
   courseId: string;

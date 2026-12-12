@@ -410,13 +410,6 @@ function V2VisionRouteScreen() {
         if (navigation.canGoBack()) navigation.goBack();
       }}
       onChart={(id: string) => {
-        if (isProFeatureLocked()) {
-          navigation.navigate('V2Paywall', {
-            context: 'CHART',
-            resumeIntent: { type: 'open_chart', anchorId: id },
-          });
-          return;
-        }
         navigation.navigate('V2Chart', { anchorId: id });
       }}
       onAddNote={(params: { anchorId: string; visionId?: string }) => navigation.navigate('V2VisionNoteComposer', params)}
@@ -529,13 +522,6 @@ function V2ProgressRouteScreen() {
       onBack={handleBack}
       onAnchorResolved={handleShownAnchor}
       onNavigateToChart={(id: string) => {
-        if (isProFeatureLocked()) {
-          navigation.navigate('V2Paywall', {
-            context: 'CHART',
-            resumeIntent: { type: 'open_chart', anchorId: id },
-          });
-          return;
-        }
         navigation.navigate('V2Chart', { anchorId: id });
       }}
       onNavigateToVision={(id: string) => {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
-import { AppState, BackHandler, type AppStateStatus } from 'react-native';
+import { Alert, AppState, BackHandler, type AppStateStatus } from 'react-native';
 import AnchorCreationFlowScreen from '../AnchorCreationFlowScreen';
 import type { FlowFrameSource } from '../FlowCanvas';
 
@@ -36,7 +36,7 @@ jest.mock('../components/StyleScene', () => ({ StyleScene: ({ step }: { step: { 
 jest.mock('../useStyleStep', () => ({ useStyleStep: ({ onCommit }: { onCommit: (id: string) => boolean }) => ({ commit: () => onCommit('alloy'), reset: jest.fn() }) }));
 jest.mock('../useChooseController', () => ({ useChooseController: () => ({ phase: 'choosing', holdActive: false }) }));
 jest.mock('../components/ChooseScene', () => ({ ChooseScene: () => null }));
-jest.mock('../components/FpsProbe', () => ({ FpsProbe: () => null }));
+jest.mock('../components/FpsProbe', () => ({ FpsProbe: () => null, fpsSegment: jest.fn() }));
 jest.mock('@/hooks/useHighRefreshRate', () => ({ useHighRefreshRate: jest.fn() }));
 jest.mock('@/hooks/useAudio', () => ({ useAudio: jest.fn() }));
 jest.mock('@/hooks/useReduceMotionEnabled', () => ({ useCreationReduceMotion: () => true }));
@@ -61,10 +61,32 @@ function advanceFrames(seconds: number) {
   });
 }
 
+/** Frames until `done` holds for a frame (or the cap passes); returns every frame seen. */
+function advanceUntil(done: (source: FlowFrameSource) => boolean, maxSeconds = 40): FlowFrameSource[] {
+  const seen: FlowFrameSource[] = [];
+  act(() => {
+    for (let i = 0; i < maxSeconds / 0.05; i += 1) {
+      mockNow += 50;
+      jest.advanceTimersByTime(50);
+      const source = mockGetFrame();
+      seen.push(source);
+      if (done(source)) return;
+    }
+  });
+  return seen;
+}
+
+/** Typed anchors choose their style right after the handoff: "Form it" starts generation there. */
 function commit() {
   render(<AnchorCreationFlowScreen />);
-  advanceFrames(16);
+  advanceFrames(2);
   fireEvent.press(screen.getByText('Commit Alloy'));
+}
+
+/** Commit, then let the ritual play out until the Form beat (the fallback wait) takes over. */
+function commitAndPlayRitual() {
+  commit();
+  advanceUntil((source) => source.frame.kind === 'form');
 }
 
 describe('Form wait wiring', () => {
@@ -94,35 +116,80 @@ describe('Form wait wiring', () => {
     expect(require('@/navigation/v2/creationHandoff').handOffToHome).not.toHaveBeenCalled();
   });
 
-  it('locks header and hardware back through 12 seconds, then aborts and exits', () => {
+  it('fires generation the moment "Form it" is tapped, before Distill, with no Form-beat sound', () => {
     commit();
-    expect(screen.getByRole('button', { name: 'Back' }).props.accessibilityState.disabled).toBe(true);
-    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(mockGenerate.mock.calls[0][0].styleChoice).toBeDefined();
+    // The ritual is on screen (UI-thread renderer), not the Form beat.
+    let source!: FlowFrameSource;
+    act(() => { mockNow += 50; source = mockGetFrame(); });
+    expect(source.ui).toBe(true);
+    expect(mockPlay).not.toHaveBeenCalledWith('formBed', undefined, { loop: true });
+    expect(mockPlay).not.toHaveBeenCalledWith('bloom');
+  });
+
+  it('skips the Form beat with a warm dissolve when both Forms are ready by the end of the ritual', async () => {
+    mockGenerate.mockResolvedValue({ variations: ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='] });
+    commit();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const frames = advanceUntil((source) => source.key === 'choose-rest');
+    const kinds = new Set(frames.map((source) => source.frame.kind));
+    expect(kinds.has('dissolve')).toBe(true);
+    expect(kinds.has('form')).toBe(false);
+    expect(mockPlay).not.toHaveBeenCalledWith('formBed', undefined, { loop: true });
+    expect(mockPlay).not.toHaveBeenCalledWith('bloom');
+    expect(frames[frames.length - 1].key).toBe('choose-rest');
+  });
+
+  it('asks before abandoning a live render during the ritual', () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    commit();
+    advanceFrames(1);
+    act(() => { expect(mockBack()).toBe(true); });
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(mockGoBack).not.toHaveBeenCalled();
+    const buttons = alert.mock.calls[0][2] as Array<{ text: string; onPress?: () => void }>;
+    act(() => buttons.find((b) => b.text === 'Leave')?.onPress?.());
+    expect(mockGoBack).toHaveBeenCalledTimes(1);
+    expect(mockGenerate.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
+  it('hides back through 12 seconds of the fallback Form beat, then asks before aborting', () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    commitAndPlayRitual();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     act(() => { expect(mockBack()).toBe(true); jest.advanceTimersByTime(11_999); });
     expect(mockGoBack).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
     act(() => jest.advanceTimersByTime(1));
     expect(screen.getByRole('button', { name: 'Back' }).props.accessibilityState.disabled).toBe(false);
     act(() => { mockBack(); });
+    expect(alert).toHaveBeenCalledTimes(1);
+    const buttons = alert.mock.calls[0][2] as Array<{ text: string; onPress?: () => void }>;
+    act(() => buttons.find((b) => b.text === 'Leave')?.onPress?.());
     expect(mockGoBack).toHaveBeenCalledTimes(1);
     expect(mockGenerate.mock.calls[0][0].signal.aborted).toBe(true);
   });
 
   it('renders Retry at 45 seconds without a canvas or unrelated render, and resets on retry', () => {
-    commit();
+    commitAndPlayRitual();
     act(() => jest.advanceTimersByTime(44_999));
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     act(() => jest.advanceTimersByTime(1));
     fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
     expect(mockGenerate).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Back' }).props.accessibilityState.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
   });
 
-  it('unlocks immediately on failure, stops craft events, and preserves Back to Style', async () => {
+  it('shows a failure from under the ritual at its end, with no craft events, and preserves Back to Style', async () => {
     mockGenerate.mockRejectedValue({ kind: 'generic' });
     commit();
     await act(async () => { await Promise.resolve(); });
-    expect(mockBedStop).toHaveBeenCalledWith(300);
+    advanceUntil((source) => source.frame.kind === 'form');
+    // The Form bed never started: the request failed before the Form beat existed.
+    expect(mockPlay).not.toHaveBeenCalledWith('formBed', undefined, { loop: true });
+    expect(screen.getByText('Generation paused')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Back' }).props.accessibilityState.disabled).toBe(false);
     mockPlay.mockClear(); mockImpact.mockClear();
     advanceFrames(8);
@@ -134,7 +201,7 @@ describe('Form wait wiring', () => {
   it('keeps the forming clock moving while handing off to Choose', async () => {
     let resolve!: (value: unknown) => void;
     mockGenerate.mockImplementation(() => new Promise((done) => { resolve = done; }));
-    commit();
+    commitAndPlayRitual();
     advanceFrames(6);
     await act(async () => { resolve({ variations: ['data:image/png;base64,YQ=='] }); });
     const frames: FlowFrameSource[] = [];
@@ -152,7 +219,7 @@ describe('Form wait wiring', () => {
   it('runs craft cues with Reduce Motion, stops sound in background, and settles once', async () => {
     let resolve!: (value: unknown) => void;
     mockGenerate.mockImplementation(() => new Promise((done) => { resolve = done; }));
-    commit();
+    commitAndPlayRitual();
     expect(mockPlay).toHaveBeenCalledWith('formBed', undefined, { loop: true });
     mockPlay.mockClear(); mockImpact.mockClear();
     advanceFrames(6);
@@ -177,7 +244,7 @@ describe('Form wait wiring', () => {
   it('fades the Form bed when the wait settles', async () => {
     let resolve!: (value: unknown) => void;
     mockGenerate.mockImplementation(() => new Promise((done) => { resolve = done; }));
-    commit();
+    commitAndPlayRitual();
     expect(mockPlay).toHaveBeenCalledWith('formBed', undefined, { loop: true });
     advanceFrames(6);
     await act(async () => { resolve({ variations: ['data:image/png;base64,YQ=='] }); });
@@ -186,9 +253,7 @@ describe('Form wait wiring', () => {
   });
 
   it('fades the Form bed on unmount', () => {
-    render(<AnchorCreationFlowScreen />);
-    advanceFrames(16);
-    fireEvent.press(screen.getByText('Commit Alloy'));
+    commitAndPlayRitual();
     expect(mockPlay).toHaveBeenCalledWith('formBed', undefined, { loop: true });
     cleanup();
     expect(mockBedStop).toHaveBeenCalledWith(300);

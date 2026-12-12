@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { ArrowRight, Info } from 'lucide-react-native';
+import { ArrowRight, Check, Info } from 'lucide-react-native';
 import { V2Button } from '@/components/v2/primitives/V2Button';
 import { CHART_COPY } from '@/constants/v2/chartCopy';
 import type { ChartAdjustmentReason } from '@/services/v2/chartV2Api';
@@ -9,9 +9,12 @@ import { ChartTextArea } from './ChartChrome';
 
 export type ChartAdjustRequest = { reason: ChartAdjustmentReason; detail: string | null };
 
+const BERRY = '#C83E74';
+const BERRY_TEXT = '#AC285B';
+
 /**
- * "Where does the route need to change?" — structured options and optional detail.
- * The conversation happens under the hood; the person never sees a chat.
+ * "What should we change?" — interactive multi-select quick-adjustment chips + optional detail.
+ * Enables "Update my route ->" immediately when >=1 chip is selected OR text is entered.
  */
 export function ChartAdjustPanel({
   onSubmit,
@@ -29,36 +32,51 @@ export function ChartAdjustPanel({
   categoryColor?: string;
   testID?: string;
 }) {
-  const [reason, setReason] = useState<ChartAdjustmentReason | null>(null);
+  const [selectedReasons, setSelectedReasons] = useState<ChartAdjustmentReason[]>([]);
   const [detail, setDetail] = useState('');
 
-  // Primary CTA is disabled until a chip is selected OR text is entered.
-  // When 'OTHER' is selected, detail is required.
-  const effectiveReason = reason ?? (detail.trim().length > 0 ? 'OTHER' : null);
-  const canSubmit = Boolean(effectiveReason) && (effectiveReason !== 'OTHER' || detail.trim().length > 0);
+  const toggleReason = (key: ChartAdjustmentReason) => {
+    setSelectedReasons((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
+  };
+
+  // Enable CTA immediately when >=1 chip is selected OR text is entered.
+  const canSubmit = selectedReasons.length > 0 || detail.trim().length > 0;
+
+  const handleSubmit = () => {
+    if (!canSubmit || loading) return;
+    const primaryReason: ChartAdjustmentReason = selectedReasons[0] ?? 'OTHER';
+    const extraLabels = selectedReasons
+      .slice(1)
+      .map((key) => CHART_COPY.reasons.find((r) => r.key === key)?.label ?? '')
+      .filter(Boolean);
+    const combinedDetail = [...extraLabels, detail.trim()].filter(Boolean).join('. ') || null;
+    onSubmit({ reason: primaryReason, detail: combinedDetail });
+  };
+
+  const accent = categoryColor ?? BERRY;
 
   return (
     <View testID={testID} style={styles.panel}>
-      <View style={styles.chips} accessibilityRole="radiogroup">
+      <View style={styles.chips}>
         {CHART_COPY.reasons.map((option) => {
-          const selected = reason === option.key;
+          const selected = selectedReasons.includes(option.key);
           return (
             <Pressable
               key={option.key}
-              onPress={() => setReason(selected ? null : option.key)}
-              accessibilityRole="radio"
-              accessibilityState={{ selected }}
+              onPress={() => toggleReason(option.key)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected, selected }}
               accessibilityLabel={option.label}
               style={({ pressed }) => [
                 styles.chip,
-                selected && {
-                  backgroundColor: categoryColor ?? colors.text.primary,
-                  borderColor: categoryColor ?? colors.text.primary,
-                },
+                selected && styles.chipSelected,
                 pressed && styles.pressed,
               ]}
               testID={`chart-adjust-${option.key}`}
             >
+              {selected ? <Check size={14} color={BERRY_TEXT} strokeWidth={2.5} /> : null}
               <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
                 {option.label}
               </Text>
@@ -71,7 +89,7 @@ export function ChartAdjustPanel({
         tone="cream"
         value={detail}
         onChangeText={setDetail}
-        placeholder="Tell Anchor what feels too difficult, too easy, or missing"
+        placeholder="Add details (optional)"
         maxLength={500}
         accessibilityLabel="Tell us more about what should change"
         testID="chart-adjust-detail"
@@ -92,10 +110,10 @@ export function ChartAdjustPanel({
 
       <V2Button
         size="large"
-        onPress={() => effectiveReason && onSubmit({ reason: effectiveReason, detail: detail.trim() || null })}
+        onPress={handleSubmit}
         disabled={!canSubmit || loading}
         loading={loading}
-        style={canSubmit && categoryColor ? { backgroundColor: categoryColor } : undefined}
+        style={canSubmit ? { backgroundColor: accent } : undefined}
         iconRight={<ArrowRight size={18} color={canSubmit ? colors.text.inverse : colors.text.disabled} />}
         accessibilityLabel={CHART_COPY.adjust.cta}
         testID="chart-adjust-submit"
@@ -110,21 +128,27 @@ const styles = StyleSheet.create({
   panel: { gap: spacing[4] },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2] },
   chip: {
-    minHeight: 40,
-    paddingHorizontal: spacing[4],
+    minHeight: 42,
+    paddingHorizontal: spacing[3],
     borderRadius: radii.pill,
     borderWidth: 1,
-    borderColor: colors.border.default,
-    backgroundColor: colors.surface,
+    borderColor: '#D9D2C7',
+    backgroundColor: 'rgba(255, 252, 248, 0.72)',
+    flexDirection: 'row',
+    gap: 6,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  chipSelected: {
+    borderColor: BERRY,
+    backgroundColor: 'rgba(200, 62, 116, 0.08)',
   },
   chipText: {
     ...typography.labelMD,
     color: colors.text.primary,
   },
   chipTextSelected: {
-    color: colors.text.inverse,
+    color: BERRY_TEXT,
     fontWeight: '600',
   },
   infoNoteRow: {

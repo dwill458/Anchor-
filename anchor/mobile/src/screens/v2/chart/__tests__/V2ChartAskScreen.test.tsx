@@ -21,10 +21,12 @@ jest.mock('@react-navigation/native', () => {
 });
 jest.mock('@/hooks/v2/useV2ReduceMotion', () => ({ useV2ReduceMotion: () => true }));
 const mockCommitChart = jest.fn();
+const mockRefreshChart = jest.fn();
+const mockCompleteMove = jest.fn();
 let mockCourse: Record<string, unknown> = { id: 'course-1' };
 jest.mock('@/hooks/v2/chart/useAnchorChart', () => ({
   trackChart: jest.fn(),
-  useAnchorChart: () => ({ data: { anchor: { intentionText: 'Restore my Buick Regal', category: 'career' }, chart: mockCourse }, commitChart: mockCommitChart }),
+  useAnchorChart: () => ({ data: { anchor: { intentionText: 'Restore my Buick Regal', category: 'career' }, chart: mockCourse }, commitChart: mockCommitChart, refresh: mockRefreshChart, completeMove: mockCompleteMove }),
 }));
 jest.mock('../chartScreenSupport', () => ({
   useChartContext: () => ({ identity: { intention: 'Restore my Buick Regal', category: 'career', art: null }, anchorArt: null, vision: null }),
@@ -118,6 +120,23 @@ describe('V2ChartAskScreen', () => {
     expect(mockAsk.send).toHaveBeenCalledWith('Break this move down', { skill: 'BREAK_DOWN', targetMoveId: 'move-1' });
     screen.rerender(<V2ChartAskScreen />);
     expect(mockAsk.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts guided help in an existing chat and completes only on tap after saving', () => {
+    const previous = mockCourse;
+    mockCourse = { id: 'course-1', moves: [appliedMove] };
+    mockParams = { anchorId: 'anchor-1', prompt: { text: 'Help me move forward', targetMoveId: 'move-1' } };
+    withMessages(assistant('old', null));
+    const screen = render(<V2ChartAskScreen />);
+    expect(mockAsk.send).toHaveBeenCalledWith('Help me move forward', expect.objectContaining({targetMoveId:'move-1'}));
+    withMessages(assistant('saved', null, { text: '$300/month', noteSaved: true, assistMoveId: 'move-1' }));
+    screen.rerender(<V2ChartAskScreen />);
+    expect(mockRefreshChart).toHaveBeenCalledTimes(1);
+    expect(mockCompleteMove).not.toHaveBeenCalled();
+    expect(screen.getByTestId('ask-saved-to-move-card')).toBeTruthy();
+    fireEvent.press(screen.getByText('Mark move done ✓'));
+    expect(mockCompleteMove).toHaveBeenCalledWith('move-1');
+    mockCourse = previous;
   });
 
   it('does not seed into a conversation that already has messages', () => {

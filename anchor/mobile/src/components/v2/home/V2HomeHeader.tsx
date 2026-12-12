@@ -2,7 +2,7 @@ import type { ViewInstance } from 'react-native';
 import React, { memo, useEffect, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { Settings2 } from 'lucide-react-native';
+import { Settings2, UserRound } from 'lucide-react-native';
 import { V2IconButton } from '@/components/v2';
 import { colors, spacing, typography } from '@/theme/v2';
 
@@ -95,7 +95,14 @@ function V2HomeHeaderComponent({
               onError={() => setAvatarFailed(true)}
             />
           ) : (
-            <View style={styles.avatarFallback}><Text style={styles.avatarInitial}>{profileInitial ?? ''}</Text></View>
+            <View testID="v2-home-avatar-fallback" style={styles.avatarFallback}>
+              {/* No name yet (a guest): a clear person glyph, never an empty placeholder disc. */}
+              {profileInitial ? (
+                <Text style={styles.avatarInitial}>{profileInitial}</Text>
+              ) : (
+                <UserRound size={20} color={colors.text.primary} strokeWidth={1.6} />
+              )}
+            </View>
           )}
           <View pointerEvents="none" style={styles.settingsBadge}>
             <Settings2 size={11} color={colors.text.secondary} strokeWidth={2} />
@@ -145,7 +152,16 @@ const styles = StyleSheet.create({
   greetingGroup: { flex: 1, minWidth: 0 },
   avatar: { width: 40, height: 40, borderRadius: 20 },
   avatarButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  avatarFallback: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.grouped, alignItems: 'center', justifyContent: 'center' },
+  avatarFallback: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.grouped,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.default,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   avatarInitial: { fontFamily: typography.bodySemiBold, fontSize: 16, color: colors.text.primary },
   settingsBadge: {
     position: 'absolute',

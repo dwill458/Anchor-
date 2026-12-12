@@ -93,7 +93,7 @@ export function draftFromProposal(course: CourseDetail, proposal: ChartProposal)
         metricLabel: waypoint.metricLabel,
         metricTarget: waypoint.metricTarget,
         metricBaseline: waypoint.metricBaseline,
-        suggestedMoves: (waypoint.moves ?? []).map((move) => ({ title: move.title, rationale: move.rationale })),
+        suggestedMoves: waypoint.moves ?? [],
       };
     });
   const keptIds = new Set(proposed.map((waypoint) => waypoint.id).filter(Boolean));

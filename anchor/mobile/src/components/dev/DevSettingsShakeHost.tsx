@@ -14,6 +14,16 @@ export function DevSettingsShakeHost() {
 
   useEffect(() => {
     if (!__DEV__) return;
+    // Hide the Expo Dev Client floating gray gear ("Tools") FAB so it never leaks over app headers.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { requireOptionalNativeModule } = require('expo-modules-core') as {
+        requireOptionalNativeModule?: (name: string) => { setToolsButtonVisible?: (visible: boolean) => Promise<void> } | null;
+      };
+      void requireOptionalNativeModule?.('ExpoDevMenu')?.setToolsButtonVisible?.(false);
+    } catch {
+      // Non-dev-client or test runtime.
+    }
     DevSettings.addMenuItem?.('Anchor dev settings', () => setOpen(true));
     DevSettings.addMenuItem?.('Toggle hide dev controls', () => {
       const { devHideDevControls, setDevHideDevControls } = useSettingsStore.getState();

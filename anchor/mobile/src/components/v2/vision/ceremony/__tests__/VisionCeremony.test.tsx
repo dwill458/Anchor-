@@ -133,9 +133,9 @@ describe('Vision ceremony', () => {
     const view = setup(); fireEvent.press(view.getByLabelText(copy.createVision));
     fireEvent(view.getByTestId('vision-prompt-input'), 'focus');
     fireEvent.press(view.getByTestId('dev-image-model-vision'));
-    fireEvent.press(view.getByLabelText('OpenAI Flare'));
-    expect(useDevImageModelStore.getState().vision).toBe('gpt-image-2.5-flare');
-    expect(view.getByTestId('dev-image-model-vision').props.accessibilityLabel).toBe('Dev model: OpenAI Flare');
+    fireEvent.press(view.getByLabelText('GPT-Image 2.6 Flare'));
+    expect(useDevImageModelStore.getState().vision).toBe('gpt-image-2.6-flare');
+    expect(view.getByTestId('dev-image-model-vision').props.accessibilityLabel).toBe('Dev model: GPT-Image 2.6 Flare');
   });
   it('a PARTIAL job develops only its real image and never reveals a missing slot', async () => {
     mockJob = job('PARTIAL', candidates.slice(0, 1));

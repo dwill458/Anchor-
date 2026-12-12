@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { V2Button, V2EmptyState, V2InlineError } from '@/components/v2';
+import { HOME_HERO_MAX_FIT_REDUCTION } from '@/components/v2/home/homeHeroLayout';
 import { V2HomeChartSection, V2HomeBrandMark, V2HomeCreamSplice, V2HomeGettingStarted, V2HomeHeader, V2HomeHero, V2HomeProgressSection, V2HomeRecentActivitySection, V2HomeTodaySection, V2HomeVisionSection } from '@/components/v2/home';
 import { buildTodayForDisplay, planTodaySwap, resolveVisionAlternateImage, resolveVisionHeroImage, useV2HomeModel, type TodaySwapPlan } from '@/adapters/v2/home';
 import { useV2ReduceMotion, useV2Responsive } from '@/hooks/v2';
@@ -143,6 +144,11 @@ export function V2HomeScreen() {
 
   const scrollViewportRef = useRef<ViewInstance>(null);
   const teachingScrollSize = useRef({ content: 0, viewport: 0 });
+  // First-viewport fit: Home's first screen ends on a whole Getting started card, never a clipped one.
+  const firstViewportFit = useRef({ graphiteY: 0, cardBottom: 0 });
+  const [heroFitReduction, setHeroFitReduction] = useState(0);
+  const renderedFitReduction = useRef(0);
+  renderedFitReduction.current = heroFitReduction;
   const teachingScrollActive = useSharedValue(false);
   const [carouselMoving, setCarouselMoving] = useState(false);
   const [homeMotionActive, setHomeMotionActive] = useState(true);
@@ -647,6 +653,21 @@ export function V2HomeScreen() {
     }
   }, [intents, selectedId, todayForDisplay, teachingAccountId]);
 
+  // First arrival: the Anchor and Today's Step 1 are one action, not two competing ones. Until the
+  // first practice, tapping the Anchor begins Step 1 and the separate "Tap your anchor" cue stays away.
+  const firstPracticePending = !hasCompletedPractice && todayForDisplay.state === 'ready' && !todayForDisplay.doneToday;
+  // Read through a ref so the hero's handler stays stable when Today resolves (render budget).
+  const heroOpenRoute = useRef({ firstPracticePending, handleBeginToday, handleOpenActive, selectedId });
+  heroOpenRoute.current = { firstPracticePending, handleBeginToday, handleOpenActive, selectedId };
+  const handleHeroOpen = useCallback((anchorId: string, source?: AnchorWindowRect) => {
+    const route = heroOpenRoute.current;
+    if (route.firstPracticePending && anchorId === route.selectedId) {
+      route.handleBeginToday();
+      return;
+    }
+    route.handleOpenActive(anchorId, source);
+  }, []);
+
   const handleOpenAllPractices = useCallback(() => {
     track('v2_home_all_practices_tapped');
     if (selectedId) intents.onOpenPractice(selectedId);
@@ -684,6 +705,35 @@ export function V2HomeScreen() {
       actions[step]();
     });
   };
+
+  /**
+   * When the Getting started card ends a little past the visible bottom, the hero gives back just
+   * enough (up to HOME_HERO_MAX_FIT_REDUCTION) for it to sit whole above the bottom inset. Converges:
+   * each pass adds the remaining overflow to the reduction already applied.
+   */
+  const fitFirstArrival = firstPracticePending && model.anchorList.length === 1;
+  const refitFirstViewport = useCallback(() => {
+    const { graphiteY, cardBottom } = firstViewportFit.current;
+    const viewport = teachingScrollSize.current.viewport;
+    // Only on first arrival: one Anchor and the trimmed Today card, so the height being fitted is the
+    // same on every visit. Later, Today's height varies per Anchor, and fitting it there made the
+    // Anchor grow and shrink while swiping between Anchors.
+    if (!fitFirstArrival || !gettingStarted.visible || cardBottom <= 0 || graphiteY <= 0 || viewport <= 0) {
+      setHeroFitReduction(previous => (previous === 0 ? previous : 0));
+      return;
+    }
+    const visibleBottom = viewport - insets.bottom - FIRST_VIEWPORT_BREATHING_ROOM;
+    // The measurements reflect the reduction that was rendered, not one queued since: basing the
+    // answer on it keeps repeated calls (one per onLayout) from stacking the same overflow twice.
+    const rendered = renderedFitReduction.current;
+    setHeroFitReduction(previous => {
+      const needed = Math.ceil(rendered + graphiteY + cardBottom - visibleBottom);
+      // Beyond the cap shrinking cannot make the card whole, so the hero keeps its full size.
+      const next = needed <= 0 || needed > HOME_HERO_MAX_FIT_REDUCTION ? 0 : needed;
+      return Math.abs(next - previous) <= 1 ? previous : next;
+    });
+  }, [fitFirstArrival, gettingStarted.visible, insets.bottom]);
+  useEffect(() => { refitFirstViewport(); }, [refitFirstViewport]);
 
   const header = (
     <View style={[styles.headerInset, { paddingHorizontal: gutter }]}>
@@ -746,7 +796,9 @@ export function V2HomeScreen() {
 
   return (
     <HomeArrivalProvider value={arrival.context}>
-    <SafeAreaView edges={TOP_EDGE} style={styles.creamScreen} testID="v2-home-screen">
+    {/* Padded from the insets already known at mount (not a SafeAreaView, which measures after the
+        first frame and dropped the whole of Home by the status-bar height on arrival). */}
+    <View style={[styles.creamScreen, { paddingTop: insets.top }]} testID="v2-home-screen">
       <StatusBar style="dark" />
       <V2AssetPrewarm sources={nextScreenArt} remoteUris={prewarmRemoteUris} />
       <GestureDetector gesture={elastic.elasticPan}>
@@ -756,6 +808,7 @@ export function V2HomeScreen() {
         ref={elastic.scrollRef}
         onLayout={event => {
           teachingScrollSize.current.viewport = event.nativeEvent.layout.height;
+          refitFirstViewport();
           elastic.maxScroll.value = Math.max(0, teachingScrollSize.current.content - teachingScrollSize.current.viewport);
         }}
         onContentSizeChange={(_width, height) => {
@@ -792,7 +845,7 @@ export function V2HomeScreen() {
                   if (other) { setSwitchLesson(null); handleSelectAnchor(other.anchor.id); }
                 } } : undefined}
                 reveal={() => getTeachingRect(heroTip === 'home.thread' ? threadTeachingRef : anchorTeachingRef, true)} /> : undefined}
-              showTapAnchorChip={gettingStarted.anchorStepIncomplete && !anchorBubbleActive && !heroTip}
+              showTapAnchorChip={hasCompletedPractice && gettingStarted.anchorStepIncomplete && !anchorBubbleActive && !heroTip}
               anchors={model.anchorList}
               selectedIndex={model.selectedIndex}
               thread={model.thread}
@@ -801,7 +854,8 @@ export function V2HomeScreen() {
               auraActive={heroOnscreen && teachingFocus.isFocused}
               onMotionChange={handleCarouselMotion}
               onSelect={handleSelectAnchor}
-              onOpenActive={handleOpenActive}
+              fitReduction={heroFitReduction}
+              onOpenActive={handleHeroOpen}
               onOpenProgress={handleOpenProgress}
               onOpenAllAnchors={handleOpenAllAnchors}
             />
@@ -814,7 +868,7 @@ export function V2HomeScreen() {
         </View>
 
         {/* ── Graphite system world ── */}
-        <Animated.View testID="v2-home-graphite-zone" style={[styles.graphiteZone, { paddingHorizontal: gutter, paddingBottom: 56 + insets.bottom }, arrival.lowerStyle]}>
+        <Animated.View onLayout={event => { firstViewportFit.current.graphiteY = event.nativeEvent.layout.y; refitFirstViewport(); }} testID="v2-home-graphite-zone" style={[styles.graphiteZone, { paddingHorizontal: gutter, paddingBottom: 56 + insets.bottom }, arrival.lowerStyle]}>
           {/* Product signature: opens the ink field, beneath the keel and above Today. */}
           <V2HomeBrandMark testID="v2-home-brand-mark" />
 
@@ -826,6 +880,7 @@ export function V2HomeScreen() {
                 testID="v2-home-today"
                 today={todayForDisplay}
                 showStep1={!hasCompletedPractice}
+                compact={firstPracticePending}
                 visionCoverUri={todayVisionUri}
                 visionCoverIsReused={todayVisionIsReused}
                 contentStyle={contentVeilStyle}
@@ -845,6 +900,11 @@ export function V2HomeScreen() {
               </Animated.View>
             ) : null}
           </View>
+          <View collapsable={false} onLayout={event => {
+            const { y, height } = event.nativeEvent.layout;
+            firstViewportFit.current.cardBottom = height > 0 ? y + height : 0;
+            refitFirstViewport();
+          }}>
           <V2HomeGettingStarted
             visible={gettingStarted.visible}
             anchorName={model.selectedAnchor?.intentionText}
@@ -856,6 +916,7 @@ export function V2HomeScreen() {
             onShowMe={openChecklistStep}
             onDismiss={handleDismissGettingStarted}
           />
+          </View>
           <Animated.View style={contentVeilStyle}>
           <View ref={visionTeachingRef} collapsable={false}>
           <V2HomeVisionSection vision={model.vision} categoryColor={categoryColor}
@@ -938,12 +999,14 @@ export function V2HomeScreen() {
         </View>
       ) : null}
       <VisionHomeReturnSkip sceneId={visionReturn.sceneId} />
-    </SafeAreaView>
+    </View>
     </HomeArrivalProvider>
   );
 }
 
 const TOP_EDGE = ['top'] as const;
+/** Clear air between the Getting started card and the bottom inset on first arrival. */
+const FIRST_VIEWPORT_BREATHING_ROOM = 12;
 
 const styles = StyleSheet.create({
   creamScreen: {

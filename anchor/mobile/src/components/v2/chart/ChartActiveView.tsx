@@ -114,8 +114,11 @@ type Props = {
    * visit (the route draws once, the flag settles, the camera lands).
    */
   entrance?: 'reveal' | 'open';
-  /** Focus (recommendedMode 'focus') or Deep Focus ('deep_prime') from the day-closed card. */
-  onOpenPractice?: (mode: 'focus' | 'deep_prime') => void;
+  /** Focus ('focus'), Deep Prime ('deep_prime'), or Visualize ('visualize') bound to the Today card. */
+  onOpenPractice?: (mode: 'focus' | 'deep_prime' | 'visualize') => void;
+  /** Bound dynamically to the user's current Today card practice mode/action. */
+  practiceMode?: 'focus' | 'deep_prime' | 'visualize';
+  practiceLabel?: string;
   /** Opens the existing Anchor Details screen from the sheet. */
   onOpenAnchor?: () => void;
   /** Opens Ask Chart from the sheet ("Help me move forward"). */
@@ -198,6 +201,8 @@ export function ChartActiveView({
   actionError,
   entrance = 'open',
   onOpenPractice,
+  practiceMode,
+  practiceLabel,
   onOpenAnchor,
   onAskChart,
   threadStrength,
@@ -1297,7 +1302,7 @@ export function ChartActiveView({
       <ChartMap testID="chart-hero-map" width={width} height={height} frame={frame} table={table} placement={placement} anim={anim} markers={markersShown} categoryColor={categoryColor} category={identity.category ?? undefined} reducedMotion={reducedMotion} arrived={arrived} clouds weather="living" continuous={entrance === 'reveal'} onShown={onMapShown} revision={revision} summitArt={summitArt} plantedFlag={flagPlanted} onMarkerPress={handleMarkerPress} onMapPress={handleMapPress} />
       {ceremony && !ceremony.isLast && view.waypoints[ceremony.index] ? <ChartReachBeat visible={ceremony.filled && !ceremony.advanced} number={view.waypoints[ceremony.index].number} title={view.waypoints[ceremony.index].title} category={identity.category} reducedMotion={reducedMotion} bottom={height - sheetPositions.peek + 12} /> : null}
       <ChartSheet ref={sheetRef} reducedMotion={reducedMotion} busy={sequenceBusy} onDetentChange={onDetentChange} overlay={<ChartOneMoveTeaching visible={teachingVisible && !celebrationActive} replayVersion={teachingReplayVersion} reducedMotion={reducedMotion} detent={sheetDetent} targets={teachingTargets} viewportRef={oneMoveViewportRef} viewportLayoutRevision={teachingViewportRevision} onRequestVisible={requestTeachingVisibility} onReady={markTeachingShown} onVisible={markTeachingShown} onHidden={chartGuidance.markHidden} onDismiss={dismissTeaching} />}>
-        <ChartSheetContent view={view} waypointId={panelWaypointId} chart={panelActions} category={identity.category} reducedMotion={reducedMotion} actionError={actionError} bottomInset={insets.bottom} onBack={backToCurrent} onReached={handleReached} inputs={inputs} hw={effectiveHw} vision={vision} onOpenVision={onOpenVision} onOpenLog={onOpenLog} onRelease={onRelease ?? onAdjust} onOpenPractice={onOpenPractice} anchorArt={anchorArt} onOpenAnchor={onOpenAnchor} onAskChart={onAskChart} threadStrength={threadStrength} onCompleteMove={handleCompleteMove} oneMoveRowRef={oneMoveRowRef} oneMoveCircleRef={oneMoveCircleRef} oneMoveBodyRef={oneMoveBodyRef} scrollViewportRef={oneMoveViewportRef} onScrollViewportLayout={onTeachingViewportLayout} onReplayTeaching={replayTeaching} commit={commit} onCommitDismiss={dismissCommit} onContentApplied={onChartContentApplied} dayClosedHold={dayHold} arrived={arrived} entrance={entrance} stale={stale} viewWaypoint={focusRouteWaypoint} onExpandSheet={() => { if (!runner.isBusy()) sheetRef.current?.snapTo('full'); }} swapRevision={swapRevision} isContentLocked={isContentLocked} stillRight={showStillRight ? <ChartInkCard testID="chart-still-right" style={styles.stillRight}><Text style={styles.cardTitle}>{CHART_COPY.adjust.stillRight}</Text><View style={styles.row}><ChartInkButton label={CHART_COPY.adjust.keep} variant="outline" onPress={() => setShowStillRight(false)} style={styles.flex} /><ChartInkButton label={CHART_COPY.review.adjust} onPress={() => { setShowStillRight(false); onAdjust(); }} style={styles.flex} /></View></ChartInkCard> : null} />
+        <ChartSheetContent view={view} waypointId={panelWaypointId} chart={panelActions} category={identity.category} reducedMotion={reducedMotion} actionError={actionError} bottomInset={insets.bottom} onBack={backToCurrent} onReached={handleReached} inputs={inputs} hw={effectiveHw} vision={vision} onOpenVision={onOpenVision} onOpenLog={onOpenLog} onRelease={onRelease ?? onAdjust} onOpenPractice={onOpenPractice} practiceMode={practiceMode} practiceLabel={practiceLabel} anchorArt={anchorArt} onOpenAnchor={onOpenAnchor} onAskChart={onAskChart} threadStrength={threadStrength} onCompleteMove={handleCompleteMove} oneMoveRowRef={oneMoveRowRef} oneMoveCircleRef={oneMoveCircleRef} oneMoveBodyRef={oneMoveBodyRef} scrollViewportRef={oneMoveViewportRef} onScrollViewportLayout={onTeachingViewportLayout} onReplayTeaching={replayTeaching} commit={commit} onCommitDismiss={dismissCommit} onContentApplied={onChartContentApplied} dayClosedHold={dayHold} arrived={arrived} entrance={entrance} stale={stale} viewWaypoint={focusRouteWaypoint} onExpandSheet={() => { if (!runner.isBusy()) sheetRef.current?.snapTo('full'); }} swapRevision={swapRevision} isContentLocked={isContentLocked} stillRight={showStillRight ? <ChartInkCard testID="chart-still-right" style={styles.stillRight}><Text style={styles.cardTitle}>{CHART_COPY.adjust.stillRight}</Text><View style={styles.row}><ChartInkButton label={CHART_COPY.adjust.keep} variant="outline" onPress={() => setShowStillRight(false)} style={styles.flex} /><ChartInkButton label={CHART_COPY.review.adjust} onPress={() => { setShowStillRight(false); onAdjust(); }} style={styles.flex} /></View></ChartInkCard> : null} />
       </ChartSheet>
 
       {/* Only while the waypoint scene is the active skippable scene: a tap lands it on its settled state. */}
@@ -1314,16 +1319,7 @@ export function ChartActiveView({
           <MenuItem label={CHART_COPY.review.adjust} onPress={() => { setMenuOpen(false); onAdjust(); }} />
           <MenuItem label={CHART_COPY.active.courseLogCta} onPress={() => { setMenuOpen(false); onOpenLog(); }} />
           <MenuItem label={CHART_COPY.active.viewVision} onPress={() => { setMenuOpen(false); onOpenVision(); }} />
-          {!arrived && targetWaypoint && targetWaypoint.state !== 'completed' ? (
-            <MenuItem
-              label="Mark waypoint reached"
-              testID="chart-mark-waypoint"
-              onPress={() => {
-                setMenuOpen(false);
-                setConfirmOpen(true);
-              }}
-            />
-          ) : null}
+          <View style={styles.menuDivider} testID="chart-menu-divider" />
           <MenuItem
             label={CHART_COPY.archive.menuItem}
             testID="chart-archive-menu-item"
@@ -1395,6 +1391,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: spacing[3] },
   menu: { paddingHorizontal: spacing[5], paddingBottom: spacing[4], backgroundColor: T.panel, borderTopLeftRadius: radii.xl, borderTopRightRadius: radii.xl },
   menuItem: { minHeight: 52, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: T.line },
+  menuDivider: { height: 1, backgroundColor: 'rgba(255, 255, 255, 0.14)', marginVertical: 6 },
   menuText: { ...typography.labelLG, color: T.light },
   menuTextDestructive: { color: colors.semantic.error },
 });

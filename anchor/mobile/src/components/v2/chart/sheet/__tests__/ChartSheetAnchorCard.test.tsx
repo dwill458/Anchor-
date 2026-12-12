@@ -6,46 +6,38 @@ jest.mock('@/components/v2/anchor/CircularAnchorRenderer', () => {
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { ChartSheetAnchorCard } from '../ChartSheetAnchorCard';
-import { panelAccent } from '../../panel/chartPanelColors';
 
 const art = { svg: '<svg id="mine"/>', imageUrl: null, category: 'career', expression: null };
 
 describe('ChartSheetAnchorCard', () => {
-  it('shows the person’s real Anchor, its stored Thread Strength, and routes each tap', () => {
+  it('renders the Anchor coin, "Keep your intention strong", and routes the single practice CTA', () => {
     const onOpenAnchor = jest.fn();
     const onOpenPractice = jest.fn();
-    const screen = render(<ChartSheetAnchorCard category="career" anchorArt={art} threadStrength={53} practiced={false} onOpenAnchor={onOpenAnchor} onOpenPractice={onOpenPractice} />);
+    const screen = render(<ChartSheetAnchorCard category="career" anchorArt={art} practiced={false} onOpenAnchor={onOpenAnchor} onOpenPractice={onOpenPractice} />);
     expect(screen.getByLabelText('avatar:<svg id="mine"/>:career')).toBeTruthy();
-    expect(screen.getByTestId('chart-anchor-strength').props.accessibilityLabel).toBe('Thread Strength 53 percent');
-    expect(screen.getByText('Thread Strength')).toBeTruthy();
-    expect(screen.getByText('53%')).toBeTruthy();
+    expect(screen.getByText('Keep your intention strong')).toBeTruthy();
+    expect(screen.getByText('Focus')).toBeTruthy();
     fireEvent.press(screen.getByTestId('chart-open-anchor'));
     fireEvent.press(screen.getByTestId('chart-practice-row'));
     expect(onOpenAnchor).toHaveBeenCalledTimes(1);
     expect(onOpenPractice).toHaveBeenCalledWith('focus');
   });
 
-  it('rounds and clamps the stored value, and hides the line while the Anchor is unmeasured', () => {
-    expect(render(<ChartSheetAnchorCard category="career" anchorArt={art} threadStrength={53.6} practiced={false} />).getByText('54%')).toBeTruthy();
-    expect(render(<ChartSheetAnchorCard category="career" anchorArt={art} threadStrength={140} practiced={false} />).getByText('100%')).toBeTruthy();
-    expect(render(<ChartSheetAnchorCard category="career" anchorArt={art} threadStrength={null} practiced={false} />).queryByTestId('chart-anchor-strength')).toBeNull();
-  });
-
-  it('after practicing today it says so and offers Deep Focus through the same existing practice entry', () => {
+  it('dynamically binds label and destination to Today practice mode (Visualize / Deep Focus / Focus)', () => {
     const onOpenPractice = jest.fn();
-    const screen = render(<ChartSheetAnchorCard category="career" anchorArt={art} threadStrength={40} practiced onOpenPractice={onOpenPractice} />);
-    expect(screen.getByText('Practiced today')).toBeTruthy();
-    fireEvent.press(screen.getByTestId('chart-practice-row'));
-    expect(onOpenPractice).toHaveBeenCalledWith('deep_prime');
-  });
+    const vis = render(<ChartSheetAnchorCard category="career" anchorArt={art} practiced={false} practiceMode="visualize" practiceLabel="Visualize" onOpenPractice={onOpenPractice} />);
+    expect(vis.getByText('Visualize')).toBeTruthy();
+    fireEvent.press(vis.getByTestId('chart-practice-row'));
+    expect(onOpenPractice).toHaveBeenCalledWith('visualize');
 
-  it('takes its colour from the Anchor’s category, never a fixed one', () => {
-    const career = render(<ChartSheetAnchorCard category="career" anchorArt={art} practiced={false} onOpenPractice={jest.fn()} />);
-    const health = render(<ChartSheetAnchorCard category="health" anchorArt={art} practiced={false} onOpenPractice={jest.fn()} />);
-    const flat = (node: { props: { style?: unknown } }) => JSON.stringify(typeof node.props.style === 'function' ? (node.props.style as (s: { pressed: boolean }) => unknown)({ pressed: false }) : node.props.style);
-    expect(flat(career.getByTestId('chart-practice-row'))).toContain(panelAccent('career').fill);
-    expect(flat(health.getByTestId('chart-practice-row'))).toContain(panelAccent('health').fill);
-    expect(panelAccent('career').fill).not.toBe(panelAccent('health').fill);
+    const dp = render(<ChartSheetAnchorCard category="career" anchorArt={art} practiced practiceMode="deep_prime" practiceLabel="Deep Focus" onOpenPractice={onOpenPractice} />);
+    expect(dp.getByText('Deep Focus')).toBeTruthy();
+    fireEvent.press(dp.getByTestId('chart-practice-row'));
+    expect(onOpenPractice).toHaveBeenCalledWith('deep_prime');
+    // Without an explicit label the fallback is still the user-facing name, never the server id.
+    const fallback = render(<ChartSheetAnchorCard category="career" anchorArt={art} practiced practiceMode="deep_prime" onOpenPractice={onOpenPractice} />);
+    expect(fallback.getByText('Deep Focus')).toBeTruthy();
+    expect(fallback.queryByText('Deep Prime')).toBeNull();
   });
 
   it('is not interactive where there is nothing to open', () => {

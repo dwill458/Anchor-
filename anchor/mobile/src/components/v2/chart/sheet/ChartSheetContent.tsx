@@ -11,7 +11,7 @@ import { ChartSheetGrabZone, ChartSheetScrollArea, ChartSheetTier, type ChartShe
 import { ChartRouteSegments } from './ChartRouteSegments';
 import { ChartRouteList } from './ChartRouteList';
 import { ChartSheetHelpRow } from './ChartSheetHelpRow';
-import { ChartSheetAnchorCard } from './ChartSheetAnchorCard';
+import { ChartSheetAnchorCard, type ChartPracticeMode } from './ChartSheetAnchorCard';
 import type { ChartAnchorArt } from '../ChartLandscape';
 
 type Props = ChartWaypointContentProps & {
@@ -26,6 +26,9 @@ type Props = ChartWaypointContentProps & {
   onAskChart?: () => void;
   /** The Anchor's stored Thread Strength (0–100), shown on the Anchor card. Display only. */
   threadStrength?: number | null;
+  /** Bound dynamically to the user's current Today card practice mode/action. */
+  practiceMode?: ChartPracticeMode;
+  practiceLabel?: string;
 };
 
 /** The handler/modal owner and all three tier frames survive a content swap. */
@@ -44,7 +47,6 @@ const Content = memo(function Content({ snapshot }: { snapshot: Props }) {
             {parts.isCurrent && snapshot.onReplayTeaching ? <Pressable accessibilityRole="button" accessibilityLabel={CHART_COPY.sheet.teachingHelp} onPress={snapshot.onReplayTeaching} hitSlop={8} style={styles.help}><Text style={styles.helpText}>?</Text></Pressable> : null}
           </View>
         </View>
-        {parts.isCurrent && parts.value && !parts.oneMove ? <Text style={styles.value}>{parts.value}</Text> : null}
         {snapshot.stale ? <Text style={styles.offline} testID="chart-offline">{CHART_COPY.active.offline}</Text> : null}
         <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>{snapshot.arrived ? COPY.arrivedTitle : parts.waypoint.title}</Text>
         <ChartPanelDensity.Provider value="peek">{parts.peek}</ChartPanelDensity.Provider>
@@ -56,14 +58,27 @@ const Content = memo(function Content({ snapshot }: { snapshot: Props }) {
         </View>
         <ChartSheetTier tier="half">
           {snapshot.stillRight}
-          {showAnchorCard ? <ChartSheetAnchorCard category={snapshot.category} anchorArt={snapshot.anchorArt!} threadStrength={snapshot.threadStrength ?? null} practiced={parts.practiced} onOpenAnchor={snapshot.onOpenAnchor} onOpenPractice={snapshot.onOpenPractice} /> : null}
+          {showAnchorCard ? <ChartSheetAnchorCard category={snapshot.category} anchorArt={snapshot.anchorArt!} threadStrength={snapshot.threadStrength ?? null} practiced={parts.practiced} practiceMode={snapshot.practiceMode} practiceLabel={snapshot.practiceLabel} onOpenAnchor={snapshot.onOpenAnchor} onOpenPractice={snapshot.onOpenPractice} /> : null}
           {parts.isCurrent && !snapshot.arrived ? <ChartSheetHelpRow category={snapshot.category} onAskChart={snapshot.onAskChart} /> : null}
           {parts.isCurrent ? <ChartRouteSegments view={snapshot.view} inputs={snapshot.inputs} hw={snapshot.hw} color={accent.text} reducedMotion={snapshot.reducedMotion} /> : null}
           {parts.half}
           {/* DEFERRED: the pencil sat alone under the route segments; it now lives in the header row beside the ? button. */}
         </ChartSheetTier>
         <ChartSheetTier tier="full">
-          <ChartRouteList view={snapshot.view} inputs={snapshot.inputs} hw={snapshot.hw} color={accent.text} viewWaypoint={snapshot.viewWaypoint} onReach={parts.requestReach} reachBusy={parts.reachBusy} reachError={parts.reachError} reachLabel={parts.waypoint.isDestination ? COPY.ctaMarkDestination : COPY.ctaMark} />
+          <ChartRouteList
+            view={snapshot.view}
+            inputs={snapshot.inputs}
+            hw={snapshot.hw}
+            color={accent.text}
+            accent={accent}
+            viewWaypoint={snapshot.viewWaypoint}
+            onCompleteMove={snapshot.onCompleteMove ?? snapshot.chart.completeMove}
+            chart={snapshot.chart}
+            onReach={parts.requestReach}
+            reachBusy={parts.reachBusy}
+            reachError={parts.reachError}
+            reachLabel={parts.waypoint.isDestination ? 'Finish route' : 'Mark waypoint reached'}
+          />
           {parts.full}
         </ChartSheetTier>
       </ChartSheetScrollArea>

@@ -2,6 +2,7 @@ import { colors } from '@/theme/colors';
 import type { DrawnPoint } from '@/utils/sigil/drawnGeometry';
 import type { DrawnHero, IntentLayout, MapLayout, Pt } from '../geometry';
 import type { CreationTimeline } from '../useCreationTimeline';
+import type { DistillBand } from './distillTiming';
 
 export interface Palette {
   /** Foreground ink for this pass: ink on cream, cream on ink. */
@@ -31,6 +32,14 @@ export interface SceneContext {
   entry: 'glide' | 'fade';
   /** The one line naming the field this intention takes shape on, shown during Map. Null on the draw path. */
   fieldLine: string | null;
+  /**
+   * Typed anchors choose their style right after the handoff, before Distill, so generation can
+   * run under the ritual. The draw path still chooses after its Forget-settle (it has no
+   * structure to send until the drawing is done).
+   */
+  styleFirst: boolean;
+  /** Where the ink band rests and sweeps during the handoff and Distill. */
+  band: DistillBand;
 }
 
 /** Live, per-frame draw state for the draw pad. */

@@ -56,6 +56,8 @@ type Props = {
   renderExtra?: (message: AskUiMessage) => React.ReactNode;
   /** Where the person is on the Chart (waypoint · move), shown under the intention. */
   contextLine?: string | null;
+  /** Optional pinned context card shown at the top of the list (e.g. "Your move" header in guided assist). */
+  headerCard?: React.ReactNode;
   /** Skill starters. Shown only before the person has said anything, so they never compete with real suggestions. */
   starters?: AskStarter[];
   testID?: string;
@@ -93,7 +95,7 @@ function errorLine(kind: string | undefined): string {
  */
 export function AskChartView({
   ask, intention, category, anchorArt, reducedMotion, onBack, headerRight, primaryAction, secondaryAction,
-  composerValue, onComposerChange, onSend, composerLeading, composerTrailing, canSendEmpty, sendBlocked, composerReplacement, overlay, footerExtra, renderExtra, contextLine, starters, testID, handoffThinking = false,
+  composerValue, onComposerChange, onSend, composerLeading, composerTrailing, canSendEmpty, sendBlocked, composerReplacement, overlay, footerExtra, renderExtra, contextLine, headerCard, starters, testID, handoffThinking = false,
 }: Props) {
   const insets = useSafeAreaInsets();
   const accent = useAskAccent(category);
@@ -224,7 +226,11 @@ export function AskChartView({
     [accent, anchorArt, category, reducedMotion, ask.retry, renderExtra, followLine, handoffThinking]
   );
 
-  const pickSuggestion = useCallback((text: string) => ask.send(text), [ask]);
+  const pickSuggestion = useCallback((text: string) => {
+    if (!lastMessage?.multiSelect) return ask.send(text);
+    const choices = composerValue.split('; ').filter(Boolean);
+    onComposerChange((choices.includes(text) ? choices.filter(choice => choice !== text) : [...choices, text]).join('; '));
+  }, [ask, composerValue, lastMessage?.multiSelect, onComposerChange]);
   const error = state.error;
   // Replies wait until the question has been fully said (a tap on the bubble skips ahead).
   const showSuggestions = ask.suggestions.length > 0 && !primaryAction && !stillSpeaking;
@@ -266,6 +272,7 @@ export function AskChartView({
           style={styles.list}
           contentContainerStyle={styles.listContent}
           ItemSeparatorComponent={Separator}
+          ListHeaderComponent={headerCard ? <View style={styles.headerCardWrap}>{headerCard}</View> : undefined}
           ListFooterComponent={showSuggestions ? <AskSuggestions key={lastMessage?.key} inline suggestions={ask.suggestions} accent={accent} reducedMotion={reducedMotion} onPick={pickSuggestion} /> : undefined}
           onScroll={onScroll}
           onScrollBeginDrag={event => { userScrolling.current = true; currentOffset.current = event.nativeEvent.contentOffset.y; }}
@@ -370,6 +377,7 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   conversationFrame: { flex: 1, overflow: 'hidden' },
   listContent: { paddingHorizontal: spacing[4], paddingTop: spacing[3], paddingBottom: spacing[4] },
+  headerCardWrap: { marginBottom: spacing[4] },
   separator: { height: spacing[4] },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing[3], paddingHorizontal: spacing[6] },
   failTitle: { ...typography.headingMD, color: colors.text.primary, textAlign: 'center' },

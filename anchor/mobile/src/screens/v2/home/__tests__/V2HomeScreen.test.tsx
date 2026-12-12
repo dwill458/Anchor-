@@ -129,7 +129,7 @@ beforeEach(() => {
   useAnchorStore.setState({ anchors: [], currentAnchorId: undefined });
   useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'Deontrez' } as never, hasCompletedOnboarding: false });
   useCourseStore.setState({ activeCourse: null });
-  useSessionStore.setState({ practiceHistory: [] });
+  useSessionStore.setState({ practiceHistory: [], totalSessionsCount: 0, sessionLog: [] });
   mockUseChartPreview.mockReturnValue(selectChartPreview(null));
 });
 
@@ -232,8 +232,22 @@ describe('Home structure', () => {
     expect(onOpenProgress).toHaveBeenCalledWith('a');
   });
 
+  it('on first arrival, tapping the Anchor begins Step 1 instead of a separate "Tap your anchor" cue', async () => {
+    oneAnchor();
+    renderHome();
+    await waitFor(() => expect(screen.getByTestId('v2-home-today-step1')).toBeTruthy());
+    expect(screen.queryByTestId('v2-home-tap-anchor-chip')).toBeNull();
+    (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
+      .mockImplementation((callback) => callback(100, 200, 154, 154));
+    fireEvent.press(screen.getByTestId('v2-home-carousel-active'));
+    expect(mockNavigate).toHaveBeenCalledWith('V2Practice', expect.objectContaining({ anchorId: 'a', source: 'home' }));
+    expect(mockNavigate).not.toHaveBeenCalledWith('V2AnchorDetails', expect.anything());
+  });
+
   it('opens Anchor details after the measured artwork copy is mounted', async () => {
     oneAnchor();
+    // After the first practice the Anchor opens its details again.
+    useSessionStore.setState({ totalSessionsCount: 1 });
     renderHome();
     (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
       .mockImplementation((callback) => callback(100, 200, 154, 154));
@@ -261,6 +275,7 @@ describe('Home structure', () => {
 
   it('still opens details on a deliberate tap with slight finger movement', async () => {
     oneAnchor();
+    useSessionStore.setState({ totalSessionsCount: 1 });
     renderHome();
     (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
       .mockImplementation((callback) => callback(100, 200, 154, 154));
@@ -349,6 +364,18 @@ describe('Consistency (Thread Strength) states', () => {
 });
 
 describe('Today', () => {
+  // The full Today card (reason line, All Practices) follows the first practice; first arrival is compact.
+  beforeEach(() => { useSessionStore.setState({ totalSessionsCount: 1 }); });
+
+  it('on first arrival keeps Today to the practice and Begin', () => {
+    useSessionStore.setState({ totalSessionsCount: 0 });
+    oneAnchor();
+    renderHome();
+    expect(screen.getByTestId('v2-home-today-begin')).toBeTruthy();
+    expect(screen.queryByTestId('v2-home-today-reason')).toBeNull();
+    expect(screen.queryByText('All Practices')).toBeNull();
+  });
+
   it('keeps Today incomplete when only a Chart destination has been reached', () => {
     oneAnchor();
     renderHome({}, { today: {

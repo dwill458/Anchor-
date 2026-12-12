@@ -281,23 +281,45 @@ describe('Chart v2 routes', () => {
   describe('Chart creation is Pro; viewing and working a Chart is not', () => {
     const route = [{ title: 'First waypoint' }];
 
-    it('refuses plan, draft revision and save for a free account, before any write', async () => {
+    it('allows Route Preview (plan and draft adjust) for free accounts, but refuses committing/saving the Chart', async () => {
       mockAccess.hasProAccess = false;
+      mockPlanner.generate.mockResolvedValue({ status: 'proposal', proposal: {} });
+      mockPlanner.adjust.mockResolvedValue({ status: 'proposal', proposal: {} });
+
       const plan = await request(app()).post('/api/v2/anchors/a1/chart/plan').send({ idempotencyKey: key });
       const adjust = await request(app())
         .post('/api/v2/anchors/a1/chart/plan/adjust')
         .send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', draft: { destination: 'Somewhere', waypoints: route } });
+      expect(plan.status).toBe(200);
+      expect(adjust.status).toBe(200);
+
+      mockPrisma.user.updateMany.mockClear();
       const create = await request(app())
         .post('/api/v2/anchors/a1/chart')
         .send({ idempotencyKey: key, destinationText: 'Somewhere', waypoints: route });
-      for (const response of [plan, adjust, create]) {
-        expect(response.status).toBe(403);
-        expect(response.body.error.code).toBe('CHART_PREMIUM_REQUIRED');
-      }
-      expect(mockPlanner.generate).not.toHaveBeenCalled();
-      expect(mockPlanner.adjust).not.toHaveBeenCalled();
+      expect(create.status).toBe(403);
+      expect(create.body.error.code).toBe('CHART_PREMIUM_REQUIRED');
       expect(mockChartService.createChart).not.toHaveBeenCalled();
       expect(mockPrisma.user.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rate-limits free accounts after 5 Route Preview calls per day', async () => {
+      mockAccess.hasProAccess = false;
+      mockPlanner.generate.mockResolvedValue({ status: 'proposal', proposal: {} });
+      // Earlier test in this suite already used 2 preview calls for the same default test user;
+      // keep calling until we hit 429 within 6 requests to confirm the 5/day cap is enforced.
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const res = await request(app())
+          .post('/api/v2/anchors/a1/chart/plan')
+          .send({ idempotencyKey: `free-rate-key-${i}-${Date.now()}` });
+        statuses.push(res.status);
+        if (res.status === 429) {
+          expect(res.body.error.code).toBe('AI_RATE_LIMITED');
+          break;
+        }
+      }
+      expect(statuses).toContain(429);
     });
 
     it('still lets a free account open a Chart, adjust a saved one and complete a Move', async () => {

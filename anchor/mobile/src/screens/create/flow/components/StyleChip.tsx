@@ -25,6 +25,11 @@ interface StyleChipProps {
   height?: number;
   /** Extra label context for assistive tech. */
   accessibilityHint?: string;
+  /**
+   * Draw the anchor on the swatch. Off when the style is chosen before the ritual: the mark is
+   * not revealed yet, so the chip is the style's static preview art alone.
+   */
+  showGlyph?: boolean;
 }
 
 const DEFAULT_ANCHOR_STROKES: Pt[][] = [
@@ -46,6 +51,7 @@ export function StyleChip({
   width = CHIP_WIDTH,
   height = CHIP_HEIGHT,
   accessibilityHint,
+  showGlyph = true,
 }: StyleChipProps) {
   const swatch = useMemo(() => swatchForLane(style.paletteLane), [style.paletteLane]);
 
@@ -111,7 +117,7 @@ export function StyleChip({
             </Rect>
           </Canvas>
         )}
-        {pathData ? (
+        {showGlyph && pathData ? (
           <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
             {strokeLayers.map((layer, index) => (
               <Path

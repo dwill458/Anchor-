@@ -85,18 +85,10 @@ export function V2DevelopmentHome() {
         navigation.navigate('V2Vision', { anchorId });
       },
       onOpenChart: (anchorId, courseId) => {
-        if (isProFeatureLocked()) {
-          navigation.navigate('V2Paywall', {
-            context: 'CHART',
-            resumeIntent: { type: 'open_chart', anchorId },
-          });
-          return;
-        }
         navigation.navigate('V2Chart', { anchorId, courseId });
       },
       onCreateChart: (anchorId) => {
-        if (isProFeatureLocked()) navigation.navigate('V2Paywall', { context: 'CHART', resumeIntent: { type: 'open_chart', anchorId } });
-        else navigation.navigate('V2Chart', { anchorId });
+        navigation.navigate('V2Chart', { anchorId });
       },
       onOpenProgress: (anchorId, options) => navigation.navigate('V2Progress', { anchorId, ...(options?.anchorTransition ? { anchorTransition: true } : {}) }),
       // The first Anchor is always allowed; a second one on the free plan opens the paywall,

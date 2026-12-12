@@ -2,6 +2,7 @@ import { INK_BOUNDARY } from '../creationFlowConfig';
 import { H } from '../geometry';
 import { clamp, ease, lerp, rng, segmentU } from '../motion';
 import type { SceneContext } from './sceneTypes';
+import { distillBoundary } from './distillTiming';
 
 /**
  * The cream/ink boundary: the one piece of "magic". The ink band is a closed region whose top
@@ -50,19 +51,16 @@ export function autoBoundary(ctx: SceneContext, t: number): number {
   const handoffU = segmentU(t, 0, tl.handoff);
 
   if (t < tl.handoff) {
-    // Rises from below the screen to 618 over the handoff, starting 0.15 in.
-    // Reduce motion: no rise — the band is simply there.
-    if (reduceMotion) return INK_BOUNDARY.afterHandoff;
-    return lerp(INK_HIDDEN, INK_BOUNDARY.afterHandoff, ease(clamp((handoffU - 0.15) / 0.85)));
+    // Rises from below the screen to its handoff line (618, or the style band when the style is
+    // chosen first) over the handoff, starting 0.15 in. Reduce motion: the band is simply there.
+    if (reduceMotion) return ctx.band.handoffTo;
+    return lerp(INK_HIDDEN, ctx.band.handoffTo, ease(clamp((handoffU - 0.15) / 0.85)));
   }
 
   if (ctx.isDrawn) return INK_BOUNDARY.held;
 
   const distillEnd = tl.start.distill + tl.distill;
-  if (t < distillEnd) {
-    if (reduceMotion) return INK_BOUNDARY.afterDistill;
-    return lerp(INK_BOUNDARY.afterHandoff, INK_BOUNDARY.afterDistill, ease(segmentU(t, tl.start.distill, distillEnd)));
-  }
+  if (t < distillEnd) return distillBoundary(ctx.band, segmentU(t, tl.start.distill, distillEnd), reduceMotion);
 
   const mapEnd = distillEnd + tl.map;
   if (t < mapEnd) {

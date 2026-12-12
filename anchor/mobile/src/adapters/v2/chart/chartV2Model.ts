@@ -220,3 +220,8 @@ export function formatJourneyDate(iso: string | null | undefined): string | null
   if (Number.isNaN(date.getTime())) return null;
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
+
+/** Legacy charts never recorded priority. Preserve their position order. */
+export function primaryMove(moves: readonly MoveSummary[]) {
+  return moves.find(move => move.isPrimary) ?? moves.find(move => move.isPrimary == null);
+}

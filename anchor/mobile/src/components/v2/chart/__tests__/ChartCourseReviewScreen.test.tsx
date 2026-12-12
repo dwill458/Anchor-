@@ -4,8 +4,6 @@ import { fireEvent, render, within } from '@testing-library/react-native';
 import { ChartCourseReviewScreen } from '../ChartCourseReviewScreen';
 import type { DraftWaypoint } from '../ChartRouteEditor';
 
-// Mock the getter's owning module: spying on a Babel namespace copy of react-native
-// does not replace the named import used by ChartCourseReviewScreen.
 jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
   __esModule: true,
   default: jest.fn(() => ({ width: 360, height: 780, scale: 1, fontScale: 1 })),
@@ -28,7 +26,19 @@ jest.mock('../ChartRouteEditor', () => {
 });
 
 const waypoints: DraftWaypoint[] = [
-  { key: 'a', title: 'Build a steady workout routine', rationale: 'Start with a regular habit.', kind: 'MILESTONE', metricLabel: null, metricTarget: null, metricBaseline: null },
+  {
+    key: 'a',
+    title: 'Build a steady workout routine',
+    rationale: 'Start with a regular habit.',
+    kind: 'MILESTONE',
+    metricLabel: null,
+    metricTarget: null,
+    metricBaseline: null,
+    suggestedMoves: [
+      { title: 'Choose specific workout days', rationale: null, isPrimary: true, estimatedMinutes: 15 },
+      { title: 'Lay out gym clothes tonight', rationale: null, isPrimary: false, estimatedMinutes: 5 },
+    ],
+  },
   { key: 'b', title: 'Increase workout volume gradually', rationale: null, kind: 'MILESTONE', metricLabel: null, metricTarget: null, metricBaseline: null },
   { key: 'c', title: 'Celebrate measurable strength gains', rationale: null, kind: 'MILESTONE', metricLabel: null, metricTarget: null, metricBaseline: null },
 ];
@@ -36,7 +46,8 @@ const waypoints: DraftWaypoint[] = [
 describe('ChartCourseReviewScreen', () => {
   beforeEach(() => jest.mocked(RN.useWindowDimensions).mockReturnValue({ width: 360, height: 780, scale: 1, fontScale: 1 }));
   afterEach(() => jest.restoreAllMocks());
-  it('renders dynamic course copy, full destination, route explanation, and waypoint association', () => {
+
+  it('renders sticky safe-area header with destination, separated Required/Optional moves with minutes pill, and route count', () => {
     const screen = render(<ChartCourseReviewScreen
       destination="Build a healthier life"
       waypoints={waypoints}
@@ -51,21 +62,22 @@ describe('ChartCourseReviewScreen', () => {
       topInset={24}
     />);
 
-    expect(screen.getByText("Here's the course I'd start with.")).toBeTruthy();
-    expect(screen.getByText("We found 3 meaningful waypoints for this destination. Keep what fits. Change what doesn't.")).toBeTruthy();
-    expect(screen.getByText('YOUR DESTINATION')).toBeTruthy();
+    expect(screen.getByTestId('chart-review-sticky-header')).toBeTruthy();
     expect(screen.getByText('Build a healthier life')).toBeTruthy();
-    expect(screen.getByText('FOR WAYPOINT 1')).toBeTruthy();
+    expect(screen.getByText('REQUIRED MOVE')).toBeTruthy();
+    expect(screen.getByText('15 min')).toBeTruthy();
+    expect(screen.getByText('OPTIONAL MOVES')).toBeTruthy();
+    expect(screen.getByText('Lay out gym clothes tonight')).toBeTruthy();
     expect(screen.getByText('Focus first on building a steady workout habit.')).toBeTruthy();
     expect(screen.getByTestId('chart-review-count').props.children.props.children).toBe('3 waypoints');
     expect(screen.getByText('Reveal my Chart')).toBeTruthy();
   });
 
-  it.each([3, 5, 7, 12])('shows all %i waypoints and the complete long destination without a line cap', (count) => {
+  it.each([3, 5, 7, 12])('shows all %i waypoints and the destination in the sticky header', (count) => {
     const destination = 'Anchor has 10,000 paying users acquired mainly through App Store search, ranking top 10 in downloads';
     const rows = Array.from({ length: count }, (_, i) => ({ ...waypoints[0], key: `waypoint-${i}`, title: `Meaningful achievement ${i + 1}` }));
     const screen = render(<ChartCourseReviewScreen destination={destination} waypoints={rows} oneMove="Ask one current user what helped them stay" onOneMoveChange={jest.fn()} onWaypointsChange={jest.fn()} saving={false} canConfirm onAdjust={jest.fn()} onConfirm={jest.fn()} topInset={24} />);
-    expect(screen.getByText(destination).props.numberOfLines).toBeUndefined();
+    expect(screen.getByText(destination)).toBeTruthy();
     expect(screen.getByText(`${count} waypoints`)).toBeTruthy();
     expect(screen.getByText(`Meaningful achievement ${count}`)).toBeTruthy();
   });
@@ -95,26 +107,17 @@ describe('ChartCourseReviewScreen', () => {
   });
 
   it('places the editable next move inside the first named waypoint and moves it when reordered', () => {
-    const unnamed = { ...waypoints[0], key: 'blank', title: '' };
+    const unnamed = { ...waypoints[0], key: 'blank', title: '', suggestedMoves: [] };
     const common = { destination: 'A healthier life', oneMove: 'Pick the next workout', onOneMoveChange: jest.fn(), onWaypointsChange: jest.fn(), saving: false, canConfirm: true, onAdjust: jest.fn(), onConfirm: jest.fn(), topInset: 24 };
     const screen = render(<ChartCourseReviewScreen {...common} waypoints={[unnamed, ...waypoints]} />);
     expect(within(screen.getByTestId('mock-waypoint-a')).getByTestId('chart-review-one-move')).toBeTruthy();
-    expect(within(screen.getByTestId('mock-waypoint-a')).getByText('FOR WAYPOINT 2')).toBeTruthy();
     expect(within(screen.getByTestId('mock-waypoint-blank')).queryByTestId('chart-review-one-move')).toBeNull();
     expect(screen.getAllByTestId('chart-review-one-move')).toHaveLength(1);
     screen.rerender(<ChartCourseReviewScreen {...common} waypoints={[waypoints[1], unnamed, waypoints[0], waypoints[2]]} />);
     expect(within(screen.getByTestId('mock-waypoint-b')).getByTestId('chart-review-one-move')).toBeTruthy();
-    expect(within(screen.getByTestId('mock-waypoint-b')).getByText('FOR WAYPOINT 1')).toBeTruthy();
     expect(within(screen.getByTestId('mock-waypoint-a')).queryByTestId('chart-review-one-move')).toBeNull();
     fireEvent.changeText(screen.getByTestId('chart-review-one-move'), 'Start today');
     expect(common.onOneMoveChange).toHaveBeenCalledWith('Start today');
-  });
-
-  it('uses an unpadded compact destination with the 19/25 serif line', () => {
-    const screen = render(<ChartCourseReviewScreen destination="A healthier life" waypoints={waypoints} oneMove="Start" onOneMoveChange={jest.fn()} onWaypointsChange={jest.fn()} saving={false} canConfirm onAdjust={jest.fn()} onConfirm={jest.fn()} topInset={24} />);
-    expect(RN.StyleSheet.flatten(screen.getByText('A healthier life').props.style)).toEqual(expect.objectContaining({ fontSize: 19, lineHeight: 25 }));
-    const destination = RN.StyleSheet.flatten(screen.getByTestId('chart-review-destination').props.style);
-    expect(destination.padding ?? 0).toBe(0);
   });
 
   it.each([[1, 'nowrap'], [1.29, 'nowrap'], [1.3, 'wrap']])('at font scale %s uses footer wrapping %s', (fontScale, flexWrap) => {

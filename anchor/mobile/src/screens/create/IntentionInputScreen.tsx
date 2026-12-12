@@ -1,4 +1,4 @@
-import type { ScrollViewInstance, TextInputInstance } from 'react-native';
+import type { ScrollViewInstance, TextInputInstance, ViewInstance } from 'react-native';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
@@ -16,6 +16,8 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { useCreationReduceMotion } from '@/hooks/useReduceMotionEnabled';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
@@ -38,6 +40,8 @@ import { useFirstAnchorFlowStore } from '@/stores/firstAnchorFlowStore';
 import { computeFlowLayout } from './flow/flowLayout';
 import { intentFontSize } from './flow/geometry';
 import { useIntentionHandoffStore } from './flow/intentionHandoff';
+import { preloadFlowFonts } from './flow/flowFonts';
+import { trace, traceReset } from '@/utils/dev/creationTrace';
 import {
     ContinueButtonFace,
     DrawLinkFace,
@@ -79,12 +83,40 @@ export interface IntentionInputScreenProps {
     fromOnboarding?: boolean;
     chosenCategory?: AnchorCategory;
     onBack?: () => void;
+    /**
+     * Arriving from Welcome: the header, field and starters rise in one after another
+     * (translateY 12 → 0, opacity 0 → 1, 40 ms apart) once the paper has settled.
+     */
+    entrance?: boolean;
+}
+
+/** Staggered arrival of the screen's three content groups (see `entrance`). */
+export const INTENTION_ENTRANCE = { delayMs: 110, staggerMs: 40, durationMs: 340, rise: 12 } as const;
+
+function EntranceGroup({ active, index, children }: { active: boolean; index: number; children: React.ReactNode }) {
+    const reduceMotion = useCreationReduceMotion();
+    const progress = useSharedValue(active ? 0 : 1);
+    useEffect(() => {
+        if (!active) return;
+        const delay = INTENTION_ENTRANCE.delayMs + index * INTENTION_ENTRANCE.staggerMs;
+        progress.value = withDelay(delay, withTiming(1, {
+            duration: reduceMotion ? 200 : INTENTION_ENTRANCE.durationMs,
+            easing: Easing.out(Easing.cubic),
+        }));
+        // Mount-only: the entrance plays once.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const style = useAnimatedStyle(() => ({
+        opacity: progress.value,
+        transform: [{ translateY: reduceMotion ? 0 : (1 - progress.value) * INTENTION_ENTRANCE.rise }],
+    }));
+    return <Animated.View style={style}>{children}</Animated.View>;
 }
 
 /** Evolve opens this screen from a Release screen: the old intention is the starting text, and the marker rides on to creation. */
 type EvolveRouteParams = { initialIntention?: string; evolve?: { fromAnchorId: string } } | undefined;
 
-export default function IntentionInputScreen({ fromOnboarding = false, chosenCategory, onBack }: IntentionInputScreenProps = {}) {
+export default function IntentionInputScreen({ fromOnboarding = false, chosenCategory, onBack, entrance = false }: IntentionInputScreenProps = {}) {
     const navigation = useNavigation<NavigationProp>();
     const routeParams = (useRoute() as { params?: EvolveRouteParams } | undefined)?.params;
     const evolve = routeParams?.evolve;
@@ -96,6 +128,7 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
     const { width, height } = useWindowDimensions();
 
     const scrollViewRef = useRef<ScrollViewInstance>(null);
+    const rootRef = useRef<ViewInstance>(null);
     const textInputRef = useRef<TextInputInstance>(null);
     const [intention, setIntention] = useState('');
     const [placeholder, setPlaceholder] = useState('');
@@ -122,6 +155,12 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
     const startingRef = useRef(false);
     // Set while a gate (paywall) is open so coming back keeps what was typed.
     const returningFromGateRef = useRef(false);
+
+    // The creation canvas's typefaces load while the intention is being written, so the flow has
+    // them on its first frame (no blank page between Continue and the glide).
+    useEffect(() => {
+        void preloadFlowFonts();
+    }, []);
 
     useEffect(() => {
         if (area) return;
@@ -251,6 +290,7 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         }
 
         startingRef.current = true;
+        traceReset('Continue tapped');
         const distillation = distillIntention(intention);
         const category = chosenCategory ?? detectCategoryFromText(intention);
         AnalyticsService.track(AnalyticsEvents?.INTENTION_SUBMITTED ?? 'intention_submitted', {
@@ -286,6 +326,7 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         //     distilledLetters: distillation.finalLetters,
         // });
         const go = (fieldFrame?: { x: number; y: number; width: number; height: number }) => {
+            trace('navigate to flow', { glide: Boolean(fieldFrame) });
             Keyboard.dismiss();
             launchedForwardRef.current = true;
             setLaunching(true);
@@ -307,6 +348,9 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
 
         // Measure the field so the words can glide from exactly where they were typed. If the
         // measurement is unavailable or stalls, fall back to the centred fade — never block.
+        // The frame is relative to this screen's own full-screen root (window origins differ
+        // between screens on Android edge-to-edge), which is where the flow's root sits too, so
+        // the flow can place the words on its very first frame without measuring anything.
         let started = false;
         const begin = (fieldFrame?: { x: number; y: number; width: number; height: number }) => {
             if (started) return;
@@ -316,15 +360,22 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         };
         const measureFallback = setTimeout(() => begin(), 150);
         const input = textInputRef.current;
+        const root = rootRef.current;
         if (input && typeof input.measureInWindow === 'function') {
-            input.measureInWindow((x, y, w, h) => begin({ x, y, width: w, height: h }));
+            input.measureInWindow((x, y, w, h) => {
+                if (!root || typeof root.measureInWindow !== 'function') {
+                    begin({ x, y, width: w, height: h });
+                    return;
+                }
+                root.measureInWindow((rx, ry) => begin({ x: x - (rx || 0), y: y - (ry || 0), width: w, height: h }));
+            });
         } else {
             begin();
         }
     };
 
     return (
-        <View style={styles.container}>
+        <View ref={rootRef} style={styles.container} collapsable={false}>
             <StatusBar style="dark" />
 
             <SafeAreaView style={styles.safeArea}>
@@ -359,9 +410,12 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                 <ArrowLeft size={22} color={colors.creation.ink} strokeWidth={2} />
                             </TouchableOpacity>
                         ) : null}
-                        <IntentionHeader />
+                        <EntranceGroup active={entrance} index={0}>
+                            <IntentionHeader />
+                        </EntranceGroup>
 
                         <View style={styles.fieldBlock}>
+                          <EntranceGroup active={entrance} index={1}>
                             <IntentionFieldLabel count={intention.length} max={MAX_CHARS} />
                             <TextInput
                                 ref={textInputRef}
@@ -394,7 +448,9 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                             ) : null}
 
                             <StaticHints tip={area?.tip} />
+                          </EntranceGroup>
 
+                          <EntranceGroup active={entrance} index={2}>
                             <View style={styles.startersSection}>
                                 <Text style={styles.startersLabel}>OR START WITH ONE</Text>
                                 <View style={styles.startersList}>
@@ -423,6 +479,7 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                     })}
                                 </View>
                             </View>
+                          </EntranceGroup>
                         </View>
                     </ScrollView>
 

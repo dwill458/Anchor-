@@ -20,7 +20,13 @@ import type { PanelAccent } from './chartPanelColors';
 
 const COPY = CHART_COPY.plan;
 const CUE_MAX = 60;
-const DEFAULT_TIMES = ['08:00', '12:30', '18:00', '21:00'];
+const DEFAULT_TIMES = ['07:30', '12:30', '17:30', '21:30'];
+const CUE_DEFAULT_TIME: Record<string, string> = {
+  'after i wake up': '07:30',
+  'after lunch': '12:30',
+  'after work': '17:30',
+  'before bed': '21:30',
+};
 
 type Props = {
   visible: boolean;
@@ -121,13 +127,13 @@ export function ChartMovePlanSheet({
   const [saving, setSaving] = useState(false);
   const requesting = useRef(false);
 
-  // Preselect the current plan each time the sheet opens. A Move with no plan starts on the first cue only.
+  // Preselect the current plan each time the sheet opens. A Move with no plan leaves Cue unselected by default.
   useEffect(() => {
     if (!visible) return;
     const plan = move.plan;
     const planned = hasPlan(plan);
     const knownDate = plan?.date && days.some((day) => day.date === plan.date) ? plan.date : null;
-    setCue(planned ? plan!.cue ?? null : cueOptions[0] ?? null);
+    setCue(planned ? plan!.cue ?? null : null);
     setWritingOwn(false);
     setOwnCue('');
     setDate(knownDate);
@@ -144,18 +150,34 @@ export function ChartMovePlanSheet({
   const canRemind = Boolean(date && time);
   const remindOn = remind && canRemind;
 
+  const pickCue = (option: string) => {
+    setWritingOwn(false);
+    if (cue === option) {
+      setCue(null);
+      return;
+    }
+    setCue(option);
+    const pairedTime = CUE_DEFAULT_TIME[option.trim().toLowerCase()];
+    if (pairedTime) {
+      setOtherTime(false);
+      setTime(pairedTime);
+      if (date) setRemind(true);
+    }
+  };
+
   const pickDay = (value: string) => {
     if (date === value) {
       setDate(null);
-      setTime(null);
-      setOtherTime(false);
       setRemind(false);
-    } else setDate(value);
+    } else {
+      setDate(value);
+      if (time) setRemind(true);
+    }
   };
   const pickTime = (value: string | null) => {
     setOtherTime(false);
     setTime(value);
-    if (!value) setRemind(false);
+    setRemind(Boolean(value && date));
   };
   const toggleRemind = async (next: boolean) => {
     if (!next) {
@@ -222,7 +244,7 @@ export function ChartMovePlanSheet({
             <Text style={styles.label}>{COPY.cueLabel}</Text>
             <View style={styles.chips}>
               {cueOptions.map((option) => (
-                <Chip key={option} label={option} selected={!writingOwn && cue === option} onPress={() => { setWritingOwn(false); setCue(cue === option ? null : option); }} testID={`chart-plan-cue-${option}`} />
+                <Chip key={option} label={option} selected={!writingOwn && cue === option} onPress={() => pickCue(option)} testID={`chart-plan-cue-${option}`} />
               ))}
               <Chip label={COPY.writeOwn} dashed selected={writingOwn} onPress={() => setWritingOwn(true)} testID="chart-plan-cue-own" />
             </View>
@@ -255,14 +277,14 @@ export function ChartMovePlanSheet({
             <Text style={styles.label}>{COPY.timeLabel}</Text>
             <View style={styles.chips}>
               {timeOptions.map((option) => (
-                <Chip key={option} label={formatPlanTime(option, use24h)} disabled={!date} selected={Boolean(date) && !otherTime && time === option} onPress={() => pickTime(option)} testID={`chart-plan-time-${option}`} />
+                <Chip key={option} label={formatPlanTime(option, use24h)} selected={!otherTime && time === option} onPress={() => pickTime(option)} testID={`chart-plan-time-${option}`} />
               ))}
-              <Chip label={otherTime && time ? `${COPY.otherTime} · ${previewTime}` : COPY.otherTime} disabled={!date} selected={Boolean(date) && otherTime} onPress={() => { setOtherTime(true); setTime(time ?? '09:00'); }} testID="chart-plan-time-other" />
-              <Chip label={COPY.noTime} disabled={!date} selected={Boolean(date) && !otherTime && time === null} onPress={() => pickTime(null)} testID="chart-plan-time-none" />
+              <Chip label={otherTime && time ? `${COPY.otherTime} · ${previewTime}` : COPY.otherTime} selected={otherTime} onPress={() => { setOtherTime(true); const next = time ?? '09:00'; setTime(next); if (date) setRemind(true); }} testID="chart-plan-time-other" />
+              <Chip label={COPY.noTime} selected={!otherTime && time === null} onPress={() => pickTime(null)} testID="chart-plan-time-none" />
             </View>
-            {date && otherTime ? (
+            {otherTime ? (
               <View style={styles.wheel} testID="chart-plan-time-wheel">
-                <TimeWheel value={time ?? '09:00'} onChange={setTime} use24h={use24h} />
+                <TimeWheel value={time ?? '09:00'} onChange={(val) => { setTime(val); if (date) setRemind(true); }} use24h={use24h} />
               </View>
             ) : null}
           </View>

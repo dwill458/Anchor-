@@ -135,23 +135,9 @@ export function useV2DailyShellIntents(): Required<
       navigation.navigate('V2Vision', { anchorId });
     }),
     onOpenChart: value.onOpenChart ?? ((anchorId, courseId) => {
-      if (isProFeatureLocked()) {
-        navigation.navigate('V2Paywall', {
-          context: 'CHART',
-          resumeIntent: anchorId ? { type: 'open_chart', anchorId } : undefined,
-        });
-        return;
-      }
       navigation.navigate('V2Chart', { anchorId, courseId });
     }),
     onCreateChart: value.onCreateChart ?? ((anchorId) => {
-      if (isProFeatureLocked()) {
-        navigation.navigate('V2Paywall', {
-          context: 'CHART',
-          resumeIntent: { type: 'open_chart', anchorId },
-        });
-        return;
-      }
       navigation.navigate('V2Chart', { anchorId });
     }),
     onOpenProgress: value.onOpenProgress ?? ((anchorId, options) => navigation.navigate('V2Progress', { anchorId, ...(options?.anchorTransition ? { anchorTransition: true } : {}) })),

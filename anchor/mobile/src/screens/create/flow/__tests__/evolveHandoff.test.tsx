@@ -42,7 +42,7 @@ jest.mock('../useChooseController', () => ({
   useChooseController: (options: typeof mockChoose) => { mockChoose = options; return { phase: 'choosing', holdActive: false, reset: jest.fn() }; },
 }));
 jest.mock('../components/ChooseScene', () => ({ ChooseScene: () => null }));
-jest.mock('../components/FpsProbe', () => ({ FpsProbe: () => null }));
+jest.mock('../components/FpsProbe', () => ({ FpsProbe: () => null, fpsSegment: jest.fn() }));
 jest.mock('@/hooks/useHighRefreshRate', () => ({ useHighRefreshRate: jest.fn() }));
 jest.mock('@/hooks/useAudio', () => ({ useAudio: jest.fn() }));
 jest.mock('@/hooks/useReduceMotionEnabled', () => ({ useCreationReduceMotion: () => true }));
@@ -80,12 +80,13 @@ function advanceFrames(seconds: number) {
   });
 }
 
-/** Style committed, the Form generated: the screen is at Choose, ready to seal Form 1. */
+/** Style committed, the Forms generated during the ritual: the screen is at Choose, ready to seal Form 1. */
 async function reachChoose() {
   let resolve!: (value: unknown) => void;
   mockGenerate.mockImplementation(() => new Promise((done) => { resolve = done; }));
   render(<AnchorCreationFlowScreen />);
-  advanceFrames(16);
+  // Style is chosen right after the handoff; generation then runs under the ritual.
+  advanceFrames(2);
   fireEvent.press(screen.getByText('Commit Alloy'));
   advanceFrames(6);
   await act(async () => { resolve({ variations: ['data:image/png;base64,YQ=='] }); });

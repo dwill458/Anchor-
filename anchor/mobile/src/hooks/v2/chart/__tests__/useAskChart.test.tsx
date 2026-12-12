@@ -84,6 +84,18 @@ describe('useAskChart', () => {
     expect(hook.result.current.busy).toBe(false);
   });
 
+  it('keeps follow-ups on the selected move until its note is saved', async () => {
+    const { hook, bodies, answer } = await setup({mode:'ONGOING', messages:[message({id:'old'})]});
+    act(() => { hook.result.current.send('Help me move forward', {targetMoveId:'deposit'}); });
+    await act(async () => answer(0, 'How much is saved?', {assistMoveId:'deposit',noteSaved:false}));
+    act(() => { hook.result.current.send('$4800'); });
+    expect(bodies[1].targetMoveId).toBe('deposit');
+    await act(async () => answer(1, '$300/month', {assistMoveId:'deposit',noteSaved:true}));
+    act(() => { hook.result.current.send('Another topic'); });
+    expect(bodies[2].targetMoveId).toBeNull();
+    await act(async () => answer(2, 'Okay'));
+  });
+
   it('ignores an empty send and trims the rest', async () => {
     const { hook, bodies } = await setup({ messages: [message()] });
     let accepted = true;

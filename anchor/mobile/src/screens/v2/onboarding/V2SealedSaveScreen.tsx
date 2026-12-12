@@ -18,6 +18,7 @@ import {
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
+import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, Stop } from 'react-native-svg';
 import Animated, {
   Easing,
   FadeIn,
@@ -73,7 +74,63 @@ const SERIF_ITALIC = 'EBGaramond-Italic';
 /** The coin's resting size and the seal's, so the screen can start from exactly where the seal ended. */
 const REST_COIN = 168;
 const COMPACT_COIN = 104;
+/** The confirmation is the payoff: the Anchor grows and the screen settles around it. */
+const CONFIRMED_COIN = 236;
+const CONFIRM_MS = 520;
 const INTRO_MS = 720;
+
+/** Warm the image cache for a remote Anchor image (local and data URIs are already in memory). */
+function prefetchAnchorImage(uri?: string | null) {
+  if (!uri || !/^https?:/i.test(uri)) return;
+  Image.prefetch(uri).catch(() => undefined);
+}
+
+/**
+ * Paper-and-ink ridge: three translucent washes of warm ink and a low gold sun, in place of the
+ * photographic valley, so the screen reads like the rest of onboarding.
+ */
+function InkRidgeBackdrop({ width, height }: { width: number; height: number }) {
+  return (
+    <Svg width={width} height={height} viewBox="0 0 390 260" preserveAspectRatio="xMidYMax slice" accessible={false}>
+      <Defs>
+        <SvgLinearGradient id="ridgeFar" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#8C7A62" stopOpacity="0.22" />
+          <Stop offset="1" stopColor="#8C7A62" stopOpacity="0.04" />
+        </SvgLinearGradient>
+        <SvgLinearGradient id="ridgeMid" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#5E5244" stopOpacity="0.30" />
+          <Stop offset="1" stopColor="#5E5244" stopOpacity="0.08" />
+        </SvgLinearGradient>
+        <SvgLinearGradient id="ridgeNear" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#2E2A26" stopOpacity="0.34" />
+          <Stop offset="1" stopColor="#2E2A26" stopOpacity="0.16" />
+        </SvgLinearGradient>
+      </Defs>
+      <Circle cx="276" cy="118" r="34" fill="#D9B77E" opacity={0.28} />
+      <Circle cx="276" cy="118" r="22" fill="#D9B77E" opacity={0.3} />
+      <Path
+        d="M0 150 C32 132 54 104 82 98 C104 94 118 120 140 116 C168 110 186 70 214 66 C242 62 258 104 290 112 C318 118 344 96 390 92 L390 260 L0 260 Z"
+        fill="url(#ridgeFar)"
+      />
+      <Path
+        d="M0 182 C28 170 50 146 78 140 C102 136 122 158 150 152 C182 145 204 118 232 122 C258 126 270 150 300 156 C330 162 356 146 390 140 L390 260 L0 260 Z"
+        fill="url(#ridgeMid)"
+      />
+      <Path
+        d="M0 214 C36 204 66 190 100 192 C134 194 156 212 196 208 C236 204 262 186 300 188 C334 190 360 204 390 200 L390 260 L0 260 Z"
+        fill="url(#ridgeNear)"
+      />
+      <Path
+        d="M18 196 C60 186 92 180 128 186 M226 194 C258 184 300 178 348 186"
+        stroke="#2E2A26"
+        strokeOpacity={0.22}
+        strokeWidth={1.1}
+        strokeLinecap="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}
 
 function validationMessage(email: string, password: string, mode: Mode): string | null {
   if (!email.trim()) return 'Enter your email address.';
@@ -136,6 +193,11 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  /**
+   * The account exists and the Anchor is uploading. One calm state stands in for the options until
+   * the save lands, so the screen never snaps back to its signed-in "Finish saving" variant mid-save.
+   */
+  const [savingAnchor, setSavingAnchor] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(Platform.OS === 'ios');
   const [requiresSubscription, setRequiresSubscription] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
@@ -203,16 +265,41 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     intro.value = withDelay(180, withTiming(1, { duration: INTRO_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) }));
   }, [initialSaved, intro, reduceMotion]);
   useEffect(() => {
-    compact.value = withTiming(emailOpen ? 1 : 0, { duration: reduceMotion ? 0 : 260, easing: Easing.out(Easing.cubic) });
-  }, [compact, emailOpen, reduceMotion]);
+    compact.value = withTiming(emailOpen && saved === null ? 1 : 0, { duration: reduceMotion ? 0 : 260, easing: Easing.out(Easing.cubic) });
+  }, [compact, emailOpen, reduceMotion, saved]);
 
+  // ---- confirmation: the coin grows and the content settles centred above the ink ridge ----
+  // The coin is always rendered at its confirmed size (crisp when it grows) and scaled down before.
+  const confirmedSize = Math.max(coinSize, Math.min(CONFIRMED_COIN, width * 0.6, height * 0.3));
+  const ridgeHeight = Math.round(height * 0.3);
+  const done = useSharedValue(saved !== null ? 1 : 0);
+  const settle = useSharedValue(0);
+  const [savedBlockHeight, setSavedBlockHeight] = useState(0);
+  useEffect(() => {
+    done.value = withTiming(saved !== null ? 1 : 0, { duration: reduceMotion || initialSaved ? 0 : CONFIRM_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) });
+  }, [done, initialSaved, reduceMotion, saved]);
+  useEffect(() => {
+    if (saved === null || savedBlockHeight <= 0) {
+      settle.value = 0;
+      return;
+    }
+    // Centre coin + copy between the status bar and the upper slopes of the ridge.
+    const regionTop = insets.top + 24;
+    const regionBottom = height - ridgeHeight * 0.62;
+    const contentHeight = confirmedSize + 26 + savedBlockHeight;
+    const target = Math.max(0, regionTop + (regionBottom - regionTop - contentHeight) / 2 - coinTop);
+    settle.value = withTiming(target, { duration: reduceMotion || initialSaved ? 0 : CONFIRM_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) });
+  }, [coinTop, confirmedSize, height, initialSaved, insets.top, reduceMotion, ridgeHeight, saved, savedBlockHeight, settle]);
+
+  const settleStyle = useAnimatedStyle(() => ({ height: settle.value }));
   const coinWrapStyle = useAnimatedStyle(() => ({
-    height: interpolate(compact.value, [0, 1], [coinSize, compactSize]),
+    height: interpolate(done.value, [0, 1], [interpolate(compact.value, [0, 1], [coinSize, compactSize]), confirmedSize]),
   }));
   const coinStyle = useAnimatedStyle(() => {
-    const restScale = interpolate(compact.value, [0, 1], [1, compactSize / coinSize]);
-    const fromScale = sealSize / coinSize;
-    const scale = interpolate(intro.value, [0, 1], [fromScale, restScale]);
+    const base = coinSize / confirmedSize;
+    const restScale = interpolate(compact.value, [0, 1], [base, (compactSize / coinSize) * base]);
+    const fromScale = sealSize / confirmedSize;
+    const scale = interpolate(done.value, [0, 1], [interpolate(intro.value, [0, 1], [fromScale, restScale]), 1]);
     // The coin is laid out at its resting centre; start from the seal's centre.
     const restCenterY = coinTop + interpolate(compact.value, [0, 1], [coinSize, compactSize]) / 2;
     const dy = interpolate(intro.value, [0, 1], [sealCenterY - restCenterY, 0]);
@@ -228,6 +315,9 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
       try {
         OnboardingAnalytics.auth.started('onboarding_save', method, mode as AuthMode);
         result = await run();
+        // Enter the saving state before the user lands, so the signed-in options never flash.
+        Keyboard.dismiss();
+        setSavingAnchor(true);
         setAuthedUser(result.user);
         OnboardingAnalytics.auth.succeeded('onboarding_save', method, mode as AuthMode, result.user.hasCompletedOnboarding === true);
       } catch (cause) {
@@ -245,7 +335,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
           preserveCompletedOnboarding: result.user.hasCompletedOnboarding === true,
         });
         await onAccountReady(result.user);
-        Keyboard.dismiss();
+        prefetchAnchorImage(useAnchorStore.getState().anchors.find((item) => item.id === pendingTempId)?.enhancedImageUrl);
         setSaved('account');
       } catch (cause) {
         const isFreeLocked =
@@ -265,6 +355,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         if (message) setError(message);
       }
     } finally {
+      setSavingAnchor(false);
       setLoading(false);
     }
   };
@@ -295,6 +386,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     setLoading(true);
     try {
       await onAccountReady(userToSave);
+      prefetchAnchorImage(useAnchorStore.getState().anchors.find((item) => item.id === pendingTempId)?.enhancedImageUrl);
       setSaved('account');
     } catch (cause) {
       const isFreeLocked =
@@ -419,23 +511,18 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
   const enter = (delay: number) => (reduceMotion ? undefined : FadeInDown.delay(delay).duration(320));
   const intention = anchor?.intentionText?.trim();
   const confirmed = saved !== null;
+  const showSaving = savingAnchor && !confirmed;
+
+  // Home shows this exact image on its first frame: warm the cache as soon as it is final.
+  useEffect(() => {
+    if (confirmed) prefetchAnchorImage(anchor?.enhancedImageUrl);
+  }, [anchor?.enhancedImageUrl, confirmed]);
 
   return (
     <View style={styles.root} testID="v2-sealed-save">
       <StatusBar style="dark" />
       <View style={styles.landscape} pointerEvents="none">
-        <Image
-          source={require('@/assets/images/auth-landscape-valley.png')}
-          resizeMode="cover"
-          style={{ width: '100%', height: Math.round(height * 0.34), opacity: 0.85 }}
-          accessible={false}
-        />
-        <LinearGradient
-          colors={[colors.canvas, 'rgba(244, 241, 233, 0.82)', 'rgba(244, 241, 233, 0)']}
-          locations={[0, 0.35, 1]}
-          style={[styles.landscapeTopFeather, { height: Math.round(height * 0.16) }]}
-          pointerEvents="none"
-        />
+        <InkRidgeBackdrop width={width} height={Math.round(height * 0.3)} />
       </View>
       {!confirmed ? (
         <LinearGradient
@@ -455,12 +542,13 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         showsVerticalScrollIndicator={false}
         bounces={false}
       >
-        <Animated.View style={[styles.coinWrap, { width: coinSize }, coinWrapStyle]}>
-          <Animated.View style={[{ width: coinSize, height: coinSize, alignSelf: 'center' }, coinStyle]}>
+        <Animated.View style={settleStyle} />
+        <Animated.View style={[styles.coinWrap, { width: confirmedSize }, coinWrapStyle]}>
+          <Animated.View style={[{ width: confirmedSize, height: confirmedSize, alignSelf: 'center' }, coinStyle]}>
             {anchor ? (
               <CircularAnchorRenderer
                 {...anchorRenderProps(anchor)}
-                size={coinSize}
+                size={confirmedSize}
                 appearance="paper"
                 accessibilityLabel="Your sealed Anchor"
                 testID="v2-sealed-save-coin"
@@ -475,11 +563,17 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         </Animated.View>
 
         {confirmed ? (
-          <Animated.View key="saved" entering={reduceMotion ? undefined : FadeIn.duration(280)} exiting={FadeOut.duration(120)} style={styles.block}>
+          <Animated.View
+            key="saved"
+            entering={reduceMotion ? undefined : FadeIn.duration(280)}
+            exiting={FadeOut.duration(120)}
+            style={[styles.block, styles.savedBlock]}
+            onLayout={(event) => setSavedBlockHeight(event.nativeEvent.layout.height)}
+          >
             <Text style={styles.title} accessibilityRole="header">
               {saved === 'account' ? 'Anchor saved.' : 'Your Anchor is ready.'}
             </Text>
-            <Text style={styles.body}>
+            <Text style={[styles.body, styles.savedBody]}>
               {saved === 'account'
                 ? 'Backed up to your account and ready whenever you are.'
                 : 'Saved locally on this device. You can back it up anytime in Settings.'}
@@ -494,6 +588,22 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
               <Text style={styles.primaryText}>Continue to Home</Text>
               <ArrowRight size={18} color="#FBF9F4" strokeWidth={2} />
             </Pressable>
+          </Animated.View>
+        ) : showSaving ? (
+          <Animated.View
+            key="saving"
+            entering={reduceMotion ? undefined : FadeIn.duration(200)}
+            exiting={FadeOut.duration(120)}
+            style={[styles.block, styles.centered]}
+            testID="v2-sealed-save-saving"
+            accessibilityLiveRegion="polite"
+          >
+            <Text style={styles.title} accessibilityRole="header">Saving your Anchor…</Text>
+            {intention ? (
+              <Text style={styles.intention} numberOfLines={2}>{'“'}{intention}{'”'}</Text>
+            ) : null}
+            <View style={styles.rule} />
+            <ActivityIndicator color={GOLD} accessibilityLabel="Saving your Anchor" />
           </Animated.View>
         ) : (
           <Animated.View key="options" exiting={FadeOut.duration(120)} style={styles.block}>
@@ -668,6 +778,11 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                         {passwordVisible ? <EyeOff size={19} color="#6C6861" strokeWidth={1.6} /> : <Eye size={19} color="#6C6861" strokeWidth={1.6} />}
                       </Pressable>
                     </View>
+                    {mode === 'create' ? (
+                      <Text testID="v2-sealed-save-password-hint" style={styles.hint}>
+                        At least 8 characters.
+                      </Text>
+                    ) : null}
                     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
                     <Pressable
                       testID="v2-sealed-save-submit"
@@ -735,7 +850,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         )}
       </ScrollView>
 
-      {!confirmed ? (
+      {!confirmed && !showSaving ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Go back"
@@ -765,7 +880,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   paywallContainer: { zIndex: 100, backgroundColor: colors.canvas },
   landscape: { position: 'absolute', left: 0, right: 0, bottom: 0 },
-  landscapeTopFeather: { position: 'absolute', top: 0, left: 0, right: 0 },
   landscapeScrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   content: { flexGrow: 1, paddingHorizontal: 24, alignItems: 'stretch' },
   coinWrap: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', zIndex: 2 },
@@ -783,6 +897,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   block: { marginTop: 18 },
+  savedBlock: { marginTop: 26 },
+  savedBody: { marginTop: 8 },
   centered: { alignItems: 'center' },
   title: {
     fontFamily: SERIF,
@@ -841,6 +957,7 @@ const styles = StyleSheet.create({
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 40 },
   panelTitle: { fontFamily: typography.utilitySemibold.fontFamily, fontSize: 15.5, color: INK },
   chevronOpen: { position: 'absolute', right: 2 },
+  hint: { fontFamily: typography.utility.fontFamily, fontSize: 12.5, lineHeight: 17, color: '#6C6861', marginTop: 6, marginLeft: 2 },
   label: { fontFamily: typography.utilityMedium.fontFamily, fontSize: 13.5, color: '#171717', marginTop: 10, marginBottom: 6 },
   input: {
     height: 48,

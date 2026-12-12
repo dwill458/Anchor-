@@ -147,6 +147,8 @@ export function useAskChart({ anchorId, api = askChartApi, reducedMotion = false
     (text: string, options: { attachments?: string[]; skill?: AskSkill; targetMoveId?: string | null; previewUris?: string[] } = {}) => {
       // A joined opening restores the conversation atomically; accepting a send before it settles would be overwritten.
       if (stateRef.current.status === 'loading') return false;
+      const previous = stateRef.current.messages[stateRef.current.messages.length - 1];
+      const targetMoveId = options.targetMoveId ?? (!options.skill && !previous?.noteSaved ? previous?.assistMoveId : null);
       const clean = text.trim();
       const attachments = options.attachments ?? [];
       if (!clean && attachments.length === 0) return false;
@@ -181,12 +183,12 @@ export function useAskChart({ anchorId, api = askChartApi, reducedMotion = false
         skill: options.skill ?? 'FREE',
         has_attachments: attachments.length > 0,
         attachment_count: attachments.length,
-        has_target_move: Boolean(options.targetMoveId),
+        has_target_move: Boolean(targetMoveId),
         message_length: clean.length,
       });
       queue.current.push({
         messageKey: key,
-        body: { idempotencyKey: sendKey, text: clean, attachments, skill: options.skill ?? 'FREE', targetMoveId: options.targetMoveId ?? null },
+        body: { idempotencyKey: sendKey, text: clean, attachments, skill: options.skill ?? 'FREE', targetMoveId: targetMoveId ?? null },
       });
       void pump();
       return true;

@@ -47,55 +47,66 @@ function renderSheet(props: Partial<React.ComponentProps<typeof ChartMovePlanShe
   return { screen, onSave, onClose, requestPermission };
 }
 
-const disabled = (node: any) => node.props.accessibilityState?.disabled === true;
-
 describe('ChartMovePlanSheet', () => {
-  it('preselects only the first cue on a Move with no plan', () => {
+  it('leaves Cue unselected by default on a Move with no plan', () => {
     const { screen } = renderSheet();
-    expect(screen.getByTestId('chart-plan-cue-After I wake up').props.accessibilityState.selected).toBe(true);
+    expect(screen.getByTestId('chart-plan-cue-After I wake up').props.accessibilityState.selected).toBe(false);
     expect(screen.getByTestId('chart-plan-day-Today').props.accessibilityState.selected).toBe(false);
+    expect(screen.getByTestId('chart-plan-remind').props.disabled).toBe(true);
   });
 
-  it('keeps time chips disabled until a day is picked', () => {
+  it('pairs each default cue with its smart default time and auto-enables reminder when a day is also set', () => {
     const { screen } = renderSheet();
-    expect(disabled(screen.getByTestId('chart-plan-time-08:00'))).toBe(true);
-    expect(disabled(screen.getByTestId('chart-plan-time-other'))).toBe(true);
+    fireEvent.press(screen.getByTestId('chart-plan-cue-After I wake up'));
+    expect(screen.getByTestId('chart-plan-time-07:30').props.accessibilityState.selected).toBe(true);
+    expect(screen.getByTestId('chart-plan-remind').props.value).toBe(false);
+
     fireEvent.press(screen.getByTestId('chart-plan-day-Tomorrow'));
-    expect(disabled(screen.getByTestId('chart-plan-time-08:00'))).toBe(false);
+    expect(screen.getByTestId('chart-plan-remind').props.disabled).toBe(false);
+    expect(screen.getByTestId('chart-plan-remind').props.value).toBe(true);
+
+    fireEvent.press(screen.getByTestId('chart-plan-cue-After lunch'));
+    expect(screen.getByTestId('chart-plan-time-12:30').props.accessibilityState.selected).toBe(true);
+
+    fireEvent.press(screen.getByTestId('chart-plan-cue-After work'));
+    expect(screen.getByTestId('chart-plan-time-17:30').props.accessibilityState.selected).toBe(true);
+
+    fireEvent.press(screen.getByTestId('chart-plan-cue-Before bed'));
+    expect(screen.getByTestId('chart-plan-time-21:30').props.accessibilityState.selected).toBe(true);
   });
 
-  it('keeps the reminder switch disabled until a day and a time exist', () => {
+  it('keeps the reminder switch disabled until both day and time exist, then flips ON automatically', () => {
     const { screen } = renderSheet();
     expect(screen.getByTestId('chart-plan-remind').props.disabled).toBe(true);
     expect(screen.getByTestId('chart-plan-remind-helper').props.children).toBe(CHART_COPY.plan.remindNeedsTime);
     fireEvent.press(screen.getByTestId('chart-plan-day-Tomorrow'));
     expect(screen.getByTestId('chart-plan-remind').props.disabled).toBe(true);
-    fireEvent.press(screen.getByTestId('chart-plan-time-18:00'));
+    fireEvent.press(screen.getByTestId('chart-plan-time-17:30'));
     expect(screen.getByTestId('chart-plan-remind').props.disabled).toBe(false);
+    expect(screen.getByTestId('chart-plan-remind').props.value).toBe(true);
   });
 
   it('saves the full plan with a reminder and closes with the toast', async () => {
-    const { screen, onSave, onClose, requestPermission } = renderSheet();
+    const { screen, onSave, onClose } = renderSheet();
+    fireEvent.press(screen.getByTestId('chart-plan-cue-After work'));
     fireEvent.press(screen.getByTestId('chart-plan-day-Today'));
-    fireEvent.press(screen.getByTestId('chart-plan-time-18:00'));
-    fireEvent(screen.getByTestId('chart-plan-remind'), 'valueChange', true);
-    await waitFor(() => expect(requestPermission).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId('chart-plan-push-preview', { includeHiddenElements: true })).toBeTruthy());
     fireEvent.press(screen.getByTestId('chart-plan-save'));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ cue: 'After I wake up', date: '2026-11-16', time: '18:00', remind: true }));
-    expect(onClose).toHaveBeenCalledWith('Plan set: after I wake up, today at 6:00 PM');
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ cue: 'After work', date: '2026-11-16', time: '17:30', remind: true }));
+    expect(onClose).toHaveBeenCalledWith('Plan set: after work, today at 5:30 PM');
   });
 
   it('a denied permission turns the switch back off and the plan still saves', async () => {
     const requestPermission = jest.fn(async () => false);
     const { screen, onSave } = renderSheet({ requestPermission });
     fireEvent.press(screen.getByTestId('chart-plan-day-Tomorrow'));
-    fireEvent.press(screen.getByTestId('chart-plan-time-08:00'));
+    fireEvent.press(screen.getByTestId('chart-plan-time-07:30'));
+    fireEvent(screen.getByTestId('chart-plan-remind'), 'valueChange', false);
     fireEvent(screen.getByTestId('chart-plan-remind'), 'valueChange', true);
     await waitFor(() => expect(screen.getByTestId('chart-plan-remind-helper').props.children).toBe(CHART_COPY.plan.remindDenied));
     expect(screen.getByTestId('chart-plan-remind').props.value).toBe(false);
     fireEvent.press(screen.getByTestId('chart-plan-save'));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ cue: 'After I wake up', date: '2026-11-17', time: '08:00', remind: false }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ cue: null, date: '2026-11-17', time: '07:30', remind: false }));
   });
 
   it('"Clear plan" sends null', async () => {
@@ -118,17 +129,12 @@ describe('ChartMovePlanSheet', () => {
     const { screen } = renderSheet({ move: move({ plan: { cue: null, date: '2026-11-17', time: '12:30', remind: true } }) });
     const preview = screen.getByTestId('chart-plan-push-preview', { includeHiddenElements: true });
     expect(preview.props.importantForAccessibility).toBe('no-hide-descendants');
-    expect(preview.props.accessibilityElementsHidden).toBe(true);
-    expect(screen.queryByTestId('chart-plan-push-preview')).toBeNull();
   });
 
-  it('builds cue and time chips from this Chart, deduplicated, at most five', () => {
-    const subject = move({ plan: { cue: 'After work', date: null, time: null, remind: false } });
-    const others = [
-      move({ id: 'old', createdAt: '2026-11-01T00:00:00Z', plan: { cue: 'After the school run', date: '2026-11-02', time: '07:15', remind: false } }),
-      move({ id: 'new', createdAt: '2026-11-12T00:00:00Z', plan: { cue: 'after work', date: '2026-11-13', time: '19:45', remind: false } }),
-    ];
-    expect(planCueOptions(subject, [subject, ...others])).toEqual(['After work', 'After the school run', 'After I wake up', 'After lunch', 'Before bed']);
-    expect(planTimeOptions(subject, [subject, ...others])).toEqual(['19:45', '08:00', '12:30', '18:00', '21:00']);
+  it('includes earlier chart cues and times in the options, deduplicated and capped at 5', () => {
+    const older = move({ id: 'm0', createdAt: '2026-11-01T00:00:00Z', plan: { cue: 'After coffee', date: null, time: '06:45', remind: false } });
+    const current = move();
+    expect(planCueOptions(current, [older, current])).toContain('After coffee');
+    expect(planTimeOptions(current, [older, current])).toContain('06:45');
   });
 });

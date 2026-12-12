@@ -1,6 +1,7 @@
 import {
   assistSchema,
   assistSystem,
+  computeIntakeSlots,
   intakeSchema,
   intakeInstructions,
   normalizeGuided,
@@ -168,7 +169,9 @@ export class AskChartService {
             system:
               request.system +
               (attempt && request.guided
-                ? '\nThe previous response was invalid. Ask exactly one question ending in ? (maximum 15 words), or return the required final action. Check the question limit, chips and move ID.'
+                ? request.guided.kind === 'intake'
+                  ? '\nThe previous response was invalid or repeated a prior question. NEVER repeat or rephrase any prior question. Ask ONE fresh question ending in ? (maximum 15 words) about a remaining slot with 3-4 distinct chips, or set readyToBuild: true if enough is known.'
+                  : '\nThe previous response was invalid. Ask exactly one question ending in ? (maximum 15 words), or return the required final action. Check the question limit, chips and move ID.'
                 : ''),
             user: request.user,
             history: request.history,
@@ -594,6 +597,25 @@ export class AskChartService {
     const answers = earlier
       .filter(r => r.role === 'ASSISTANT')
       .map(r => r.structured as AskMessageDTO | null);
+    const priorQuestions = earlier
+      .filter(r => r.role === 'ASSISTANT')
+      .map(r => r.text.trim())
+      .filter(Boolean);
+    const mergedPrior: NonNullable<AskMessageDTO['extractedContext']> = {};
+    for (const answer of answers) {
+      if (!answer?.extractedContext) continue;
+      for (const [key, value] of Object.entries(answer.extractedContext)) {
+        if (value != null && (!Array.isArray(value) || value.length > 0)) {
+          (mergedPrior as Record<string, unknown>)[key] = value;
+        }
+      }
+    }
+    const hasDetailedVision = Boolean(
+      context.vision &&
+        ((context.vision.description?.trim().length ?? 0) >= 24 ||
+          (context.vision.notes?.length ?? 0) > 0)
+    );
+    const intakeSlots = computeIntakeSlots(mergedPrior, { hasDetailedVision });
     let count = 0;
     if (move) {
       for (const answer of [...answers].reverse()) {
@@ -603,7 +625,15 @@ export class AskChartService {
     }
     const guided: Guided | undefined =
       mode === 'CREATE'
-        ? { kind: 'intake', prior: answers.at(-1)?.extractedContext ?? {}, count: answers.length }
+        ? {
+            kind: 'intake',
+            prior: mergedPrior,
+            count: answers.length,
+            priorQuestions,
+            alreadyAskedSlots: intakeSlots.alreadyAskedSlots,
+            remainingSlots: intakeSlots.remainingSlots,
+            hasDetailedVision,
+          }
         : move
           ? { kind: 'assist', moveId: move.id, count }
           : undefined;
@@ -612,13 +642,21 @@ export class AskChartService {
         guided,
         system:
           mode === 'CREATE'
-            ? intakeInstructions(answers.length)
+            ? intakeInstructions(answers.length, {
+                intention: context.anchor.intention,
+                category: context.anchor.category,
+                vision: context.vision,
+                alreadyAskedSlots: intakeSlots.alreadyAskedSlots,
+                remainingSlots: intakeSlots.remainingSlots,
+                priorQuestions,
+              })
             : move
               ? assistSystem
               : buildAgentSystem(this.agent, context.style, skill),
         user: guided
           ? JSON.stringify({
               intention: context.anchor.intention,
+              category: context.anchor.category,
               ...(move
                 ? {
                     move: {

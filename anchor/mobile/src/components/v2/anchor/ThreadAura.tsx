@@ -6,6 +6,8 @@ import Animated, {
   interpolate,
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
+  withSequence,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -55,6 +57,8 @@ export type ThreadAuraProps = {
   strengthProgress?: SharedValue<number>;
   /** Practice-only overshoot; changes reach without changing the authoritative strength. */
   strengthBloom?: SharedValue<number>;
+  /** Ask Anchor thinking state: gently pulses the real aura while fetching the next question. */
+  isThinking?: boolean;
   reducedMotion: boolean;
 };
 
@@ -69,11 +73,15 @@ export const ThreadAura = memo(function ThreadAura(props: ThreadAuraProps) {
 
   const isHome = props.variant === 'home';
   const heroActive = isHome ? (props.heroActive ?? props.active) : true;
+  const isThinking = Boolean(props.isThinking);
+  // Even a brand-new 0% Anchor gets a calm category-colored breath while Ask Anchor is thinking.
+  const effectiveThreadStrength = isThinking ? Math.max(props.threadStrength ?? 0, 32) : props.threadStrength;
 
   // Resting intensity follows Thread Strength. The first value is set directly, so a re-render
   // never resets the glow to zero; later strength changes ease over the settle duration.
-  const restingOpacity = isHome ? homeAuraRestingOpacity(props.threadStrength) : detailsAuraOpacity(props.threadStrength);
+  const restingOpacity = isHome ? homeAuraRestingOpacity(effectiveThreadStrength) : detailsAuraOpacity(effectiveThreadStrength);
   const opacity = useSharedValue(restingOpacity);
+  const thinkingPulse = useSharedValue(0);
   const hasSettledOnceRef = useRef(false);
   useEffect(() => {
     if (!hasSettledOnceRef.current || props.reducedMotion) {
@@ -84,10 +92,31 @@ export const ThreadAura = memo(function ThreadAura(props: ThreadAuraProps) {
     }
     opacity.value = withTiming(restingOpacity, { duration: HOME_AURA_SETTLE_MS, easing: Easing.out(Easing.cubic) });
   }, [opacity, restingOpacity, props.reducedMotion]);
-  useEffect(() => () => { cancelAnimation(opacity); }, [opacity]);
+  useEffect(() => {
+    if (!isThinking) {
+      cancelAnimation(thinkingPulse);
+      thinkingPulse.value = props.reducedMotion ? 0 : withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) });
+      return undefined;
+    }
+    if (props.reducedMotion) {
+      cancelAnimation(thinkingPulse);
+      thinkingPulse.value = 0.45;
+      return undefined;
+    }
+    thinkingPulse.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 750, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.15, { duration: 750, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    return () => { cancelAnimation(thinkingPulse); };
+  }, [isThinking, props.reducedMotion, thinkingPulse]);
+  useEffect(() => () => { cancelAnimation(opacity); cancelAnimation(thinkingPulse); }, [opacity, thinkingPulse]);
 
   const { carouselOffset, carouselSlot, carouselSpacing, glowEnabled = true, strengthProgress, strengthBloom, reducedMotion } = props;
-  const finalProgress = Math.max(normalizeThreadStrength(props.threadStrength), 0.001);
+  const finalProgress = Math.max(normalizeThreadStrength(effectiveThreadStrength), 0.001);
   const animatedLayerStyle = useAnimatedStyle(() => {
     if (strengthProgress) {
       const p = Math.max(0, Math.min(1, strengthProgress.value));
@@ -107,8 +136,13 @@ export const ThreadAura = memo(function ThreadAura(props: ThreadAuraProps) {
         weight = heroActive ? 1 : 0;
       }
     }
-    return { opacity: opacity.value * weight };
-  }, [isHome, carouselOffset, carouselSlot, carouselSpacing, glowEnabled, heroActive, strengthProgress, strengthBloom, reducedMotion, finalProgress]);
+    const pulse = thinkingPulse.value;
+    const boostedOpacity = Math.min(1, opacity.value * weight * (1 + pulse * 0.28));
+    if (pulse > 0.001) {
+      return { opacity: boostedOpacity, transform: [{ scale: 1 + pulse * 0.07 }] };
+    }
+    return { opacity: boostedOpacity };
+  }, [isHome, carouselOffset, carouselSlot, carouselSpacing, glowEnabled, heroActive, strengthProgress, strengthBloom, reducedMotion, finalProgress, thinkingPulse]);
 
   // Native installations without Skia, and web without CanvasKit, retain the same geometry.
   const Renderer = useMemo(() => {
@@ -116,11 +150,11 @@ export const ThreadAura = memo(function ThreadAura(props: ThreadAuraProps) {
     try { return require('./ThreadAuraCanvas').ThreadAuraCanvas as React.ComponentType<ThreadAuraProps & { animate: boolean; particlesEnabled: boolean }>; }
     catch { return null; }
   }, [tier, props.reducedMotion]);
-  const noGlow = normalizeThreadStrength(props.threadStrength) <= 0;
+  const noGlow = normalizeThreadStrength(effectiveThreadStrength) <= 0;
   const animate = props.active && heroActive && foreground && !props.reducedMotion && tier !== 'low';
   return <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
     testID={`thread-aura-${props.variant}`} style={[styles.layer, { width: props.size * THREAD_AURA_SPAN, height: props.size * THREAD_AURA_SPAN, left: -props.size * (THREAD_AURA_SPAN - 1) / 2, top: -props.size * (THREAD_AURA_SPAN - 1) / 2 }, animatedLayerStyle]}>
-    {noGlow ? null : Renderer ? <Renderer {...props} active={props.active && heroActive && foreground} animate={animate} particlesEnabled={tier === 'high'} /> : <ThreadAuraStatic {...props} />}
+    {noGlow ? null : Renderer ? <Renderer {...props} threadStrength={effectiveThreadStrength} active={props.active && heroActive && foreground} animate={animate} particlesEnabled={tier === 'high'} /> : <ThreadAuraStatic {...props} threadStrength={effectiveThreadStrength} />}
   </Animated.View>;
 });
 

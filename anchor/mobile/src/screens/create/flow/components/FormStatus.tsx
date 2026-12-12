@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { runOnJS, useAnimatedReaction, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, { Easing, runOnJS, useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 
 import { colors } from '@/theme/colors';
 import { AUTH_RECOVERY } from '@/services/CreationAuthError';
@@ -62,13 +62,55 @@ export function SlowRetry({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** Calm tips for a longer wait, rotated so the screen never looks frozen. */
+export const FORM_TIPS = [
+  'Tip: Returning to your Anchor for 30 seconds a day strengthens recall.',
+  'Tip: Breathe slowly while you look at it. Let the shape do the remembering.',
+  'Tip: Keep it somewhere you will see it. A glance is enough.',
+] as const;
+/** Seconds each tip stays before the next one fades in. */
+export const FORM_TIP_SECONDS = 6.5;
+const TIP_FADE_MS = 420;
+
+/** One tip at a time, cross-faded every `FORM_TIP_SECONDS`. */
+function RotatingTip({ reduceMotion }: { reduceMotion?: boolean }) {
+  const [index, setIndex] = useState(0);
+  const alpha = useSharedValue(1);
+
+  useEffect(() => {
+    let swap: ReturnType<typeof setTimeout> | null = null;
+    const timer = setInterval(() => {
+      if (reduceMotion) {
+        setIndex((i) => (i + 1) % FORM_TIPS.length);
+        return;
+      }
+      alpha.value = withTiming(0, { duration: TIP_FADE_MS, easing: Easing.out(Easing.quad) });
+      swap = setTimeout(() => {
+        setIndex((i) => (i + 1) % FORM_TIPS.length);
+        alpha.value = withTiming(1, { duration: TIP_FADE_MS, easing: Easing.in(Easing.quad) });
+      }, TIP_FADE_MS);
+    }, FORM_TIP_SECONDS * 1000);
+    return () => {
+      clearInterval(timer);
+      if (swap) clearTimeout(swap);
+    };
+  }, [alpha, reduceMotion]);
+
+  const style = useAnimatedStyle(() => ({ opacity: alpha.value }));
+  return (
+    <Animated.Text style={[styles.tipText, style]} accessibilityLiveRegion="polite">
+      {FORM_TIPS[index]}
+    </Animated.Text>
+  );
+}
+
 /**
  * 3-step forming progress tracker (04-forming):
  * Step 1 starts completed ("✓ 1/3 Geometry mapped"), Step 2 is active ("2/3 Rendering texture"),
  * Step 3 becomes active near completion ("3/3 Finishing emblem"), with a smooth muted-gold
  * progress bar and daily recall tip underneath.
  */
-export function FormProgressOverlay({ progress }: { progress: SharedValue<number> }) {
+export function FormProgressOverlay({ progress, reduceMotion }: { progress: SharedValue<number>; reduceMotion?: boolean }) {
   const [stage, setStage] = useState<2 | 3>(2);
 
   useAnimatedReaction(
@@ -107,9 +149,7 @@ export function FormProgressOverlay({ progress }: { progress: SharedValue<number
         <Animated.View style={[styles.trackFill, fillStyle]} />
       </View>
 
-      <Text style={styles.tipText}>
-        Tip: Returning to your Anchor for 30 seconds a day strengthens recall.
-      </Text>
+      <RotatingTip reduceMotion={reduceMotion} />
     </View>
   );
 }

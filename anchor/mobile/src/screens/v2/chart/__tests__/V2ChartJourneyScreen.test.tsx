@@ -317,7 +317,7 @@ describe('V2ChartJourneyScreen — Course log redesign', () => {
     expect(screen.getByText('Sessions')).toBeTruthy();
   });
 
-  it('keeps a failed load out of the page: a banner with Retry sits above the saved sessions, and a good retry says Up to date and goes away', async () => {
+  it('shows a non-blocking Offline · saved pill when log fetch fails while keeping local timeline visible, and retry updates cleanly', async () => {
     jest.useFakeTimers();
     try {
       const getLog = chartApiClient.getCourseLog as jest.Mock;
@@ -325,12 +325,13 @@ describe('V2ChartJourneyScreen — Course log redesign', () => {
       useSessionStore.setState({ practiceHistory: [session('s1', 'focus', 60, '2026-03-03T09:00:00.000Z')] });
       const screen = render(<V2ChartJourneyScreen />);
       await waitFor(() => expect(screen.getByTestId('course-log-banner')).toBeTruthy());
-      expect(screen.getByText("Couldn\u2019t refresh. Showing saved sessions.")).toBeTruthy();
+      expect(screen.getByText('Offline · saved')).toBeTruthy();
       expect(screen.queryByText('Check your connection and try again.')).toBeNull();
-      expect(screen.getAllByTestId('course-log-row')).toHaveLength(1);
+      // Shows both local practice session AND cached reached waypoint on the vertical timeline.
+      expect(screen.getAllByTestId('course-log-row').length).toBeGreaterThanOrEqual(1);
 
       getLog.mockResolvedValueOnce({ data: [] });
-      await act(async () => { fireEvent.press(screen.getByTestId('course-log-retry')); });
+      await act(async () => { fireEvent.press(screen.getByTestId('course-log-banner')); });
       expect(getLog).toHaveBeenCalledTimes(2);
       await waitFor(() => expect(screen.getByText('Up to date.')).toBeTruthy());
       act(() => { jest.advanceTimersByTime(900); });
@@ -340,13 +341,14 @@ describe('V2ChartJourneyScreen — Course log redesign', () => {
     }
   });
 
-  it('with no data at all the banner is the empty state and Retry is the way forward', async () => {
+  it('never shows a blank screen when offline: synthesizes reached waypoints and course start locally', async () => {
     (chartApiClient.getCourseLog as jest.Mock).mockRejectedValue(new Error('network'));
     useSessionStore.setState({ practiceHistory: [] });
     const screen = render(<V2ChartJourneyScreen />);
-    await waitFor(() => expect(screen.getByTestId('course-log-retry')).toBeTruthy());
-    expect(screen.queryAllByTestId('course-log-row')).toHaveLength(0);
-    expect(screen.queryByText('Sessions')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('course-log-banner')).toBeTruthy());
+    expect(screen.getByText('Offline · saved')).toBeTruthy();
+    expect(screen.getByText('Complete 10k run')).toBeTruthy();
+    expect(screen.getByTestId('course-log-started')).toBeTruthy();
   });
 
   it('shows a reflection under its session when the record carries one, and omits the total while the list is paged', async () => {

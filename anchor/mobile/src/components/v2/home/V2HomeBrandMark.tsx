@@ -22,8 +22,8 @@ const KEEL_CLEARANCE = V2_HOME_SPLICE_HEIGHT * (1 - V2_HOME_SPLICE_TIP_RATIO);
  * the gap. The lower gap never drops below the Today artwork's upward bleed,
  * so that artwork can never run into the mark.
  */
-const GAP_ABOVE: [number, number] = [12, 15];
-const GAP_BELOW: [number, number] = [TODAY_ART_BLEED_TOP + 8, TODAY_ART_BLEED_TOP + 14];
+const GAP_ABOVE: [number, number] = [8, 10];
+const GAP_BELOW: [number, number] = [TODAY_ART_BLEED_TOP + 4, TODAY_ART_BLEED_TOP + 8];
 
 export function brandMarkSpacing(vertical: (atShort: number, atTall: number) => number) {
   return {
