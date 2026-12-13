@@ -86,7 +86,7 @@ async function openPlans() {
   fireEvent.press(await screen.findByTestId('v2-paywall-continue'));
   await screen.findByText('Choose your plan');
   // Prices are in once the annual card shows a real weekly equivalent amount.
-  await screen.findByText('$1.15');
+  await screen.findByText('$59.99');
 }
 
 describe('V2PaywallScreen step 1 — the offer', () => {
@@ -143,7 +143,7 @@ describe('V2PaywallScreen step 2 — the plans', () => {
     expect(screen.getByTestId('v2-paywall-plan-annual').props.accessibilityState.checked).toBe(true);
     // 1 - 59.99 / (1.99 * 52) = 42%
     expect(screen.getByText('BEST VALUE · 7 DAYS FREE')).toBeTruthy();
-    expect(screen.getByText('7-day free trial, then $59.99/year')).toBeTruthy();
+    expect(screen.getByText('7-day free trial, then billed yearly · just $1.15/week')).toBeTruthy();
     expect(screen.getByText('Save 42%')).toBeTruthy();
     expect(screen.getByTestId('v2-paywall-cta-label').props.children).toBe('Start 7-day free trial');
     expect(screen.getByTestId('v2-paywall-cta-sub').props.children).toBe('$0.00 due today · Then $59.99/year. Cancel anytime.');

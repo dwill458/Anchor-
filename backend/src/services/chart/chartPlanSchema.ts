@@ -418,8 +418,10 @@ function normalizeWaypoint(
     Math.abs(raw.baselineValue) <= 1e12
       ? raw.baselineValue
       : null;
-  // A metric needs a real target. Anything else is a milestone in disguise.
-  if (kind === 'METRIC' && metricTarget === null) kind = 'MILESTONE';
+  // A metric needs a real target, and a span to travel: a target equal to the
+  // starting value has nothing to measure. Either is a milestone in disguise,
+  // so keep the waypoint rather than failing (and re-asking for) the whole route.
+  if (kind === 'METRIC' && (metricTarget === null || metricBaseline === metricTarget)) kind = 'MILESTONE';
   const progressMode: ChartProgressMode =
     kind === 'METRIC' ? 'numeric' : declared && declared !== 'numeric' ? declared : 'moves';
   if (kind !== 'METRIC') {
@@ -427,8 +429,6 @@ function normalizeWaypoint(
     metricLabel = null;
     metricBaseline = null;
   }
-  if (metricTarget !== null && metricBaseline === metricTarget)
-    throw new ChartPlanValidationError('empty_metric_span');
   const seenMoves = new Set<string>();
   const moves: PlannedMove[] = [];
   if (Array.isArray(raw.moves)) {

@@ -46,6 +46,7 @@ import {
   getAvailableVoicePresets,
 } from '../../services/TTSService';
 import { logger } from '../../utils/logger';
+import { isSafeSvg } from '../../utils/svgSafety';
 import {
   isLegacyCompatActive,
   isLegacyCompatCaller,
@@ -76,7 +77,7 @@ const RESERVATION_TTL_MINUTES = 30;
 const EnhanceSchema = z.object({
   creationSessionId: z.string().uuid().optional(),
   devImageModel: z.enum(DEV_IMAGE_MODEL_IDS).optional(),
-  sigilSvg: z.string().min(1),
+  sigilSvg: z.string().min(1).refine(isSafeSvg, { message: 'SVG contains disallowed content (scripts, event handlers, or external URLs)' }),
   styleChoice: z.preprocess(
     val =>
       val === 'mineral_wash_v2' ||

@@ -113,6 +113,22 @@ describe('structured output validation', () => {
     expect(result.waypoints[1]).toMatchObject({ kind: 'MILESTONE', metricTarget: null, metricLabel: null });
   });
 
+  it('downgrades a METRIC waypoint whose target equals its starting value instead of failing the route', () => {
+    const result = normalizeGenerationResult(
+      {
+        ...route([]),
+        waypoints: [
+          waypoint('Keep 50 paying users', { type: 'METRIC', targetMetric: 'paying users', targetValue: 50, baselineValue: 50 }),
+          waypoint('Reach 1,000 paying users', { type: 'METRIC', targetMetric: 'paying users', targetValue: 1000, baselineValue: 50 }),
+        ],
+      },
+      { allowFollowUp: true }
+    );
+    if (result.needsMoreContext) throw new Error('unexpected');
+    expect(result.waypoints[0]).toMatchObject({ kind: 'MILESTONE', metricTarget: null, metricBaseline: null });
+    expect(result.waypoints[1]).toMatchObject({ kind: 'METRIC', metricTarget: 1000, metricBaseline: 50 });
+  });
+
   it('drops hype guidance rather than showing it', () => {
     const result = normalizeGenerationResult(
       route(['One step', 'Two step'], { personalizedGuidance: "You've got this! Dream big." }),

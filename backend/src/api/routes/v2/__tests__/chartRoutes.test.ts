@@ -315,23 +315,31 @@ describe('Chart v2 routes', () => {
           .send({ idempotencyKey: `free-rate-key-${i}-${Date.now()}` });
         statuses.push(res.status);
         if (res.status === 429) {
-          expect(res.body.error.code).toBe('AI_RATE_LIMITED');
+          expect(res.body.error.code).toBe('CHART_FREE_DAILY_LIMIT');
           break;
         }
       }
       expect(statuses).toContain(429);
     });
 
-    it('still lets a free account open a Chart, adjust a saved one and complete a Move', async () => {
+    it('still lets a free account open a Chart and complete a Move after the daily cap', async () => {
       mockAccess.hasProAccess = false;
       mockChartService.getChartForAnchor.mockResolvedValue({ chart: null });
-      mockPlanner.adjust.mockResolvedValue({ status: 'proposal' });
       mockChartService.completeMove.mockResolvedValue({ id: 'c1' });
       expect((await request(app()).get('/api/v2/anchors/a1/chart')).status).toBe(200);
-      expect(
-        (await request(app()).post('/api/v2/anchors/a1/chart/plan/adjust').send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', courseId: 'c1' })).status
-      ).toBe(200);
       expect((await request(app()).post('/api/v2/charts/c1/moves/m1/complete')).status).toBe(200);
+    });
+
+    it('counts adjusting a saved Chart against the free daily cap', async () => {
+      // The cap was exhausted by the Route Preview test above for this same user.
+      mockAccess.hasProAccess = false;
+      mockPlanner.adjust.mockResolvedValue({ status: 'proposal' });
+      const res = await request(app())
+        .post('/api/v2/anchors/a1/chart/plan/adjust')
+        .send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', courseId: 'c1' });
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe('CHART_FREE_DAILY_LIMIT');
+      expect(mockPlanner.adjust).not.toHaveBeenCalled();
     });
   });
 });

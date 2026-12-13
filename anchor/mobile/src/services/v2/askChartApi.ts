@@ -185,6 +185,27 @@ async function streamTurn(
   handlers: AskTurnHandlers,
   signal: AbortSignal | undefined
 ): Promise<{ result: AskTurnResult; receivedAnything: boolean }> {
+  // A stream that stalls without the socket closing would leave reader.read()
+  // pending forever (and the reply spinner with it), so bound the whole turn.
+  const timeout = new AbortController();
+  const onOuterAbort = () => timeout.abort();
+  if (signal?.aborted) timeout.abort();
+  else signal?.addEventListener('abort', onOuterAbort);
+  const timer = setTimeout(() => timeout.abort(), TURN_TIMEOUT_MS);
+  try {
+    return await streamTurnWithin(anchorId, body, handlers, timeout.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function streamTurnWithin(
+  anchorId: string,
+  body: AskTurnBody,
+  handlers: AskTurnHandlers,
+  signal: AbortSignal
+): Promise<{ result: AskTurnResult; receivedAnything: boolean }> {
   const token = await AuthService.getIdToken();
   const response = await streamingFetch(`${apiClient.defaults.baseURL ?? ''}/api/v2/anchors/${encodeURIComponent(anchorId)}/chart/ask`, {
     method: 'POST',
@@ -219,10 +240,15 @@ async function streamTurn(
   });
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parser.push(decoder.decode(value, { stream: true }));
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(decoder.decode(value, { stream: true }));
+    }
+  } catch (error) {
+    // Keep whether a partial reply already reached the user, so the caller does not replay the turn over it.
+    throw Object.assign(error instanceof Error ? error : new Error('stream_failed'), { receivedAnything });
   }
   if (failure) throw new AskServerError(failure);
   if (!result) throw Object.assign(new Error('stream_incomplete'), { receivedAnything });

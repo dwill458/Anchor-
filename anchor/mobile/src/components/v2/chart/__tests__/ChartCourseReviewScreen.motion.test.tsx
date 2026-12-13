@@ -18,17 +18,18 @@ const common = { destination:'A meaningful destination',oneMove:'Begin today',on
 
 describe('Review staged arrival', () => {
   beforeEach(() => { mockArrivals.length=0; });
-  it('stages intro, destination, and rows once, never replaying on edit, reorder or add', () => {
+  // The destination now sits in the static sticky header (no staged fade); only the intro and rows arrive.
+  it('stages intro and rows once, never replaying on edit, reorder or add', () => {
     const screen=render(<ChartCourseReviewScreen {...common} waypoints={waypoints} proposalKey="a" reducedMotion={false} />);
     expect(mockArrivals).toEqual([
-      {kind:'fade',duration:220,delay:700}, {kind:'fade',duration:220,delay:920},
+      {kind:'fade',duration:220,delay:700},
       {kind:'row',duration:360,delay:1140}, {kind:'row',duration:360,delay:1210}, {kind:'row',duration:360,delay:1280},
     ]);
     const changed = [waypoints[1],{...waypoints[0],title:'Renamed'},waypoints[2],{...waypoints[0],key:'new'}];
     screen.rerender(<ChartCourseReviewScreen {...common} oneMove="Edit" waypoints={changed} proposalKey="a" reducedMotion={false} />);
-    expect(mockArrivals).toHaveLength(5);
+    expect(mockArrivals).toHaveLength(4);
     screen.rerender(<ChartCourseReviewScreen {...common} waypoints={waypoints} proposalKey="b" reducedMotion={false} />);
-    expect(mockArrivals).toHaveLength(10);
+    expect(mockArrivals).toHaveLength(8);
   });
 
   it('does not replay when Adjust is cancelled and the same proposal mounts again', () => {
@@ -36,10 +37,10 @@ describe('Review staged arrival', () => {
     const enteredWaypointKeys={current:new Set<string>()};
     const props={...common,waypoints,enteredProposals,enteredWaypointKeys,proposalKey:'a',reducedMotion:false};
     const first=render(<ChartCourseReviewScreen {...props} />);
-    expect(mockArrivals).toHaveLength(5);
+    expect(mockArrivals).toHaveLength(4);
     first.unmount();
     render(<ChartCourseReviewScreen {...props} />);
-    expect(mockArrivals).toHaveLength(5);
+    expect(mockArrivals).toHaveLength(4);
   });
 
   it('uses no entrance animations under reduced motion', () => {

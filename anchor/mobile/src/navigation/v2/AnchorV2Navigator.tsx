@@ -608,11 +608,26 @@ export function AnchorV2Navigator() {
   }, []);
   const reduceMotion = useV2ReduceMotion();
   const user = useAuthStore((state) => state.user);
-  const hasCompletedOnboarding = useAuthStore((state) => state.hasCompletedOnboarding);
+  const completedInApp = useAuthStore((state) => state.hasCompletedOnboarding);
   const isGuest = useAuthStore((state) => state.isGuest);
   // A person who kept their Anchor on this device has finished onboarding without an account.
   const hasSession = Boolean(user?.id) || isGuest;
   const firstRunStep = useFirstRunStore((state) => state.draft.currentStep);
+  // A web save can arrive after sign-in, without the mobile onboarding answers.
+  // Only bypass Welcome for the current owner; preserve in-progress mobile drafts.
+  const hasSavedWebAnchor = useAnchorStore((state) =>
+    !completedInApp && !isGuest && !!user?.id && firstRunStep === 'welcome' &&
+    state.anchors.some((anchor) =>
+      anchor.userId === user.id && anchor.classifierMeta?.createdVia === 'web' &&
+      !anchor.archivedAt && !anchor.isReleased,
+    ),
+  );
+  const hasCompletedOnboarding = completedInApp || hasSavedWebAnchor;
+  // Record it in the auth store too: reminder eligibility and the notification
+  // deep-link gate read the stored flag, not this derived value.
+  useEffect(() => {
+    if (hasSavedWebAnchor) useAuthStore.getState().setHasCompletedOnboarding(true);
+  }, [hasSavedWebAnchor]);
   const developerSkipOnboardingEnabled = useSettingsStore((state) => state.developerSkipOnboardingEnabled);
   const developerMasterAccountEnabled = useSettingsStore((state) => state.developerMasterAccountEnabled);
   const screenOptions = useMemo(() => v2StackScreenOptions(reduceMotion), [reduceMotion]);

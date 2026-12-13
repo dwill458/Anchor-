@@ -117,6 +117,39 @@ describe('askChartApi.turn', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('stops waiting on a stream that stalls mid-reply instead of spinning forever', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockImplementation(async (_url: string, init: { signal: AbortSignal }) => {
+        let sent = false;
+        return {
+          ok: true,
+          body: {
+            getReader: () => ({
+              read: () => {
+                if (!sent) {
+                  sent = true;
+                  return Promise.resolve({ done: false, value: encoder.encode(sse('delta', { text: 'Half' })) });
+                }
+                // Stalls: only the timeout's abort ever settles this read.
+                return new Promise((_resolve, reject) => {
+                  init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+                });
+              },
+            }),
+          },
+        };
+      });
+      const pending = askChartApi.turn('a', { idempotencyKey: 'key-12345678', text: 'x' });
+      const settled = expect(pending).rejects.toMatchObject({ kind: 'offline' });
+      await jest.advanceTimersByTimeAsync(70_000);
+      await settled;
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not fall back after the caller cancelled', async () => {
     const controller = new AbortController();
     mockFetch.mockImplementation(async () => {

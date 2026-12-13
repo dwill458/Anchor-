@@ -128,7 +128,8 @@ export function classifyChartError(error: unknown): ChartRequestError {
     const code = error.code;
     const details = error.details;
     if (code === 'FEATURE_DISABLED') return new ChartRequestError('disabled', code, details);
-    if (code === 'CHART_PREMIUM_REQUIRED') return new ChartRequestError('premium_required', code, details);
+    // The free daily Route Preview cap is an upgrade moment, not a generic rate limit.
+    if (code === 'CHART_PREMIUM_REQUIRED' || code === 'CHART_FREE_DAILY_LIMIT') return new ChartRequestError('premium_required', code, details);
     if (code === 'ROUTE_REWRITE_CONFIRMATION_REQUIRED') return new ChartRequestError('confirmation_required', code, details);
     if (code === 'ANCHOR_UNAVAILABLE') return new ChartRequestError('anchor_released', code, details);
     if (code === 'CHART_PLAN_RATE_LIMITED' || error.status === 429) return new ChartRequestError('rate_limited', code, details);

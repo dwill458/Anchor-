@@ -39,7 +39,7 @@ const mockPrisma = {
   },
   charge: { create: jest.fn(), findFirst: jest.fn() },
   activation: { create: jest.fn(), findFirst: jest.fn() },
-  burnedAnchor: { create: jest.fn() },
+  burnedAnchor: { create: jest.fn(), count: jest.fn(() => Promise.resolve(0)) },
   courseAnchorLink: { findMany: jest.fn(), update: jest.fn() },
   anchorVariationPool: {
     updateMany: jest.fn(),

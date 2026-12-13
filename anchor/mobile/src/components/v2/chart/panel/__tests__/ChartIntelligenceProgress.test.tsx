@@ -113,15 +113,15 @@ describe('Chart intelligence progress interactions', () => {
     const screen = render(content(course(), actions, true));
     fireEvent.press(screen.getByTestId('chart-edit-waypoint-button'));
     fireEvent.changeText(screen.getByLabelText('Waypoint title'), 'Reach the first 25 active users');
-    expect(screen.getByText('Cancel')).toBeTruthy();
-    fireEvent.press(screen.getByText('Save'));
+    expect(screen.getByTestId('chart-edit-waypoint-cancel')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-save'));
     await waitFor(() => expect(actions.editWaypoint).toHaveBeenCalledWith('w2', {
       title: 'Reach the first 25 active users', rationale: 'Growth becomes visible.',
     }));
     const modal = () => screen.UNSAFE_getAllByType(V2SheetModal).find(item => item.props.testID === 'chart-edit-waypoint-modal')!;
     expect(modal().props.visible).toBe(true);
     expect(screen.getByLabelText('Waypoint title').props.value).toBe('Reach the first 25 active users');
-    fireEvent.press(screen.getByText('Cancel'));
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-cancel'));
     await waitFor(() => expect(modal().props.visible).toBe(false));
   });
 
@@ -133,7 +133,7 @@ describe('Chart intelligence progress interactions', () => {
     fireEvent.changeText(screen.getByLabelText('Metric unit'), 'credit card debt');
     fireEvent.changeText(screen.getByLabelText('Metric baseline'), '1000');
     fireEvent.changeText(screen.getByLabelText('Metric target'), '0');
-    fireEvent.press(screen.getByText('Save'));
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-save'));
     await waitFor(() => expect(actions.editWaypoint).toHaveBeenCalledWith('w2', expect.objectContaining({
       progressMode: 'numeric', kind: 'METRIC', metricBaseline: 1000, metricTarget: 0, metricLabel: 'credit card debt',
     })));

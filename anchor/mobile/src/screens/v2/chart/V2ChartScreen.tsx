@@ -64,6 +64,7 @@ function errorSupport(error: ChartRequestError | null): string {
 export function actionErrorCopy(error: ChartRequestError | null): string | null {
   if (!error) return null;
   if (error.kind === 'offline') return CHART_COPY.errors.offline;
+  if (error.code === 'CHART_FREE_DAILY_LIMIT') return CHART_COPY.errors.freeDailyLimit;
   return CHART_COPY.errors.action;
 }
 
@@ -81,7 +82,10 @@ export function V2ChartScreen(props: V2ChartScreenProps) {
   // Saved Charts remain available after expiry. Free users can run Ask Anchor
   // and preview their personalized Route; committing/activating on "Reveal my Chart" is Pro.
   const { entitlementReady, hasActiveEntitlement } = useTrialStatus();
-  const canCommitChart = entitlementReady && hasActiveEntitlement;
+  // While RevenueCat is unresolved (e.g. an offline cold start) let the server
+  // decide: it answers premium_required for free users, which still opens the
+  // paywall, instead of sending a paying user there on stale local state.
+  const canCommitChart = !entitlementReady || hasActiveEntitlement;
   const [celebration, setCelebration] = useState<ChartCelebration | null>(null);
   const [spatialFocused, setSpatialFocused] = useState(Boolean(props.initialWaypointId));
   // The creation flow stays on screen through its reveal ("Your route is

@@ -315,6 +315,7 @@ export const CHART_COPY = {
     missingAnchor: 'This Anchor is no longer available.',
     action: 'That didn’t go through. Try again.',
     rateLimited: 'Too many route requests just now. Try again in a little while.',
+    freeDailyLimit: 'You’ve used today’s free route previews. Upgrade to Anchor Pro for unlimited planning, or try again tomorrow.',
   },
   /** When a Move will happen: cue, day, time and an optional local reminder. */
   plan: {

@@ -83,7 +83,7 @@ describe('V2PaywallScreen motion', () => {
   it('replays the sheen and staggers step-2 copy after Continue, without replaying on plan change', async () => {
     render(<V2PaywallScreen context="PRACTICE" onDismiss={noop} onEntitled={noop} />);
     fireEvent.press(await screen.findByTestId('v2-paywall-continue'));
-    await screen.findByText('$1.15');
+    await screen.findByText('$59.99');
     const t = PAYWALL_TIMING;
     expect(delays()).toContain(t.sheenStepDelayMs);
     expect(delays()).toContain(t.stepRiseDelayMs + 2 * t.riseStaggerMs);
@@ -98,7 +98,7 @@ describe('V2PaywallScreen motion', () => {
     mockReduceMotion = true;
     render(<V2PaywallScreen context="PRACTICE" onDismiss={noop} onEntitled={noop} />);
     fireEvent.press(await screen.findByTestId('v2-paywall-continue'));
-    await screen.findByText('$1.15');
+    await screen.findByText('$59.99');
     expect(withDelay).not.toHaveBeenCalled();
     expect(withRepeat).not.toHaveBeenCalled();
   });

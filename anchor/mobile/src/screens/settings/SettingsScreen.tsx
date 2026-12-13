@@ -217,10 +217,11 @@ export const SettingsScreen: React.FC = () => {
   }, [navigation]);
 
   const resetToOnboarding = useCallback(() => {
-    const rootNavigation = navigation.getParent() as any;
-    (rootNavigation ?? navigation).dispatch(
-      CommonActions.reset({ index: 0, routes: [{ name: 'Onboarding' }] })
-    );
+    const rootNavigation = (navigation.getParent() as any) ?? navigation;
+    // V2 enters through Welcome (V2FirstRun); the legacy navigator names it Onboarding.
+    const routeNames: string[] = rootNavigation.getState?.()?.routeNames ?? [];
+    const name = routeNames.includes('V2FirstRun') ? 'V2FirstRun' : 'Onboarding';
+    rootNavigation.dispatch(CommonActions.reset({ index: 0, routes: [{ name }] }));
   }, [navigation]);
 
   const handleSignIn = useCallback(() => {
@@ -310,8 +311,10 @@ export const SettingsScreen: React.FC = () => {
     } catch (error) {
       logger.warn('[SettingsScreen] Failed to sign out cleanly', error);
       Alert.alert('Sign Out Failed', 'We could not sign you out right now.');
+      return;
     }
-  }, [setHasCompletedOnboarding, signOut]);
+    resetToOnboarding();
+  }, [resetToOnboarding, setHasCompletedOnboarding, signOut]);
 
   useEffect(() => () => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -351,7 +354,10 @@ export const SettingsScreen: React.FC = () => {
         onBack={() => setActiveSubscreen('main')}
         onNavigateToLogin={handleSignIn}
         onOpenPaywall={handlePaywall}
-        onSignedOut={() => setActiveSubscreen('main')}
+        onSignedOut={() => {
+          setActiveSubscreen('main');
+          resetToOnboarding();
+        }}
       />
     );
   }

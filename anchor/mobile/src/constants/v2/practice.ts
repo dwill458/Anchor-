@@ -56,10 +56,11 @@ export const V2_RECOMMENDATION_WHY: Readonly<Record<V2PracticeMode, string>> = {
 
 /** User-facing name for a practice mode id. Never render the id itself. */
 export function v2PracticeModeTitle(mode: V2PracticeMode): string {
-  return V2_PRACTICE_MODE_BY_ID[mode].title;
+  // A mode this build doesn't know (e.g. sent by a newer server) falls back to a neutral name instead of crashing.
+  return V2_PRACTICE_MODE_BY_ID[mode]?.title ?? 'Practice';
 }
 
 export function v2PracticeDurationLabel(seconds: number): string {
   if (seconds < 60) return `${seconds} sec`;
-  return `${seconds / 60} min`;
+  return `${Math.round(seconds / 60)} min`;
 }

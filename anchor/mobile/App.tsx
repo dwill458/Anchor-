@@ -598,7 +598,7 @@ export default function App() {
     if (user?.id) {
       ErrorTrackingService.setUser(user.id);
       AnalyticsService.identify(user.id);
-      // Log in to RevenueCat with the Firebase UID so purchases are linked to this account.
+      // Mobile and web share the backend account ID in RevenueCat.
       revenueCatService.logIn(user.id).catch((error) => {
         logger.warn('[RevenueCat] logIn failed', error);
       });
@@ -609,6 +609,7 @@ export default function App() {
     if (previousUserIdRef.current) {
       AnalyticsService.reset({ forceReset: true, reason: 'logout' });
       FrictionAnalytics.reset();
+      void revenueCatService.logOut();
     }
   }, [user?.displayName, user?.email, user?.id]);
 
@@ -631,9 +632,24 @@ export default function App() {
     // refunds, billing retries) in real time. The service keeps the
     // subscription store in sync on every update, so the paywall gate reacts
     // without requiring a cold restart.
-    return revenueCatService.addCustomerInfoUpdateListener(() => {
+    const unsubscribe = revenueCatService.addCustomerInfoUpdateListener(() => {
       // No-op: applyTrialStatus runs inside the service listener.
     });
+    const userId = user.id;
+    let current = true;
+    let backgrounded = false;
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state === 'background') backgrounded = true;
+      if (state === 'active' && backgrounded) {
+        backgrounded = false;
+        void revenueCatService.refreshWebPurchase(userId, () => current);
+      }
+    });
+    return () => {
+      current = false;
+      listener.remove();
+      unsubscribe();
+    };
   }, [user?.id]);
 
   useEffect(() => {

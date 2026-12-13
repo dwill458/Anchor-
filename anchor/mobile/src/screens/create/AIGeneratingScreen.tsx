@@ -400,7 +400,7 @@ export default function AIGeneratingScreen() {
                 >
                   <Text style={styles.primaryActionLabel}>{failure === 'connection' ? 'Retry' : 'Try Again'}</Text>
                 </Pressable>
-                {failure === 'generic' ? (
+                {failure !== 'connection' ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Back to style"

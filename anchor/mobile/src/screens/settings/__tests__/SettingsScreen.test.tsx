@@ -471,3 +471,43 @@ describe('SettingsScreen', () => {
   });
 });
 jest.mock('@/components/ToastProvider', () => ({ useToast: () => ({ info: jest.fn() }) }));
+jest.mock('@/services/forceEntranceAfterSignOut', () => ({ forceEntranceAfterSignOut: jest.fn() }));
+jest.mock('@/stores/encryptedPersistStorage', () => ({ writeSecureValue: jest.fn(() => Promise.resolve()) }));
+
+describe('SettingsScreen sign out', () => {
+  it('returns a signed-out person straight to the V2 Welcome screen', async () => {
+    const { CommonActions } = jest.requireMock('@react-navigation/native');
+    const dispatch = jest.fn();
+    mockNavigation.getParent.mockReturnValueOnce(undefined as never);
+    Object.assign(mockNavigation, {
+      dispatch,
+      getState: () => ({ routeNames: ['V2DevelopmentHome', 'V2FirstRun', 'V2Settings'] }),
+    });
+    CommonActions.reset.mockImplementation((state: unknown) => ({ type: 'RESET', payload: state }));
+
+    const screen = render(<SettingsScreen />);
+    fireEvent.press(screen.getByTestId('settings-row-Sign Out'));
+    fireEvent.press(screen.getByText('Sign Out'));
+
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({
+      type: 'RESET',
+      payload: { index: 0, routes: [{ name: 'V2FirstRun' }] },
+    }));
+  });
+
+  it('keeps the person in Settings and explains when sign out fails', async () => {
+    const { AuthService } = jest.requireMock('@/services/AuthService');
+    AuthService.signOut.mockRejectedValueOnce(new Error('network down'));
+    const dispatch = jest.fn();
+    Object.assign(mockNavigation, { dispatch });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+
+    const screen = render(<SettingsScreen />);
+    fireEvent.press(screen.getByTestId('settings-row-Sign Out'));
+    fireEvent.press(screen.getByText('Sign Out'));
+
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('Sign Out Failed', 'We could not sign you out right now.'));
+    expect(dispatch).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+});

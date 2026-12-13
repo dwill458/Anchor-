@@ -157,6 +157,12 @@ function isAndroidProductTrialEligible(product: RevenueCatStoreProduct | undefin
   return false;
 }
 
+function isFreeSevenDayIntro(product: RevenueCatStoreProduct | undefined): boolean {
+  const intro = product?.introPrice;
+  if (!intro || intro.price !== 0) return false;
+  return isSupportedTrialPeriod(intro.period, intro.periodUnit, intro.periodNumberOfUnits);
+}
+
 /** The SDK exposes a package's store product as `product`; `storeProduct` is only a legacy fallback. */
 function packageProduct(pkg: RevenueCatPackage | undefined): RevenueCatStoreProduct | undefined {
   return (pkg?.product ?? pkg?.storeProduct) as RevenueCatStoreProduct | undefined;
@@ -203,6 +209,7 @@ interface RevenueCatPurchases {
   configure?: (options: { apiKey: string; appUserID?: string }) => void;
   logIn?: (appUserID: string) => Promise<RevenueCatLogInResult | CustomerInfo>;
   getCustomerInfo?: () => Promise<CustomerInfo>;
+  invalidateCustomerInfoCache?: () => Promise<void>;
   getOfferings?: () => Promise<RevenueCatOfferings>;
   purchasePackage?: (pkg: RevenueCatPackage) => Promise<RevenueCatPurchaseResult | CustomerInfo>;
   purchaseSubscriptionOption?: (option: RevenueCatSubscriptionOption) => Promise<RevenueCatPurchaseResult | CustomerInfo>;
@@ -372,12 +379,10 @@ function isUserCancelled(error: unknown): boolean {
     return true;
   }
 
-  const message =
-    'message' in error && typeof (error as { message?: unknown }).message === 'string'
-      ? (error as { message: string }).message.toLowerCase()
-      : '';
-
-  return message.includes('cancel') || message.includes('dismiss');
+  // RevenueCat's PURCHASE_CANCELLED_ERROR. Matching on message text would hide
+  // real store failures whose wording happens to mention "cancel".
+  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
+  return code === '1' || code === 'PURCHASE_CANCELLED_ERROR';
 }
 
 function buildPlanMetadata(
@@ -558,6 +563,40 @@ class RevenueCatService {
     }
   }
 
+  /**
+   * Detach the signed-out account from the RevenueCat SDK. Without this the
+   * SDK keeps the previous app_user_id, so a guest would read the old
+   * account's entitlements and a guest purchase would attach to it.
+   */
+  async logOut(): Promise<void> {
+    const purchases = getPurchasesModule() as (RevenueCatPurchases & { logOut?: () => Promise<unknown> }) | null;
+    const hadUser = configuredUserId !== null;
+    configuredUserId = null;
+    applyTrialStatus(DEFAULT_TRIAL_STATUS);
+    if (!hadUser || !sdkConfigured || !purchases?.logOut) return;
+    try {
+      await purchases.logOut();
+    } catch (error) {
+      // RevenueCat throws when the current customer is already anonymous.
+      logger.warn('[RevenueCatService] logOut failed', error);
+    }
+  }
+
+  async refreshWebPurchase(userId: string, isCurrent: () => boolean): Promise<void> {
+    const purchases = getPurchasesModule();
+    if (!purchases?.getCustomerInfo || configuredUserId !== userId || this.getCurrentStatus().hasActiveEntitlement) return;
+    // Web checkout happens outside the app, so the cached Free result can be stale.
+    try {
+      await purchases.invalidateCustomerInfoCache?.();
+      const info = await purchases.getCustomerInfo();
+      if (configuredUserId === userId && isCurrent()) {
+        applyTrialStatus(deriveTrialStatus(info), true);
+      }
+    } catch (error) {
+      logger.warn('[RevenueCatService] Web purchase refresh failed', error);
+    }
+  }
+
   async refreshTrialStatus(options: RevenueCatStatusSyncOptions = {}): Promise<TrialStatusSnapshot> {
     const purchases = getPurchasesModule();
     if (!purchases?.getCustomerInfo) {
@@ -678,7 +717,12 @@ class RevenueCatService {
             for (const [planId, pkg] of [['monthly', monthlyPackage], ['annual', annualPackage] ] as const) {
               const productId = (packageProduct(pkg) as (RevenueCatStoreProduct & { identifier?: string }) | undefined)?.identifier;
               if (productId && metadata[planId]) {
-                metadata[planId] = { ...metadata[planId]!, trialEligible: eligibility[productId]?.status === 2 };
+                // The paywall copy promises "7 days free", so only call a plan trial-eligible when its
+                // App Store intro offer really is a free 7-day trial, not a paid intro price.
+                metadata[planId] = {
+                  ...metadata[planId]!,
+                  trialEligible: eligibility[productId]?.status === 2 && isFreeSevenDayIntro(packageProduct(pkg)),
+                };
               }
             }
           } catch (error) {

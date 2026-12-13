@@ -62,7 +62,9 @@ router.patch('/me', authMiddleware, async (req: AuthRequest, res: Response, next
 
     if (profilePictureBase64) {
       const mimeType = profilePictureMimeType || 'image/jpeg';
-      const host = req.get('host');
+      // The Host header is client-controlled, so it may only shape the URL of
+      // local development uploads; production stores avatars in R2.
+      const host = process.env.NODE_ENV === 'production' ? undefined : req.get('host');
       const uploadOptions = host ? { baseUrl: `${req.protocol}://${host}` } : undefined;
       const uploadedUrl = await uploadProfilePicture(
         user.id,

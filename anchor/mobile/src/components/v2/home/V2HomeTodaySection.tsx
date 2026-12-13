@@ -5,7 +5,7 @@ import type { AnimatedStyle } from 'react-native-reanimated';
 import Svg, { Path, Polygon } from 'react-native-svg';
 import { Check } from 'lucide-react-native';
 import type { V2HomeTodayState } from '@/adapters/v2/home';
-import { V2_PRACTICE_MODE_BY_ID, V2_RECOMMENDATION_WHY, v2PracticeModeTitle } from '@/constants/v2/practice';
+import { V2_RECOMMENDATION_WHY, v2PracticeModeTitle } from '@/constants/v2/practice';
 import { V2DissolvedArtwork } from '@/components/v2/primitives';
 import { VisualProfiler } from '@/utils/visualProfiler';
 import { colors, typography } from '@/theme/v2';
@@ -204,7 +204,7 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false
       ? 'All Practices'
       : activeToday.mode === 'release'
         ? 'Open Release'
-        : `Begin ${V2_PRACTICE_MODE_BY_ID[activeToday.mode].title} practice`;
+        : `Begin ${v2PracticeModeTitle(activeToday.mode)} practice`;
 
   return (
     <View testID={testID} style={[styles.container, compact && !doneToday && styles.compactContainer]}>
@@ -258,7 +258,7 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false
       {doneToday?.nextMode ? (
         <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(doneToday.nextMode)}</Text>
       ) : !doneToday ? (
-        <Text testID="v2-home-today-headline" style={styles.headline}>{V2_PRACTICE_MODE_BY_ID[activeToday.mode].title}</Text>
+        <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(activeToday.mode)}</Text>
       ) : null}
       */}
       {doneToday ? (
@@ -266,7 +266,7 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false
           {v2PracticeModeTitle(doneToday.completedMode)}
         </Text>
       ) : (
-        <Text testID="v2-home-today-headline" style={styles.headline}>{V2_PRACTICE_MODE_BY_ID[activeToday.mode].title}</Text>
+        <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(activeToday.mode)}</Text>
       )}
 
       {doneToday ? (
@@ -307,7 +307,7 @@ function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false
         <Pressable
           testID="v2-home-today-begin"
           accessibilityRole="button"
-          accessibilityLabel={activeToday.mode === 'release' ? 'Open Release' : `Begin ${V2_PRACTICE_MODE_BY_ID[activeToday.mode].title} practice`}
+          accessibilityLabel={activeToday.mode === 'release' ? 'Open Release' : `Begin ${v2PracticeModeTitle(activeToday.mode)} practice`}
           onPress={onBegin}
           disabled={!onBegin}
           style={({ pressed }) => [styles.begin, pressed && styles.pressed]}

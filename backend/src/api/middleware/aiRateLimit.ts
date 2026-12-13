@@ -60,6 +60,8 @@ export interface AiLimiterOptions {
   keyPrefix: string;
   message: string;
   guestOnly?: boolean;
+  /** Overrides the default AI_RATE_LIMITED code so clients can react specifically. */
+  errorCode?: string;
 }
 
 export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequestHandler {
@@ -118,7 +120,6 @@ export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequest
       logger.warn('[RateLimit] AI rate limit exceeded', {
         feature,
         userId: userId ?? 'anonymous',
-        email: authReq.user?.email,
         isDeveloper: isDev,
         limiter: `${feature}_limiter`,
         retryAfterSeconds,
@@ -128,7 +129,7 @@ export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequest
       res.status(429).json({
         success: false,
         error: {
-          code: 'AI_RATE_LIMITED',
+          code: options.errorCode ?? 'AI_RATE_LIMITED',
           message,
           feature,
           retryAfterSeconds,
@@ -174,6 +175,7 @@ export const freeChartPreviewDailyLimiter = createAiRateLimiter({
   prodLimit: 5,
   devLimit: 100,
   keyPrefix: 'rl:ai:chart_free_daily:',
+  errorCode: 'CHART_FREE_DAILY_LIMIT',
   message:
     "You've reached today's free Route Preview limit. Upgrade to Anchor Pro for unlimited route planning, or try again tomorrow.",
 });

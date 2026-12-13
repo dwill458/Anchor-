@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { redisClient } from '../lib/redis';
 import { logger } from '../utils/logger';
 
 const REVENUECAT_API_BASE_URL = 'https://api.revenuecat.com/v1';
@@ -42,6 +43,46 @@ interface CachedSnapshot {
 const REVENUECAT_STALE_ACCESS_GRACE_MS = 24 * 60 * 60 * 1000;
 
 const cache = new Map<string, CachedSnapshot>();
+
+/**
+ * The last verified active entitlement is mirrored to Redis so a paying user
+ * keeps access through a RevenueCat outage that coincides with a restart or
+ * deploy (which empties the in-process cache). Bounded by the same grace.
+ */
+const PERSISTED_KEY_PREFIX = 'rc:verified-pro:';
+
+function persistedStoreAvailable(): boolean {
+  return Boolean(process.env.REDIS_URL) && (redisClient as { isReady?: boolean }).isReady !== false;
+}
+
+function persistVerifiedAccess(appUserId: string, snapshot: CachedSnapshot): void {
+  if (!persistedStoreAvailable()) return;
+  const key = `${PERSISTED_KEY_PREFIX}${appUserId}`;
+  const command = snapshot.value.isActive
+    ? ['SET', key, JSON.stringify(snapshot), 'PX', String(REVENUECAT_STALE_ACCESS_GRACE_MS)]
+    : ['DEL', key];
+  void Promise.resolve(redisClient.sendCommand(command)).catch((error: unknown) => {
+    logger.warn('[RevenueCat] Failed to persist verified entitlement', { error: String(error) });
+  });
+}
+
+async function readPersistedAccess(appUserId: string): Promise<CachedSnapshot | null> {
+  if (!persistedStoreAvailable()) return null;
+  try {
+    const raw = await redisClient.sendCommand<string | null>(['GET', `${PERSISTED_KEY_PREFIX}${appUserId}`]);
+    if (typeof raw !== 'string' || !raw) return null;
+    const parsed = JSON.parse(raw) as CachedSnapshot;
+    return parsed?.value && typeof parsed.staleUntil === 'number' ? parsed : null;
+  } catch (error) {
+    logger.warn('[RevenueCat] Failed to read persisted entitlement', { error: String(error) });
+    return null;
+  }
+}
+
+function remember(appUserId: string, snapshot: CachedSnapshot): void {
+  cache.set(appUserId, snapshot);
+  persistVerifiedAccess(appUserId, snapshot);
+}
 
 function isEntitlementActive(entitlement: RevenueCatEntitlement | undefined, now: Date): boolean {
   if (!entitlement) return false;
@@ -93,7 +134,7 @@ export async function getRevenueCatAccess(
       expiresAt: entitlement?.expires_date ?? null,
     };
 
-    cache.set(appUserId, {
+    remember(appUserId, {
       value,
       cachedAt: now.getTime(),
       cachedUntil: now.getTime() + REVENUECAT_CACHE_TTL_MS,
@@ -103,7 +144,7 @@ export async function getRevenueCatAccess(
   } catch (error) {
     if (axios.isAxiosError(error) && error.response?.status === 404) {
       const value = { isActive: false, productIdentifier: null };
-      cache.set(appUserId, {
+      remember(appUserId, {
         value,
         cachedAt: now.getTime(),
         cachedUntil: now.getTime() + REVENUECAT_CACHE_TTL_MS,
@@ -112,15 +153,17 @@ export async function getRevenueCatAccess(
       return value;
     }
 
-    if (cached && cached.value.isActive && cached.staleUntil > now.getTime()) {
+    const fallback = cached ?? (await readPersistedAccess(appUserId));
+    if (fallback && fallback.value.isActive && fallback.staleUntil > now.getTime()) {
       logger.warn(
         '[RevenueCat] Using bounded stale verified Pro entitlement after lookup failure',
         {
           appUserId,
-          cachedAt: new Date(cached.cachedAt).toISOString(),
+          cachedAt: new Date(fallback.cachedAt).toISOString(),
+          source: cached ? 'memory' : 'redis',
         }
       );
-      return { ...cached.value, isStale: true };
+      return { ...fallback.value, isStale: true };
     }
 
     logger.warn('[RevenueCat] Failed to resolve server entitlement; no verified access available', {

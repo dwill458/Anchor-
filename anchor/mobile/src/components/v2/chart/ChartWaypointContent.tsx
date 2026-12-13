@@ -407,10 +407,17 @@ export function ChartWaypointContent({
   const moveWaypointTitle = rowMove
     ? view.waypoints.find((item) => item.id === rowMove.waypointId)?.title ?? waypoint.title
     : waypoint.title;
-  const allMovesDone = Boolean(renderTiers) && isCurrent && !arrived && !commit && ready && !rowMove;
+  // Some waypoints can never become "ready" on their own: completion criteria the person judges,
+  // no progress mode, or nothing to count yet. Offer the reach action for those straight away,
+  // otherwise the sheet would leave the person with no way to move past the waypoint.
+  const selfReported = mode === 'completion' || mode === 'none'
+    || (mode === 'moves' && input.movesTotal === 0)
+    || (mode === 'checklist' && !((input.requirementsTotal ?? 0) > 0));
+  const canReach = ready || (isCurrent && selfReported);
+  const allMovesDone = Boolean(renderTiers) && isCurrent && !arrived && !commit && canReach && !rowMove;
   const requestReach = isCurrent && !arrived ? () => { setReachError(null); setConfirmOpen(true); } : undefined;
   const advanceLabel = waypoint.isDestination ? 'Finish route' : 'Mark waypoint reached';
-  const advanceCta = isCurrent && !arrived && !commit && ready && requestReach
+  const advanceCta = isCurrent && !arrived && !commit && canReach && requestReach
     ? { label: `${advanceLabel} →`, busy: chart.busy === `reach:${waypoint.id}`, onPress: requestReach }
     : null;
   const firstBatchMove = view.waypoints.flatMap(item => item.moves).find(move => move.id === chatBatch?.firstMoveId);
@@ -449,7 +456,8 @@ export function ChartWaypointContent({
   const half = isCurrent && !arrived ? <>
     {progressBlock}
     {hidePracticeRow ? null : <PracticeRow accent={accent} practiced={practiced} onOpenPractice={onOpenPractice} />}
-    {actionError && !reachError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-action-error">{actionError}</Text> : null}
+    {/* Route rows start collapsed, so a failed reach must also be reported here, where the person tapped. */}
+    {reachError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-sheet-reach-error">{reachError}</Text> : actionError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-action-error">{actionError}</Text> : null}
   </> : <>{progressBlock}{actionError ? <Text style={styles.error} testID="chart-action-error">{actionError}</Text> : null}</>;
   // All moves and ChartMovesManager now render strictly inside each expanded waypoint in ChartRouteList (fixing the orphaned moves under Waypoint 4 bug) and orphaned Deep Focus button is removed.
   const full = <>

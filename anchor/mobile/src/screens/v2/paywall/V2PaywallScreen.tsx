@@ -416,10 +416,13 @@ function TwoStepPaywall({
   const annualPriceLabel = controller.pricing.annual.priceLabel;
   const annualWeeklyEquiv = planPerWeekLabel(controller.pricing.annual);
   const weeklyPriceLabel = controller.pricing.weekly.priceLabel;
+  // App Review 3.1.2: the amount billed is the most prominent price, so the
+  // card's large figure is the yearly price and the weekly equivalent is secondary.
+  const annualWeeklyNote = annualWeeklyEquiv ? `just ${annualWeeklyEquiv}/week` : null;
   const annualSubtitle = annualOffersTrial && annualPriceLabel
-    ? `7-day free trial, then ${annualPriceLabel}/year`
+    ? `7-day free trial, then billed yearly${annualWeeklyNote ? ` · ${annualWeeklyNote}` : ''}`
     : annualPriceLabel
-      ? `Billed ${annualPriceLabel}/year`
+      ? `Billed yearly${annualWeeklyNote ? ` · ${annualWeeklyNote}` : ''}`
       : annualDetail(savings);
   const annualBadge = annualOffersTrial ? COPY.step2.bestValueTrial : COPY.step2.bestValue;
   const annualSavingsLabel = savings ? `Save ${savings}%` : null;
@@ -530,15 +533,15 @@ function TwoStepPaywall({
                 W={W}
                 title={COPY.step2.annual}
                 subtitle={annualSubtitle}
-                priceAmount={annualWeeklyEquiv}
-                priceSuffix={annualWeeklyEquiv ? '/ week' : null}
+                priceAmount={annualPriceLabel}
+                priceSuffix={annualPriceLabel ? '/ year' : null}
                 savingsLabel={annualSavingsLabel}
                 priceLine={priceLine(controller, 'annual')}
                 badge={annualBadge}
                 badgeDimmed={controller.selectedPlan !== 'annual'}
                 selected={controller.selectedPlan === 'annual'}
                 disabled={controller.pricingStatus === 'ready' && !controller.pricing.annual.purchasable}
-                accessibilityLabel={`Annual plan, ${annualSubtitle}${annualWeeklyEquiv ? `, ${annualWeeklyEquiv} per week` : ''}.${annualSavingsLabel ? ` ${annualSavingsLabel}.` : ''} Best value.`}
+                accessibilityLabel={`Annual plan, ${annualPriceLabel ? `${annualPriceLabel} per year, ` : ''}${annualSubtitle}.${annualSavingsLabel ? ` ${annualSavingsLabel}.` : ''} Best value.`}
                 onPress={() => selectPlan('annual')}
                 reduceMotion={reduceMotion}
                 testID="v2-paywall-plan-annual"

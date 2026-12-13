@@ -1,6 +1,6 @@
 import { ErrorTrackingService } from '@/services/ErrorTrackingService';
 
-export const AUTH_RECOVERY = 'Your choices are still here. Switch between Wi-Fi and mobile data, then retry. If that fails, try signing in.';
+export const AUTH_RECOVERY = 'Your choices are still here. Switch between Wi-Fi and mobile data, then retry. If it keeps happening, close and reopen Anchor.';
 
 export class CreationAuthError extends Error {
   readonly failure = 'auth';

@@ -4,7 +4,7 @@ jest.mock('@/services/ApiClient', () => ({
 }));
 
 import { apiClient, ApiClientError } from '@/services/ApiClient';
-import { chartV2Api } from '../chartV2Api';
+import { chartV2Api, classifyChartError } from '../chartV2Api';
 
 it('uses v2 access for waypoint completion and returns the authoritative Chart', async () => {
   const completion = { completedWaypoint: { id: 'w1' }, chart: { id: 'c1', version: 6 } };
@@ -18,4 +18,10 @@ it('preserves version-conflict classification for a stale completion', async () 
   jest.mocked(apiClient.post).mockRejectedValueOnce(new ApiClientError('Version conflict', 'COURSE_VERSION_CONFLICT', 409));
   await expect(chartV2Api.completeWaypoint('c1', 'w1', { idempotencyKey: 'reach-key', expectedCourseVersion: 5 }))
     .rejects.toMatchObject({ kind: 'conflict', code: 'COURSE_VERSION_CONFLICT' });
+});
+
+it('treats the free daily Route Preview cap as an upgrade moment, not a generic rate limit', () => {
+  const capped = classifyChartError(new ApiClientError('limit', 'CHART_FREE_DAILY_LIMIT', 429));
+  expect(capped).toMatchObject({ kind: 'premium_required', code: 'CHART_FREE_DAILY_LIMIT' });
+  expect(classifyChartError(new ApiClientError('slow down', 'AI_RATE_LIMITED', 429)).kind).toBe('rate_limited');
 });

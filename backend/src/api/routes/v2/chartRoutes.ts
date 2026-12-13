@@ -325,8 +325,9 @@ async function requireChartCreationAccess(req: AuthRequest): Promise<void> {
 
 /**
  * Lightweight per-user daily rate limit for free accounts previewing routes
- * (`/chart/plan` and draft `/chart/plan/adjust`). Pro accounts bypass this daily cap;
- * adjusting an existing saved Chart (`courseId` present) also bypasses it.
+ * (`/chart/plan` and `/chart/plan/adjust`). Pro accounts bypass this daily cap.
+ * Adjusting a saved Chart is capped too: only Pro can save one, so a free user
+ * with a Chart is a lapsed subscriber, and each adjust is a full LLM call.
  */
 async function enforceFreeChartPreviewDailyLimit(
   req: AuthRequest,
@@ -334,10 +335,6 @@ async function enforceFreeChartPreviewDailyLimit(
   next: NextFunction
 ): Promise<void> {
   try {
-    if (req.body && typeof req.body === 'object' && 'courseId' in req.body && req.body.courseId) {
-      next();
-      return;
-    }
     const userId = await getAuthenticatedUserId(req);
     const access = await getMonetizationAccess(userId);
     if (access.hasProAccess) {

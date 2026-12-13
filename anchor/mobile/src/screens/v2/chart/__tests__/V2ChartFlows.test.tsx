@@ -160,6 +160,9 @@ describe('Waypoint detail', () => {
     expect(screen.queryByText('SUGGESTED MOVES')).toBeNull();
     // DEFERRED: expect(screen.getByTestId('chart-one-move-title').props.children).toBe('Finish onboarding redesign');
     expect(screen.getByTestId('chart-one-move-title').props.children).toBe('Finish onboarding redesign');
+    // Suggestions now live inside the current waypoint's expanded row in the route list, not under the One Move.
+    expect(screen.queryByLabelText('Add suggested move: Launch creator campaign')).toBeNull();
+    fireEvent.press(screen.getByTestId('chart-route-row-1'));
     expect(screen.getByLabelText('Add suggested move: Launch creator campaign')).toBeTruthy();
 
     patch.mockResolvedValue({ data: { success: true, data: chart() } });
@@ -174,6 +177,8 @@ describe('Waypoint detail', () => {
     post.mockResolvedValue({ data: { success: true, data: chart() } });
     const screen = render(<V2ChartWaypointScreen />);
     await openFullSheet(screen);
+    // "+ Add a move" lives inside the current waypoint's expanded row in the route list.
+    fireEvent.press(screen.getByTestId('chart-route-row-1'));
     fireEvent.press(await screen.findByTestId('chart-add-move-pill'));
     fireEvent.changeText(await screen.findByTestId('chart-add-move'), 'Email three creators');
     fireEvent(screen.getByTestId('chart-add-move'), 'submitEditing');
@@ -196,7 +201,10 @@ describe('Waypoint detail', () => {
   });
 
   it('asks before completing a waypoint, uses one stable key, and reverses into the shared Chart', async () => {
-    const activeChart = chart();
+    // The reach action now appears on the One Move card once the waypoint is ready (here: its metric is at target).
+    const activeChart = chart({
+      waypoints: chart().waypoints.map((item) => (item.id === 'w2' ? { ...item, metric: { label: 'active users', baseline: null, target: 1000, current: 1000 } } : item)),
+    });
     serve(activeChart);
     post.mockResolvedValue({
       data: {
@@ -213,8 +221,7 @@ describe('Waypoint detail', () => {
       },
     });
     const screen = render(<V2ChartWaypointScreen />);
-    fireEvent.press(await screen.findByTestId('chart-menu-button'));
-    fireEvent.press(await screen.findByTestId('chart-mark-waypoint'));
+    fireEvent.press(await screen.findByTestId('chart-advance-waypoint-cta'));
     expect(post).not.toHaveBeenCalled();
     fireEvent.press(await screen.findByTestId('chart-reach-yes'));
     await waitFor(() => expect(post).toHaveBeenCalled());
@@ -232,6 +239,8 @@ describe('Waypoint detail', () => {
     // DEFERRED: expect(await screen.findByText('Waypoint 1 of 3 · reached')).toBeTruthy();
     expect(await screen.findByText('Waypoint 1 of 3 · Reached')).toBeTruthy();
     expect(screen.queryByTestId('chart-mark-waypoint')).toBeNull();
+    expect(screen.queryByTestId('chart-advance-waypoint-cta')).toBeNull();
+    expect(screen.queryByTestId('chart-all-done-reach')).toBeNull();
     expect(screen.queryByTestId('chart-add-move')).toBeNull();
   });
 });

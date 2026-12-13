@@ -145,16 +145,25 @@ describe('ChartWaypointContent — ink panel', () => {
     }
   });
 
-  it('"Do another move now" hides the day-closed card and replaces the retained checked row with the next move', () => {
-    const { getByText, queryByText, queryByTestId } = renderContent(viewOf(dayClosedCourse()), { renderTiers: rowScrollTiers });
-    expect(getByText('Finish onboarding redesign')).toBeTruthy();
-    expect(queryByTestId('chart-one-move-check')?.props.accessibilityState.checked).toBe(true);
+  // The sheet (renderTiers) no longer renders the day-closed card, so "Do another move now" lives only on the
+  // standalone panel; in the sheet the retained checked row stays for the rest of the day.
+  it('"Do another move now" hides the day-closed card and shows the next move', () => {
+    const { getByText, queryByText, queryByTestId, getByTestId } = renderContent(viewOf(dayClosedCourse()));
+    expect(getByTestId('chart-day-closed')).toBeTruthy();
     fireEvent.press(getByText('Do another move now'));
     expect(queryByTestId('chart-day-closed')).toBeNull();
     expect(queryByText("Today's move is done.")).toBeNull();
     expect(getByText('Launch creator campaign')).toBeTruthy();
-    expect(queryByText('Finish onboarding redesign')).toBeNull();
-    expect(queryByTestId('chart-one-move-check')?.props.accessibilityState.checked).toBe(false);
+    expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(false);
+  });
+
+  it('in the sheet a closed day keeps the completed move checked, with no day-closed card and no "Do another move now"', () => {
+    const { getByText, queryByText, queryByTestId, getByTestId } = renderContent(viewOf(dayClosedCourse()), { renderTiers: rowScrollTiers });
+    expect(queryByTestId('chart-day-closed')).toBeNull();
+    expect(queryByText('Do another move now')).toBeNull();
+    expect(getByText('Finish onboarding redesign')).toBeTruthy();
+    expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+    expect(queryByText('Launch creator campaign')).toBeNull();
   });
 
   it('a new completion re-closes the day after "Do another move now" hid the card', () => {
@@ -185,16 +194,42 @@ describe('ChartWaypointContent — ink panel', () => {
   // DEFERRED: });
 
 
-  it('with no next move there is no "Do another move now", while the completed move remains checked beside Day Closed', () => {
+  it('with no next move there is no "Do another move now", while the completed move remains checked', () => {
     const { getByText, queryByText, queryByTestId, getByTestId } = renderContent(viewOf(dayClosedNoNextCourse()), { renderTiers: rowScrollTiers });
-    expect(getByText("Today's move is done.")).toBeTruthy();
+    expect(queryByTestId('chart-day-closed')).toBeNull();
     expect(queryByText('Do another move now')).toBeNull();
     expect(queryByText('Every move on this waypoint is done.')).toBeNull();
-    // Every move is done: the One Move card gives way to the all-done card (its button is the same reach action).
-    expect(getByText('Every move is done.')).toBeTruthy();
-    expect(getByTestId('chart-all-done-reach')).toBeTruthy();
-    expect(queryByTestId('chart-one-move-check')).toBeNull();
-    expect(getByTestId('chart-day-closed')).toBeTruthy();
+    // The completed move stays on the hero row; the all-done card only replaces an empty row.
+    expect(getByText('Finish onboarding redesign')).toBeTruthy();
+    expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+    expect(queryByText('Every move is done.')).toBeNull();
+    // The waypoint is not ready yet (642 / 1,000), so no reach action is offered.
+    expect(queryByTestId('chart-advance-waypoint-cta')).toBeNull();
+  });
+
+  it('once the waypoint is ready, the retained completed row carries the reach action', async () => {
+    const base = dayClosedNoNextCourse();
+    const ready = { ...base, waypoints: base.waypoints.map((item) => (item.id === 'w2' ? { ...item, metric: { label: 'active users', baseline: 0, target: 1000, current: 1000 } } : item)) };
+    const reachWaypoint = jest.fn(async () => null);
+    const { getByTestId, queryByTestId } = renderContent(viewOf(ready), { renderTiers: rowScrollTiers, chart: chartActions({ reachWaypoint }) as never });
+    expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+    expect(queryByTestId('chart-all-done-reach')).toBeNull();
+    fireEvent.press(getByTestId('chart-advance-waypoint-cta'));
+    fireEvent.press(getByTestId('chart-reach-yes'));
+    await waitFor(() => expect(reachWaypoint).toHaveBeenCalledWith('w2'));
+  });
+
+  it('offers the reach action on a completion-criteria waypoint, which can never become ready on its own', async () => {
+    const base = dayClosedNoNextCourse();
+    const judged = {
+      ...base,
+      waypoints: base.waypoints.map((item) => (item.id === 'w2' ? { ...item, metric: null, progress: 'completion' } : item)),
+    };
+    const reachWaypoint = jest.fn(async () => null);
+    const { getByTestId } = renderContent(viewOf(judged as never), { renderTiers: rowScrollTiers, chart: chartActions({ reachWaypoint }) as never });
+    fireEvent.press(getByTestId('chart-advance-waypoint-cta'));
+    fireEvent.press(getByTestId('chart-reach-yes'));
+    await waitFor(() => expect(reachWaypoint).toHaveBeenCalledWith('w2'));
   });
 
   it('does not let a completion on a previous waypoint replace the current waypoint move', () => {
@@ -204,8 +239,8 @@ describe('ChartWaypointContent — ink panel', () => {
         move({ id: 'current', waypointId: 'w2', title: 'Current waypoint active', isCurrent: true }),
       ],
     });
-    const { getByText, getByTestId, queryByText } = renderContent(viewOf(courseWithPriorCompletion), { renderTiers: rowScrollTiers });
-    expect(getByTestId('chart-day-closed')).toBeTruthy();
+    const { getByText, getByTestId, queryByText, queryByTestId } = renderContent(viewOf(courseWithPriorCompletion), { renderTiers: rowScrollTiers });
+    expect(queryByTestId('chart-day-closed')).toBeNull();
     expect(getByText('Current waypoint active')).toBeTruthy();
     expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(false);
     expect(queryByText('Previous waypoint done')).toBeNull();
@@ -250,7 +285,7 @@ describe('ChartWaypointContent — ink panel', () => {
       first.unmount();
 
       const restored = renderContent(viewOf(dayClosedCourse()), { renderTiers: rowScrollTiers });
-      expect(restored.getByTestId('chart-day-closed')).toBeTruthy();
+      expect(restored.queryByTestId('chart-day-closed')).toBeNull();
       expect(restored.getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
       expect(restored.getByText('Finish onboarding redesign')).toBeTruthy();
     } finally {
@@ -264,11 +299,12 @@ describe('ChartWaypointContent — ink panel', () => {
       currentMoveId: null,
       moves: [move({ id: 'done-current', waypointId: 'w2', title: 'Completed earlier move', status: 'COMPLETED', completedAt: yesterday })],
     });
-    const { getByText, getByTestId, queryByTestId } = renderContent(viewOf(noActiveMove), { renderTiers: rowScrollTiers });
+    const { getByText, getByTestId, queryByTestId, queryByText } = renderContent(viewOf(noActiveMove), { renderTiers: rowScrollTiers });
     expect(queryByTestId('chart-day-closed')).toBeNull();
-    expect(getByText('Every move is done.')).toBeTruthy();
-    expect(queryByTestId('chart-one-move-check')).toBeNull();
-    expect(getByTestId('chart-all-done-reach')).toBeTruthy();
+    expect(getByText('Completed earlier move')).toBeTruthy();
+    expect(getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+    expect(queryByText('Every move is done.')).toBeNull();
+    expect(queryByTestId('chart-all-done-reach')).toBeNull();
   });
 
   it('a day-closed card never outlives midnight (the clock refreshes on its own)', async () => {

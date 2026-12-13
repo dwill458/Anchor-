@@ -88,7 +88,10 @@ jest.mock('@/screens/v2/anchors', () => { const { Text: RNText } = require('reac
 jest.mock('@/screens/v2/release', () => { const { Text: RNText } = require('react-native'); return { V2ReleaseScreen: () => <RNText>release</RNText> }; });
 jest.mock('@/screens/v2/weeklyInsight', () => { const { Text: RNText } = require('react-native'); return { V2WeeklyInsightScreen: () => <RNText>weekly-insight</RNText> }; });
 const mockStoreAnchors: any[] = [];
-jest.mock('@/stores/anchorStore', () => ({ useAnchorStore: { getState: () => ({ addAnchor: jest.fn(), getAnchorById: jest.fn(), anchors: mockStoreAnchors }) } }));
+jest.mock('@/stores/anchorStore', () => {
+  const getState = () => ({ addAnchor: jest.fn(), getAnchorById: jest.fn(), anchors: mockStoreAnchors });
+  return { useAnchorStore: Object.assign((select: (s: ReturnType<typeof getState>) => unknown) => select(getState()), { getState }) };
+});
 const mockHandOffPracticeToHome = jest.fn(() => Promise.resolve('started'));
 jest.mock('../practiceHandoff', () => ({ handOffPracticeToHome: (...args: any[]) => (mockHandOffPracticeToHome as any)(...args) }));
 const mockHandOffPracticeToInvitation = jest.fn(() => Promise.resolve('started'));
