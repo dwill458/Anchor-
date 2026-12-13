@@ -34,7 +34,13 @@ const PRODUCT_CATALOG = [
 
 const PreviewRequestSchema = z.object({
   anchorId: z.string().min(1),
-  sigilSvg: z.string().min(1).refine(isSafeSvg, { message: 'SVG contains disallowed content (scripts, event handlers, or external URLs)' }).optional(),
+  sigilSvg: z
+    .string()
+    .min(1)
+    .refine(isSafeSvg, {
+      message: 'SVG contains disallowed content (scripts, event handlers, or external URLs)',
+    })
+    .optional(),
   productType: z.enum(['print', 'phone-case', 'desk-mat']),
   size: z.string().min(1).max(50).optional(),
   color: z.string().min(1).max(50).optional(),

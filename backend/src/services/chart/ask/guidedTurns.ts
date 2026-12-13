@@ -51,7 +51,12 @@ function summarizeVision(vision: IntakePromptContext['vision']): string | null {
   if (vision.description?.trim())
     parts.push(`Description: ${vision.description.trim().slice(0, 320)}`);
   if (vision.notes?.length)
-    parts.push(`Notes: ${vision.notes.slice(0, 3).map(n => n.trim().slice(0, 120)).join('; ')}`);
+    parts.push(
+      `Notes: ${vision.notes
+        .slice(0, 3)
+        .map(n => n.trim().slice(0, 120))
+        .join('; ')}`
+    );
   return parts.length ? parts.join(' | ') : null;
 }
 
@@ -237,23 +242,23 @@ export function normalizeGuided(raw: unknown, flow: Guided): GuidedTurn {
   };
   const enoughWithVision = Boolean(
     flow.hasDetailedVision &&
-      flow.count >= 2 &&
-      context.startingPoint &&
-      (context.leverage?.length || context.bottleneck)
+    flow.count >= 2 &&
+    context.startingPoint &&
+    (context.leverage?.length || context.bottleneck)
   );
   const enough = Boolean(
     enoughWithVision ||
-      (context.startingPoint &&
-        context.targetOutcome &&
-        (context.leverage?.length || context.bottleneck) &&
-        context.timeline)
+    (context.startingPoint &&
+      context.targetOutcome &&
+      (context.leverage?.length || context.bottleneck) &&
+      context.timeline)
   );
   const repeated = !t.readyToBuild && isRepeatedQuestion(t.question, flow.priorQuestions);
   // If the model tries to repeat a question once we already have 2+ turns of real context, hand off cleanly.
   const forceHandoffOnRepeat = Boolean(
     repeated &&
-      flow.count >= 2 &&
-      (context.startingPoint || context.targetOutcome || flow.hasDetailedVision)
+    flow.count >= 2 &&
+    (context.startingPoint || context.targetOutcome || flow.hasDetailedVision)
   );
   if (repeated && !forceHandoffOnRepeat) {
     throw new AskTurnInvalidError('intake_duplicate_question');

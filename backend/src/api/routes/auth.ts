@@ -628,11 +628,9 @@ router.post(
         );
       }
 
-      const isComped = !isAnonymous && await resolveCompedAccess(
-        authUid,
-        email,
-        req.user.emailVerified === true
-      );
+      const isComped =
+        !isAnonymous &&
+        (await resolveCompedAccess(authUid, email, req.user.emailVerified === true));
       let provider: 'email' | 'google' | 'apple' | 'anonymous' | undefined = isAnonymous
         ? 'anonymous'
         : authProvider;
@@ -1143,11 +1141,7 @@ router.put(
         success: true,
         data: serializeUser({
           ...user,
-          isComped: await syncCompedFlag(
-            user,
-            req.user?.email,
-            req.user?.emailVerified === true
-          ),
+          isComped: await syncCompedFlag(user, req.user?.email, req.user?.emailVerified === true),
         }),
       });
     } catch (error) {

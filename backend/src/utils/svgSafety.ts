@@ -39,7 +39,7 @@ function safeFromCodePoint(codePoint: number): string {
 
 function isLocalFragment(value: string): boolean {
   // Strip whitespace/control characters browsers ignore inside URLs (e.g. "java\tscript:").
-  const compact = value.replace(/[\s\u0000-\u001f]+/g, '');
+  const compact = value.replace(/[\s\p{Cc}]+/gu, '');
   return compact.startsWith('#');
 }
 
@@ -51,7 +51,7 @@ export function isSafeSvg(svg: string): boolean {
   if (EVENT_HANDLER.test(normalized)) return false;
   if (DOCTYPE_OR_ENTITY.test(normalized)) return false;
   if (/@import/.test(normalized)) return false;
-  if (/javascript\s*:/.test(normalized.replace(/[\u0000-\u001f]+/g, ''))) return false;
+  if (/javascript\s*:/.test(normalized.replace(/\p{Cc}+/gu, ''))) return false;
 
   for (const match of normalized.matchAll(REFERENCE_ATTRIBUTE)) {
     const value = match[1] ?? match[2] ?? match[3] ?? '';

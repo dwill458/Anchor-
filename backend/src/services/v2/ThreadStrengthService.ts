@@ -435,9 +435,10 @@ export function replayThreadStrength(
     dailyEligibleSeconds.set(mDateKey, earning.newEligibleSecondsToday);
 
     // Older activations stored a flat bonus. Keep that award when replaying their history.
-    const firstPracticeBonus = movement.activationBonus === LEGACY_ACTIVATION_BONUS
-      ? LEGACY_ACTIVATION_BONUS
-      : roundToPrecision(FIRST_PRACTICE_STRENGTH - earning.delta, 4);
+    const firstPracticeBonus =
+      movement.activationBonus === LEGACY_ACTIVATION_BONUS
+        ? LEGACY_ACTIVATION_BONUS
+        : roundToPrecision(FIRST_PRACTICE_STRENGTH - earning.delta, 4);
     const activationBonus =
       practiceType !== 'release' && ctx.activationSessionId === movement.sessionId
         ? firstPracticeBonus
@@ -965,7 +966,12 @@ export class ThreadStrengthService {
 
   calculateStrengthAtDate(
     _createdAt: Date,
-    movements: Array<{ practiceType: string; completedAt: Date; sessionId?: string; activationBonus?: number }>,
+    movements: Array<{
+      practiceType: string;
+      completedAt: Date;
+      sessionId?: string;
+      activationBonus?: number;
+    }>,
     targetDate: Date,
     restDays: readonly number[] = [],
     timeZone: string = 'UTC',

@@ -79,13 +79,11 @@ const RawWaypointSchema = z.object({
   requirements: z.array(z.string()).max(12).nullish(),
   moves: z
     .array(
-      moveGuidance
-        .partial()
-        .extend({
-          title: z.string(),
-          rationale: z.string().nullable().default(null),
-          cue: z.string().nullish(),
-        })
+      moveGuidance.partial().extend({
+        title: z.string(),
+        rationale: z.string().nullable().default(null),
+        cue: z.string().nullish(),
+      })
     )
     .max(4)
     .nullish(),
@@ -421,7 +419,8 @@ function normalizeWaypoint(
   // A metric needs a real target, and a span to travel: a target equal to the
   // starting value has nothing to measure. Either is a milestone in disguise,
   // so keep the waypoint rather than failing (and re-asking for) the whole route.
-  if (kind === 'METRIC' && (metricTarget === null || metricBaseline === metricTarget)) kind = 'MILESTONE';
+  if (kind === 'METRIC' && (metricTarget === null || metricBaseline === metricTarget))
+    kind = 'MILESTONE';
   const progressMode: ChartProgressMode =
     kind === 'METRIC' ? 'numeric' : declared && declared !== 'numeric' ? declared : 'moves';
   if (kind !== 'METRIC') {

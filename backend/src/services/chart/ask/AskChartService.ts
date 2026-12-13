@@ -612,8 +612,8 @@ export class AskChartService {
     }
     const hasDetailedVision = Boolean(
       context.vision &&
-        ((context.vision.description?.trim().length ?? 0) >= 24 ||
-          (context.vision.notes?.length ?? 0) > 0)
+      ((context.vision.description?.trim().length ?? 0) >= 24 ||
+        (context.vision.notes?.length ?? 0) > 0)
     );
     const intakeSlots = computeIntakeSlots(mergedPrior, { hasDetailedVision });
     let count = 0;

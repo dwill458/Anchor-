@@ -69,7 +69,10 @@ function persistVerifiedAccess(appUserId: string, snapshot: CachedSnapshot): voi
 async function readPersistedAccess(appUserId: string): Promise<CachedSnapshot | null> {
   if (!persistedStoreAvailable()) return null;
   try {
-    const raw = await redisClient.sendCommand<string | null>(['GET', `${PERSISTED_KEY_PREFIX}${appUserId}`]);
+    const raw = await redisClient.sendCommand<string | null>([
+      'GET',
+      `${PERSISTED_KEY_PREFIX}${appUserId}`,
+    ]);
     if (typeof raw !== 'string' || !raw) return null;
     const parsed = JSON.parse(raw) as CachedSnapshot;
     return parsed?.value && typeof parsed.staleUntil === 'number' ? parsed : null;
