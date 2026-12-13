@@ -1,5 +1,6 @@
+import { useCelebrationActive } from '@/hooks/v2/teaching/useCelebrationActive';
 import type { ViewInstance } from 'react-native';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { ArrowLeft } from 'lucide-react-native';
@@ -37,10 +38,14 @@ import {
 } from '@/navigation/v2/ProgressiveFocusTransition';
 import { predictPracticeSetupAnchorRect, predictSessionAnchorRect } from '@/navigation/v2/anchorHeroGeometry';
 import { useAuthStore } from '@/stores/authStore';
+import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
+import { beginGuidanceAction } from '@/hooks/v2/guidance/guidanceActions';
+import { discoverGuidance, guidanceCoordinator } from '@/hooks/v2/guidance/guidanceRuntime';
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
 import { practiceTeachingBeats } from '@/hooks/v2/teaching/practiceTeaching';
-import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
+import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
+import { measureTeachingTarget } from '@/components/v2/teaching/scrollToTarget';
 
 /** Where the Anchor comes to rest in each session. */
 const SESSION_PLACE: Record<V2PracticeStartRequest['mode'], AnchorTransitionDestination> = {
@@ -132,8 +137,10 @@ export function V2PracticeScreen({
   onSessionCompleted,
 }: Props) {
   const teachingFocus = useTeachingFocus();
+  const celebrationActive = useCelebrationActive();
   const teachingAccountId = useAuthStore(state => state.user?.id ?? null);
-  const todayTeachingRef = useRef<ViewInstance>(null);
+  const secondAnchorCreated = useSyncExternalStore(guidanceCoordinator.subscribe,
+    () => guidanceCoordinator.hasDiscovered(teachingAccountId ?? 'guest', 'anchor.second_created'));
   const switchTeachingRef = useRef<ViewInstance>(null);
   const { selectedAnchor, activeAnchors, selectAnchor } = useV2SelectedAnchor();
   const reduceMotion = useV2ReduceMotion();
@@ -175,9 +182,9 @@ export function V2PracticeScreen({
   const [justCompletedTodayAnchorId, setJustCompletedTodayAnchorId] = useState<string | null>(null);
   const [justCompletedMode, setJustCompletedMode] = useState<V2PracticeMode | null>(null);
   const [justCompletedDurationSeconds, setJustCompletedDurationSeconds] = useState<number | null>(null);
-  const teachingQueue = useTeachingQueue({ screenId: 'practice', accountId: teachingAccountId,
-    eligible: practiceTeachingBeats(activeAnchors.length, Boolean(fixedAnchor)), cap: 2, isFocused: teachingFocus.isFocused,
-    blocked: teachingFocus.transitioning || anchorInFlight || isSwitcherOpen || Boolean(prepareMode || activeSession || initialMode || resumeMode) || !fixedAnchor || model.loadingRecommendation });
+  const teachingQueue = useTeachingQueue({ screenId: 'practice', accountId: teachingAccountId, contextKey: fixedAnchor?.id,
+    eligible: practiceTeachingBeats(activeAnchors.length, Boolean(fixedAnchor), secondAnchorCreated), cap: 1, isFocused: teachingFocus.isFocused,
+    blocked: celebrationActive || teachingFocus.transitioning || anchorInFlight || isSwitcherOpen || Boolean(prepareMode || activeSession || initialMode || resumeMode) || !fixedAnchor || model.loadingRecommendation });
 
   const effectiveCapabilities = capabilities ?? model.capability;
 
@@ -332,11 +339,27 @@ export function V2PracticeScreen({
     }
     setPrepareSource(source);
     setPrepareMode(mode);
+    AnalyticsService.track(AnalyticsEvents.PRACTICE_MODE_VIEWED, {
+      practice_mode: mode,
+      anchor_id: fixedAnchor.id,
+      entry_point: source,
+    });
   };
 
   /** Hub -> setup. The ACTIVE ANCHOR mark travels to where setup shows it. */
   const openModeFromHub = (mode: V2PracticeMode, source: 'practice_hub' | 'recommended_today') => {
     if (!fixedAnchor) return;
+    if (!effectiveCapabilities[mode]) {
+      if (mode === 'deep_prime' || mode === 'visualize') {
+        onPremiumCapabilityRequired?.({
+          capability: mode,
+          anchorId: fixedAnchor.id,
+          source,
+          durationSeconds: mode === 'visualize' ? 600 : 300,
+        });
+        return;
+      }
+    }
     // Visualize setup is led by the person's Vision and carries no Anchor flight of its own.
     if (!transition || mode === 'visualize') {
       selectMode(mode, source);
@@ -457,8 +480,17 @@ export function V2PracticeScreen({
     if (initialModeConsumedRef.current) return;
     if (model.loadingRecommendation || !initialMode || !fixedAnchor || prepareMode || activeSession) return;
     initialModeConsumedRef.current = true;
+    if (!effectiveCapabilities[initialMode] && (initialMode === 'deep_prime' || initialMode === 'visualize')) {
+      onPremiumCapabilityRequired?.({
+        capability: initialMode,
+        anchorId: fixedAnchor.id,
+        source: 'recommended_today',
+        durationSeconds: initialMode === 'visualize' ? 600 : 300,
+      });
+      return;
+    }
     selectMode(initialMode, 'recommended_today');
-  }, [activeSession, fixedAnchor?.id, initialMode, model.loadingRecommendation, prepareMode]);
+  }, [activeSession, effectiveCapabilities, fixedAnchor?.id, initialMode, model.loadingRecommendation, onPremiumCapabilityRequired, prepareMode]);
 
   if (!fixedAnchor) {
     return (
@@ -522,14 +554,6 @@ export function V2PracticeScreen({
               focusEntryAnchorSize: config.anchorSize,
             });
           }}
-          onPremiumRequired={onPremiumCapabilityRequired ? (intent) => {
-            onPremiumCapabilityRequired({
-              capability: 'focus',
-              anchorId: intent.anchorId,
-              source: intent.source,
-              durationSeconds: intent.durationSeconds,
-            });
-          } : undefined}
         />
         </PracticeLayer>
         </AnchorTransitionScene>
@@ -543,7 +567,7 @@ export function V2PracticeScreen({
         anchor={fixedAnchor}
         mode={prepareMode}
         vision={visionEntry?.anchorId === fixedAnchor.id ? { state: 'ready', visionId: visionEntry.visionId,
-          previewText: fixedAnchor.intentionText ?? '', seenToday: false, tiles: visionEntry.tiles, notes: visionEntry.notes } : model.vision}
+          previewText: fixedAnchor.intentionText ?? '', seenToday: false, tiles: visionEntry.tiles, notes: visionEntry.notes, boardLayout: visionEntry.boardLayout ?? 'CLASSIC' } : model.vision}
         visionEntry={visionEntry?.anchorId === fixedAnchor.id ? visionEntry : undefined}
         source={prepareSource}
         initialDuration={prepareMode === resumeMode ? resumeDuration ?? undefined : undefined}
@@ -591,9 +615,11 @@ export function V2PracticeScreen({
         <V2PracticeAnchorHeader
           anchor={fixedAnchor}
           thread={model.thread}
-          onPress={() => setIsSwitcherOpen(true)}
+          onPress={() => { const confirm = beginGuidanceAction(teachingAccountId ?? 'guest', 'practice.switch_anchor', 'target:switcher'); setIsSwitcherOpen(true); confirm(true); discoverGuidance(teachingAccountId ?? 'guest', 'practice.switch_anchor'); }}
           artworkPlace={headerPlace}
         />
+          {teachingQueue.ready && teachingQueue.steps.includes('practice.switch') &&
+            <InlineTeaching beat="practice.switch" queue={teachingQueue} reveal={() => measureTeachingTarget(switchTeachingRef.current)} />}
         </View>
 
         {/* Anchor Switcher Modal / Bottom Sheet */}
@@ -611,7 +637,7 @@ export function V2PracticeScreen({
         />
 
         {/* Layer 2: Recommended Today Hero */}
-        <View ref={todayTeachingRef} collapsable={false} style={styles.recommendationSection}>
+        <View style={styles.recommendationSection}>
           {model.loadingRecommendation && !isCompletedToday ? (
             <Text style={styles.hint}>Loading today’s practice…</Text>
           ) : displayHeroMode ? (
@@ -653,9 +679,6 @@ export function V2PracticeScreen({
         </View>
       </View>
     </V2Screen>
-    <ScreenTeaching screen="practice" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
-      'practice.today': { targetRef: todayTeachingRef }, 'practice.switch': { targetRef: switchTeachingRef },
-    }} />
     </PracticeLayer>
     </AnchorTransitionScene>
   );

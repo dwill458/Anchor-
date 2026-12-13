@@ -14,6 +14,7 @@ import {
 } from './geometry';
 import type { HeroShape, SceneContext } from './scenes/sceneTypes';
 import { buildCreationTimeline } from './useCreationTimeline';
+import { buildDistillBand } from './scenes/distillTiming';
 
 export interface SceneContextInput {
   intentionText: string;
@@ -56,6 +57,9 @@ export function buildSceneContext(input: SceneContextInput): BuiltFlow {
     field: input.field,
   });
   const timeline = buildCreationTimeline({ mode: input.mode, n: finalLetters.length, drawn: isDrawn });
+  const styleFirst = !isDrawn;
+  const textBottom = layout.chars.reduce((bottom, c) => Math.max(bottom, c.by), 0) + layout.fontSize * 0.3;
+  const band = buildDistillBand({ styleFirst, textBottom, survivorCount: layout.uniq.length });
 
   if (isDrawn) {
     const strokes = input.drawnStrokes ?? [];
@@ -79,6 +83,8 @@ export function buildSceneContext(input: SceneContextInput): BuiltFlow {
         reduceMotion: input.reduceMotion,
         entry: input.entry,
         fieldLine: null,
+        styleFirst,
+        band,
       },
       baseSigilSvg: geometry.baseSigilSvg,
       distilledLetters: finalLetters,
@@ -101,6 +107,8 @@ export function buildSceneContext(input: SceneContextInput): BuiltFlow {
       reduceMotion: input.reduceMotion,
       entry: input.entry,
       fieldLine: fieldLineText(input.category),
+      styleFirst,
+      band,
     },
     baseSigilSvg: generateTrueSigil(finalLetters, tier, 'balanced').svg,
     distilledLetters: finalLetters,

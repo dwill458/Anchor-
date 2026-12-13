@@ -21,13 +21,17 @@ jest.mock('@react-navigation/native', () => {
 });
 jest.mock('@/hooks/v2/useV2ReduceMotion', () => ({ useV2ReduceMotion: () => true }));
 const mockCommitChart = jest.fn();
+const mockRefreshChart = jest.fn();
+const mockCompleteMove = jest.fn();
+let mockCourse: Record<string, unknown> = { id: 'course-1' };
 jest.mock('@/hooks/v2/chart/useAnchorChart', () => ({
   trackChart: jest.fn(),
-  useAnchorChart: () => ({ data: { anchor: { intentionText: 'Restore my Buick Regal', category: 'career' }, chart: { id: 'course-1' } }, commitChart: mockCommitChart }),
+  useAnchorChart: () => ({ data: { anchor: { intentionText: 'Restore my Buick Regal', category: 'career' }, chart: mockCourse }, commitChart: mockCommitChart, refresh: mockRefreshChart, completeMove: mockCompleteMove }),
 }));
 jest.mock('../chartScreenSupport', () => ({
   useChartContext: () => ({ identity: { intention: 'Restore my Buick Regal', category: 'career', art: null }, anchorArt: null, vision: null }),
 }));
+const mockRefetch = jest.fn();
 const mockApi = { approve: jest.fn(), dismiss: jest.fn(), turn: jest.fn(), getConversation: jest.fn(), uploadPhoto: jest.fn(), getProfile: jest.fn(async () => ({ style: 'DRIVEN', memories: [] })) };
 jest.mock('@/services/v2/askChartApi', () => ({ askChartApi: new Proxy({}, { get: (_t, name: string) => (mockApi as Record<string, unknown>)[name] }) }));
 jest.mock('@/services/ApiClient', () => ({ apiClient: { defaults: {}, get: jest.fn(), post: jest.fn() }, ApiClientError: class extends Error {} }));
@@ -48,6 +52,9 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ChartRequestError } from '@/services/v2/chartV2Api';
 import { trackChart } from '@/hooks/v2/chart/useAnchorChart';
 import { V2ChartAskScreen } from '../V2ChartAskScreen';
+import { ChartOneMoveRow } from '@/components/v2/chart/ChartOneMoveRow';
+import { setChatAppliedBatch } from '@/hooks/v2/chart/chatAppliedBatch';
+import { panelAccent } from '@/components/v2/chart/panel/chartPanelColors';
 
 const assistant = (id: string, action: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
   id, key: id, role: 'ASSISTANT', text: 'Here is what I would add.', createdAt: '2026-10-21T00:00:00Z', attachments: [], suggestions: [], requestPhoto: null,
@@ -64,12 +71,16 @@ const revise = (status = 'PENDING') => ({
 });
 const withMessages = (...messages: unknown[]) => { mockAsk.state = { ...mockAsk.state, messages }; };
 
+const appliedMove = { id: 'move-1', courseId: 'course-1', waypointId: 'w2', batchId: 'msg-1', title: 'Gather materials', rationale: null, status: 'ACTIVE', position: 1 } as any;
+const renderUpdatedChart = () => render(<ChartOneMoveRow accent={panelAccent('career')} move={appliedMove} waypointTitle="Prepare the exterior" checked={false} busy={false} reducedMotion onCheck={jest.fn()} />);
+
 beforeEach(() => {
+  setChatAppliedBatch(null);
   jest.clearAllMocks();
   mockParams = { anchorId: 'anchor-1' };
   mockFocusCallbacks = [];
   mockAsk.state = { ...mockAsk.state, status: 'ready', messages: [] };
-  mockApi.approve.mockResolvedValue({ chart: { id: 'course-1', version: 4 }, added: 2 });
+  mockApi.approve.mockImplementation(async () => { await mockRefetch('course-1'); return { chart: { id: 'course-1', version: 4, moves: [appliedMove] }, added: 2, batchId: 'msg-1' }; });
   mockApi.dismiss.mockResolvedValue({ dismissed: true });
 });
 
@@ -111,6 +122,23 @@ describe('V2ChartAskScreen', () => {
     expect(mockAsk.send).toHaveBeenCalledTimes(1);
   });
 
+  it('starts guided help in an existing chat and completes only on tap after saving', () => {
+    const previous = mockCourse;
+    mockCourse = { id: 'course-1', moves: [appliedMove] };
+    mockParams = { anchorId: 'anchor-1', prompt: { text: 'Help me move forward', targetMoveId: 'move-1' } };
+    withMessages(assistant('old', null));
+    const screen = render(<V2ChartAskScreen />);
+    expect(mockAsk.send).toHaveBeenCalledWith('Help me move forward', expect.objectContaining({targetMoveId:'move-1'}));
+    withMessages(assistant('saved', null, { text: '$300/month', noteSaved: true, assistMoveId: 'move-1' }));
+    screen.rerender(<V2ChartAskScreen />);
+    expect(mockRefreshChart).toHaveBeenCalledTimes(1);
+    expect(mockCompleteMove).not.toHaveBeenCalled();
+    expect(screen.getByTestId('ask-saved-to-move-card')).toBeTruthy();
+    fireEvent.press(screen.getByText('Mark move done ✓'));
+    expect(mockCompleteMove).toHaveBeenCalledWith('move-1');
+    mockCourse = previous;
+  });
+
   it('does not seed into a conversation that already has messages', () => {
     mockParams = { anchorId: 'anchor-1', prompt: { text: 'Break this move down', skill: 'BREAK_DOWN' } };
     withMessages({ id: 'old' });
@@ -123,6 +151,33 @@ describe('V2ChartAskScreen', () => {
     expect(mockAsk.syncActions).not.toHaveBeenCalled();
     act(() => mockFocusCallbacks[mockFocusCallbacks.length - 1]());
     expect(mockAsk.syncActions).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('V2ChartAskScreen — starters', () => {
+  const course = {
+    id: 'course-1', currentMoveId: 'm1', currentWaypointId: 'w1',
+    waypoints: [{ id: 'w1', title: 'Prepare the exterior' }],
+    moves: [{ id: 'm1', waypointId: 'w1', title: 'Gather materials', status: 'ACTIVE' }],
+  };
+  beforeEach(() => { mockCourse = course; mockParams = { anchorId: 'anchor-1' }; mockAsk.state.messages = []; mockAsk.send.mockClear(); });
+  afterEach(() => { mockCourse = { id: 'course-1' }; });
+
+  it('shows where the person is, and sends each skill with the current move', () => {
+    const screen = render(<V2ChartAskScreen />);
+    expect(screen.getByText('Prepare the exterior · Gather materials')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('ask-starter-break'));
+    expect(mockAsk.send).toHaveBeenCalledWith('Break this move down', { skill: 'BREAK_DOWN', targetMoveId: 'm1' });
+    fireEvent.press(screen.getByTestId('ask-starter-week'));
+    expect(mockAsk.send).toHaveBeenLastCalledWith('Plan my week', { skill: 'PLAN_WEEK' });
+  });
+
+  it('hides the starters once the person has said something, and when a seeded prompt opens the screen', () => {
+    mockAsk.state.messages = [{ id: 'u1', key: 'u1', role: 'USER', text: 'hi', attachments: [], status: 'sent' }];
+    expect(render(<V2ChartAskScreen />).queryByTestId('ask-starters')).toBeNull();
+    mockAsk.state.messages = [];
+    mockParams = { anchorId: 'anchor-1', prompt: { text: 'x' } };
+    expect(render(<V2ChartAskScreen />).queryByTestId('ask-starters')).toBeNull();
   });
 });
 
@@ -139,17 +194,20 @@ describe('V2ChartAskScreen — proposals', () => {
     expect(mockCommitChart).not.toHaveBeenCalled();
   });
 
-  it('approving saves on the server, publishes the saved Chart, marks it applied, and only then opens Route Updated', async () => {
+  it('approving saves, refreshes, returns to Chart and shows the update', async () => {
     withMessages(assistant('msg-1', moves()));
     const screen = render(<V2ChartAskScreen />);
     fireEvent.press(screen.getByTestId('ask-proposal-approve'));
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+    await waitFor(() => expect(mockGoBack).toHaveBeenCalledTimes(1));
     expect(mockApi.approve).toHaveBeenCalledWith('course-1', 'msg-1');
-    expect(mockCommitChart).toHaveBeenCalledWith({ id: 'course-1', version: 4 });
+    expect(mockRefetch).toHaveBeenCalledWith('course-1');
+    expect(mockCommitChart).not.toHaveBeenCalled();
+    expect(mockRefetch.mock.invocationCallOrder[0]).toBeLessThan(mockGoBack.mock.invocationCallOrder[0]);
     expect(mockAsk.markAction).toHaveBeenCalledWith('msg-1', 'APPLIED');
-    expect(mockNavigate).toHaveBeenCalledWith('V2ChartRouteUpdated', { anchorId: 'anchor-1', change: { kind: 'MOVES_ADDED', count: 2, waypointTitle: 'Prepare the exterior' }, source: 'ask' });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(renderUpdatedChart().getByText('Updated from chat')).toBeTruthy();
     // Saved first, confirmed second.
-    expect(mockApi.approve.mock.invocationCallOrder[0]).toBeLessThan(mockNavigate.mock.invocationCallOrder[0]);
+    expect(mockApi.approve.mock.invocationCallOrder[0]).toBeLessThan(mockGoBack.mock.invocationCallOrder[0]);
   });
 
   it('shows no success and opens nothing when the save fails, and the person can try again', async () => {
@@ -160,10 +218,16 @@ describe('V2ChartAskScreen — proposals', () => {
     expect(await screen.findByTestId('ask-proposal-error')).toBeTruthy();
     expect(screen.getByText(/nothing changed/i)).toBeTruthy();
     expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockGoBack).not.toHaveBeenCalled();
     expect(mockAsk.markAction).not.toHaveBeenCalled();
     expect(mockCommitChart).not.toHaveBeenCalled();
     fireEvent.press(screen.getByTestId('ask-proposal-approve'));
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockGoBack).toHaveBeenCalledTimes(1));
+    expect(mockApi.approve).toHaveBeenCalledTimes(2);
+    expect(mockRefetch).toHaveBeenCalledWith('course-1');
+    expect(mockRefetch.mock.invocationCallOrder[0]).toBeLessThan(mockGoBack.mock.invocationCallOrder[0]);
+    expect(mockAsk.markAction).toHaveBeenCalledWith('msg-1', 'APPLIED');
+    expect(renderUpdatedChart().getByText('Updated from chat')).toBeTruthy();
   });
 
   it('says so, and offers no approval, when the waypoint is already behind the person', async () => {

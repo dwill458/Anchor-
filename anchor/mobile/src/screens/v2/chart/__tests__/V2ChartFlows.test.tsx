@@ -156,9 +156,13 @@ describe('Waypoint detail', () => {
     // All moves, and the suggestions, live in the expanded ONE MOVE card.
     expect(screen.getByTestId('chart-one-move-row')).toBeTruthy();
     await openFullSheet(screen);
-    expect(screen.getByText('SUGGESTED MOVES')).toBeTruthy();
+    // DEFERRED: expect(screen.getByText('SUGGESTED MOVES')).toBeTruthy();  (the eyebrow is gone; suggestions sit above the Suggest/Add pills)
+    expect(screen.queryByText('SUGGESTED MOVES')).toBeNull();
     // DEFERRED: expect(screen.getByTestId('chart-one-move-title').props.children).toBe('Finish onboarding redesign');
     expect(screen.getByTestId('chart-one-move-title').props.children).toBe('Finish onboarding redesign');
+    // Suggestions now live inside the current waypoint's expanded row in the route list, not under the One Move.
+    expect(screen.queryByLabelText('Add suggested move: Launch creator campaign')).toBeNull();
+    fireEvent.press(screen.getByTestId('chart-route-row-1'));
     expect(screen.getByLabelText('Add suggested move: Launch creator campaign')).toBeTruthy();
 
     patch.mockResolvedValue({ data: { success: true, data: chart() } });
@@ -173,6 +177,9 @@ describe('Waypoint detail', () => {
     post.mockResolvedValue({ data: { success: true, data: chart() } });
     const screen = render(<V2ChartWaypointScreen />);
     await openFullSheet(screen);
+    // "+ Add a move" lives inside the current waypoint's expanded row in the route list.
+    fireEvent.press(screen.getByTestId('chart-route-row-1'));
+    fireEvent.press(await screen.findByTestId('chart-add-move-pill'));
     fireEvent.changeText(await screen.findByTestId('chart-add-move'), 'Email three creators');
     fireEvent(screen.getByTestId('chart-add-move'), 'submitEditing');
     await waitFor(() => expect(post).toHaveBeenCalled());
@@ -194,12 +201,17 @@ describe('Waypoint detail', () => {
   });
 
   it('asks before completing a waypoint, uses one stable key, and reverses into the shared Chart', async () => {
-    serve(chart());
+    // The reach action now appears on the One Move card once the waypoint is ready (here: its metric is at target).
+    const activeChart = chart({
+      waypoints: chart().waypoints.map((item) => (item.id === 'w2' ? { ...item, metric: { label: 'active users', baseline: null, target: 1000, current: 1000 } } : item)),
+    });
+    serve(activeChart);
     post.mockResolvedValue({
       data: {
         success: true,
         data: {
-          course: {},
+          course: activeChart,
+          chart: activeChart,
           completedWaypoint: { title: 'Reach 1,000 active users' },
           nextWaypoint: { title: 'Reach 10,000 active users' },
           courseCompleted: false,
@@ -209,13 +221,12 @@ describe('Waypoint detail', () => {
       },
     });
     const screen = render(<V2ChartWaypointScreen />);
-    fireEvent.press(await screen.findByTestId('chart-menu-button'));
-    fireEvent.press(await screen.findByTestId('chart-mark-waypoint'));
+    fireEvent.press(await screen.findByTestId('chart-advance-waypoint-cta'));
     expect(post).not.toHaveBeenCalled();
     fireEvent.press(await screen.findByTestId('chart-reach-yes'));
     await waitFor(() => expect(post).toHaveBeenCalled());
     const [url, body] = post.mock.calls[0];
-    expect(url).toBe('/api/courses/course-1/waypoints/w2/complete');
+    expect(url).toBe('/api/v2/charts/course-1/waypoints/w2/complete');
     expect(body).toEqual({ idempotencyKey: 'chart2:reach:course-1:w2:7', expectedCourseVersion: 7 });
     expect(mockNavigate).not.toHaveBeenCalledWith('V2Chart', expect.anything());
     expect(await screen.findByTestId('chart-current-waypoint')).toBeTruthy();
@@ -228,6 +239,8 @@ describe('Waypoint detail', () => {
     // DEFERRED: expect(await screen.findByText('Waypoint 1 of 3 · reached')).toBeTruthy();
     expect(await screen.findByText('Waypoint 1 of 3 · Reached')).toBeTruthy();
     expect(screen.queryByTestId('chart-mark-waypoint')).toBeNull();
+    expect(screen.queryByTestId('chart-advance-waypoint-cta')).toBeNull();
+    expect(screen.queryByTestId('chart-all-done-reach')).toBeNull();
     expect(screen.queryByTestId('chart-add-move')).toBeNull();
   });
 });
@@ -281,10 +294,10 @@ describe('Adjust route (active Chart)', () => {
       detail: 'Acquisition is solved. Retention is the problem.',
       courseId: 'course-1',
     });
-    expect(await screen.findByText('Here’s the revised route.')).toBeTruthy();
+    expect(await screen.findByText("Here's the revised route.")).toBeTruthy();
     expect(screen.getByLabelText('Waypoint 1 of 3: Validate acquisition, reached')).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId('chart-adjust-apply'));
+    fireEvent.press(screen.getByTestId('chart-review-confirm'));
     expect(await screen.findByText('Rewrite part of your route?')).toBeTruthy();
     const firstBody = put.mock.calls[0][1];
     expect(firstBody).toMatchObject({ expectedCourseVersion: 7, confirmRewrite: false, proposalId: 'p2' });
@@ -293,7 +306,7 @@ describe('Adjust route (active Chart)', () => {
       ['Reach 10,000 active users', 'w3'],
     ]);
 
-    fireEvent.press(screen.getByTestId('chart-rewrite-yes'));
+    fireEvent.press(screen.getByTestId('chart-rewrite-confirm-confirm'));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
     expect(put.mock.calls[1][1]).toMatchObject({ confirmRewrite: true, idempotencyKey: firstBody.idempotencyKey });
     await waitFor(() => expect(mockGoBack).toHaveBeenCalled());
@@ -307,7 +320,7 @@ describe('Adjust route (active Chart)', () => {
     fireEvent.press(screen.getByTestId('chart-adjust-submit'));
     expect(await screen.findByText('We couldn’t revise the route right now. Your route is unchanged.')).toBeTruthy();
     fireEvent.press(screen.getByTestId('chart-adjust-manual'));
-    expect(await screen.findByTestId('chart-adjust-editor')).toBeTruthy();
+    expect(await screen.findByTestId('chart-route-editor')).toBeTruthy();
     expect(screen.getByLabelText('Waypoint 1 of 3: Validate acquisition, reached')).toBeTruthy();
   });
 

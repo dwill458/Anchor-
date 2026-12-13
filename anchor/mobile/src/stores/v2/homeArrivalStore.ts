@@ -54,6 +54,7 @@ export type HomeArrival = {
   anchorId: string;
   /** Decides the arrival's length, choreography and celebration level (see homeArrival.tsx). */
   kind: HomeArrivalKind;
+  secondAnchorCreated?: boolean;
   svg: string;
   category?: string;
   /** Absent for an Anchor that never recorded one (its stored SVG renders as it always has). */

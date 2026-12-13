@@ -2,9 +2,12 @@ import { SANS, SERIF, W, type IntentChar } from '../geometry';
 import { clamp, ease, easeOut, lerp, segmentU, smooth } from '../motion';
 import type { Painter } from '../painter';
 import type { Palette, SceneContext } from './sceneTypes';
+import { DISTILL } from './distillTiming';
 
 /** Where the intention text sits as a whole (camera pivot). */
 const CAMERA = { x: W / 2, y: 300 };
+
+export const DISTILL_CAPTIONS = ['Removing vowels…', 'Combining duplicates…', 'Keeping each letter, in order.'] as const;
 
 /** Caption baseline shared by Distill and Form. */
 export const CAPTION_Y = 772;
@@ -41,8 +44,8 @@ export function drawIntentText(
 
   // Slow push-in over the first 55% of Distill — never during the handoff, so the glide keeps the
   // field's exact size.
-  const camU = segmentU(t, tl.start.distill, tl.start.distill + tl.distill * 0.55);
-  const camera = reduceMotion ? 1 : 1 + 0.035 * easeOut(camU);
+  const camU = segmentU(t, tl.start.distill, tl.start.distill + tl.distill * DISTILL.camera.span);
+  const camera = reduceMotion ? 1 : 1 + DISTILL.camera.amount * easeOut(camU);
   const fontSize = layout.fontSize * camera;
 
   const place = (c: IntentChar) => {
@@ -82,21 +85,21 @@ export function drawIntentText(
 
     if (c.type === 'vowel' || c.type === 'other') {
       // Vowels and punctuation fade up and out, 8 ms apart.
-      const k = clamp((distillU - 0.05 - c.j * 0.008) / 0.22);
+      const k = clamp((distillU - DISTILL.vowel.start - c.j * DISTILL.vowel.stagger) / DISTILL.vowel.dur);
       alpha *= 1 - easeOut(k);
-      y -= 8 * easeOut(k);
+      y -= DISTILL.vowel.rise * easeOut(k);
     } else if (c.type === 'dup') {
       // Repeats slide to their first occurrence and dissolve into it.
       const first = layout.chars[c.first ?? 0];
       const target = place(first);
-      const m = ease(clamp((distillU - 0.3 - c.j * 0.01) / 0.3));
+      const m = ease(clamp((distillU - DISTILL.dup.start - c.j * DISTILL.dup.stagger) / DISTILL.dup.dur));
       x = lerp(pos.x, target.x, m);
       y = lerp(pos.y, target.y, m);
       alpha *= 1 - smooth(0.5, 1, m);
     } else {
       // Survivors travel to the single row and cross-fade serif -> sans caps.
       const u = layout.uniq[c.ki ?? 0];
-      const g = ease(clamp((distillU - 0.56 - (c.ki ?? 0) * 0.014) / 0.38));
+      const g = ease(clamp((distillU - DISTILL.lift.start - (c.ki ?? 0) * DISTILL.lift.stagger) / DISTILL.lift.dur));
       x = lerp(pos.x, u.rx, g);
       y = lerp(pos.y, u.ry + 9, g);
       size = lerp(fontSize, 26, g);
@@ -117,8 +120,9 @@ export function drawIntentText(
 
   // Captions follow the three passes.
   if (distillU > 0 && distillU < 1) {
-    drawCaption(p, pal, 'Removing vowels…', 1 - smooth(0.24, 0.3, distillU), { time: t, reduceMotion: ctx.reduceMotion });
-    drawCaption(p, pal, 'Combining duplicates…', smooth(0.3, 0.36, distillU) * (1 - smooth(0.5, 0.56, distillU)), { time: t, reduceMotion: ctx.reduceMotion });
-    drawCaption(p, pal, 'Keeping each letter, in order.', smooth(0.56, 0.62, distillU), { time: t, reduceMotion: ctx.reduceMotion });
+    const C = DISTILL.captions;
+    drawCaption(p, pal, DISTILL_CAPTIONS[0], 1 - smooth(C.removing.out[0], C.removing.out[1], distillU), { time: t, reduceMotion: ctx.reduceMotion });
+    drawCaption(p, pal, DISTILL_CAPTIONS[1], smooth(C.combining.in[0], C.combining.in[1], distillU) * (1 - smooth(C.combining.out[0], C.combining.out[1], distillU)), { time: t, reduceMotion: ctx.reduceMotion });
+    drawCaption(p, pal, DISTILL_CAPTIONS[2], smooth(C.keeping.in[0], C.keeping.in[1], distillU), { time: t, reduceMotion: ctx.reduceMotion });
   }
 }

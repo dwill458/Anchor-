@@ -69,12 +69,16 @@ export function prepareHomeArrival(
 ): number {
   // `=== true`: a persisted profile that predates the flag reads as unset.
   const hasSeenFirstArrival = useTeachingStore.getState().userFlags.hasSeenFirstAnchorArrival === true;
-  const kind = handoff.kind ?? resolveArrivalKind(useAnchorStore.getState().anchors, handoff.anchorId, hasSeenFirstArrival);
+  const anchors = useAnchorStore.getState().anchors;
+  const kind = handoff.kind ?? resolveArrivalKind(anchors, handoff.anchorId, hasSeenFirstArrival);
   trace('prepareHomeArrival', { imageUrlLength: handoff.imageUrl?.length ?? 0, kind });
   useAnchorStore.getState().setCurrentAnchor(handoff.anchorId);
   return useHomeArrivalStore.getState().stage({
     anchorId: handoff.anchorId,
     kind,
+    secondAnchorCreated: kind === 'repeat' && anchors.length === 2 &&
+      anchors.every(anchor => !anchor.archivedAt && !anchor.isReleased && !anchor.releasedAt) &&
+      anchors.some(anchor => anchor.id === handoff.anchorId || anchor.localId === handoff.anchorId),
     svg: handoff.svg,
     category: handoff.category,
     expression: handoff.expression,

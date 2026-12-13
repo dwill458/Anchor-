@@ -2,6 +2,8 @@ import React from 'react';
 import { render, cleanup, fireEvent, screen, act } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import IntentionInputScreen from '../IntentionInputScreen';
+import { useTeachingGate } from '@/utils/useTeachingGate';
+import { TEACHINGS } from '@/constants/teaching';
 import { useFirstAnchorFlowStore } from '@/stores/firstAnchorFlowStore';
 
 // Mock navigation
@@ -28,10 +30,10 @@ jest.mock('@/stores/authStore', () => ({
 }));
 
 jest.mock('@/stores/teachingStore', () => ({
-    useTeachingStore: () => ({ recordShown: jest.fn() }),
+    useTeachingStore: (selector: any) => selector({ recordShown: jest.fn() }),
 }));
 jest.mock('@/utils/useTeachingGate', () => ({
-    useTeachingGate: () => null,
+    useTeachingGate: jest.fn(() => null),
 }));
 jest.mock('@/services/AnalyticsService', () => ({
     AnalyticsService: { track: jest.fn() },
@@ -65,17 +67,26 @@ describe('IntentionInputScreen', () => {
         expect(screen.getByText('INTENTION')).toBeTruthy();
         expect(screen.getByText('Every Anchor starts')).toBeTruthy();
         expect(screen.getByText('here.')).toBeTruthy();
-        expect(screen.getByText('Write one clear intention.')).toBeTruthy();
+        expect(screen.getByText('Write one clear intention, or tap a starting point below.')).toBeTruthy();
         expect(screen.getByText('YOUR INTENTION')).toBeTruthy();
         expect(screen.getByText('0/100')).toBeTruthy();
         expect(screen.getByText('Continue →')).toBeTruthy();
         expect(screen.getByText('Or draw it yourself')).toBeTruthy();
     });
 
-    it('shows the static hint pair before anything is typed', () => {
+    it('keeps the interrupted server creation key and intention on a cold return', () => {
+        useFirstAnchorFlowStore.getState().updateDraft({ originalIntention: 'I stay focused',
+            selectedStyleId: 'alloy', generationRequestKey: 'recoverable-session-key', generationStatus: 'generating' });
+        render(<IntentionInputScreen fromOnboarding />);
+        expect(screen.getByLabelText('Your intention').props.value).toBe('I stay focused');
+        expect(useFirstAnchorFlowStore.getState().draft?.generationRequestKey).toBe('recoverable-session-key');
+    });
+
+    it('shows the unified guidance and starter pills in regular creation flow', () => {
         render(<IntentionInputScreen />);
-        expect(screen.getByText('“I want to stop getting distracted.”')).toBeTruthy();
-        expect(screen.getByText('“I am fully present with my work.”')).toBeTruthy();
+        expect(screen.getByText("Write it as if it's already true.")).toBeTruthy();
+        expect(screen.getByText('OR START WITH ONE')).toBeTruthy();
+        expect(screen.getByText('I stay focused on what matters most')).toBeTruthy();
         expect(screen.getByText('Three rules for a stronger intention.')).toBeTruthy();
     });
 
@@ -279,4 +290,22 @@ describe('IntentionInputScreen', () => {
         expect(onBack).toHaveBeenCalledTimes(1);
         expect(useFirstAnchorFlowStore.getState().draft).toBeNull();
     });
+});
+
+it('shows no legacy whispers after focus or typing even when Guide mode gates would allow them', () => {
+  jest.useFakeTimers();
+  jest.mocked(useTeachingGate).mockReturnValue({ ...TEACHINGS.intention_input_first_time_v1, teachingId: 'intention_input_first_time_v1' } as never);
+  const tree = render(<IntentionInputScreen />);
+  fireEvent(tree.getByLabelText('Your intention'), 'focus');
+  act(() => jest.advanceTimersByTime(4000));
+  expect(tree.queryByText(TEACHINGS.intention_input_first_time_v1.copy)).toBeNull();
+  fireEvent.changeText(tree.getByLabelText('Your intention'), 'I focus on my work');
+  act(() => jest.advanceTimersByTime(15000));
+  expect(tree.queryByText(TEACHINGS.intention_input_first_time_v1.copy)).toBeNull();
+  fireEvent.press(tree.getByLabelText('About the three rules'));
+  expect(tree.getByText('Short. Present. Felt.')).toBeTruthy();
+  expect(tree.getByText(TEACHINGS.intention_input_first_time_v1.copy)).toBeTruthy();
+  tree.unmount();
+  jest.clearAllTimers(); jest.useRealTimers();
+  jest.mocked(useTeachingGate).mockReturnValue(null);
 });

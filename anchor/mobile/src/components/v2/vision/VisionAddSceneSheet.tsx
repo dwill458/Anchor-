@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
 import Animated, { useAnimatedKeyboard, useAnimatedStyle } from 'react-native-reanimated';
+import { Camera, Images, StickyNote } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { V2SheetGrabZone, V2SheetModal, V2_SHEET_SKIRT } from '@/components/v2/primitives/V2SheetModal';
 import { useV2ReduceMotion } from '@/hooks/v2';
-import { colors, radii, spacing, typography } from '@/theme/v2';
+import { AnchorMotion, colors, radii, spacing, typography } from '@/theme/v2';
 import { VISION_ADD_SHEET_HANDOFF_MS } from './VisionAddSheet';
 import { VisionInkPill, VISION_SERIF } from './VisionPaperChrome';
 import { VisionReferenceStrip } from './VisionReferenceStrip';
@@ -17,6 +18,9 @@ import { createSingleFlight } from './visionSingleFlight';
 
 export const ADD_SCENE_MIN_CHARS = 6;
 export const ADD_SCENE_MAX_CHARS = 2000;
+const MAX_BOARD_REFERENCE_PHOTOS = 2;
+/** Stable identity: an inline `= []` default is a new array each render and re-fires every effect that depends on it. */
+const NO_BOARD_PHOTOS: VisionReferenceAttachment[] = [];
 
 export type AddSceneRequest = { description: string; photo: VisionStartPhoto | null; references?: VisionReferenceAttachment[]; sessionId?: string };
 
@@ -38,6 +42,8 @@ type Props = {
   onDraftChange?: (request: AddSceneRequest) => void;
   /** False at the board's image limit: the composer is replaced by a short explanation. */
   canAddImage?: boolean;
+  /** Existing private board photos that can guide the next generated scene. */
+  boardReferencePhotos?: VisionReferenceAttachment[];
   testID?: string;
 };
 
@@ -47,7 +53,7 @@ type Props = {
  * board underneath is never remounted; submitting hands a prepared request to the existing generation
  * experience. A draft survives closing the sheet and clears once a request is sent.
  */
-export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmit, onAddOwnPhoto, onAddNote, restoreDraft = null, onDraftRestored, onDraftChange, canAddImage = true, testID = 'vision-add-scene-sheet' }: Props) {
+export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmit, onAddOwnPhoto, onAddNote, restoreDraft = null, onDraftRestored, onDraftChange, canAddImage = true, boardReferencePhotos = NO_BOARD_PHOTOS, testID = 'vision-add-scene-sheet' }: Props) {
   const reduceMotion = useV2ReduceMotion();
   const insets = useSafeAreaInsets();
   const keyboard = useAnimatedKeyboard();
@@ -55,7 +61,10 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
   const latestText = useRef(text);
   latestText.current = text;
   const [photo, setPhoto] = useState<VisionStartPhoto | null>(null);
-  const [references, setReferences] = useState<VisionReferenceAttachment[]>([]);
+  const boardReferenceIds = useMemo(() => new Set(boardReferencePhotos.map(reference => reference.assetId).filter(Boolean)), [boardReferencePhotos]);
+  const initialBoardReferences = useMemo(() => boardReferencePhotos.filter(reference => reference.assetId).slice(0, MAX_BOARD_REFERENCE_PHOTOS), [boardReferencePhotos]);
+  const [references, setReferences] = useState<VisionReferenceAttachment[]>(initialBoardReferences);
+  const [useBoardPhotos, setUseBoardPhotos] = useState(initialBoardReferences.length > 0);
   const [notice, setNotice] = useState<string | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -90,6 +99,7 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
         ? [{ id: `legacy-reference-${Date.now()}`, ...restoreDraft.photo, role: 'inspiration' as const }]
         : [];
     setReferences(restoredReferences);
+    setUseBoardPhotos(restoredReferences.some(reference => reference.assetId && boardReferenceIds.has(reference.assetId)));
     setPhoto(restoredReferences.length ? null : restoreDraft.photo);
     onDraftChange?.({
       description: restoreDraft.description,
@@ -97,7 +107,7 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
       ...(restoredReferences.length ? { references: restoredReferences } : {}),
     });
     onDraftRestored?.();
-  }, [restoreDraft, onDraftRestored, onDraftChange]);
+  }, [restoreDraft, onDraftRestored, onDraftChange, boardReferenceIds]);
 
   const trimmed = text.trim();
   const hasReference = photo !== null || references.length > 0;
@@ -112,10 +122,23 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
 
   const updateReferences = useCallback((nextReferences: VisionReferenceAttachment[]) => {
     setReferences(nextReferences);
+    setUseBoardPhotos(nextReferences.some(reference => reference.assetId && boardReferenceIds.has(reference.assetId)));
     setPhoto(null);
     setNotice(null);
     onDraftChange?.({ description: latestText.current, photo: null, ...(nextReferences.length ? { references: nextReferences } : {}) });
-  }, [onDraftChange]);
+  }, [boardReferenceIds, onDraftChange]);
+
+  const toggleBoardPhotos = (enabled: boolean) => {
+    setUseBoardPhotos(enabled);
+    const boardRefs = boardReferencePhotos.filter(reference => reference.assetId).slice(0, MAX_BOARD_REFERENCE_PHOTOS);
+    const manualRefs = references.filter(reference => !reference.assetId || !boardReferenceIds.has(reference.assetId));
+    const nextReferences = enabled
+      ? [...boardRefs, ...manualRefs].slice(0, 5)
+      : manualRefs;
+    setReferences(nextReferences);
+    setPhoto(null);
+    onDraftChange?.({ description: latestText.current, photo: null, ...(nextReferences.length ? { references: nextReferences } : {}) });
+  };
 
   // The keyboard's height rides on the UI thread, so the sheet lifts with it frame by frame on iOS and Android.
   // flexShrink lets the sheet yield to the modal's height cap, so its scrolling body gives way instead of the fixed actions row running off-screen.
@@ -130,7 +153,7 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
       fieldRef.current?.stopDictation();
       Keyboard.dismiss();
       const request = draftRequest(trimmed);
-      setText(''); setPhoto(null); setReferences([]); setNotice(null); setShowSuggestions(false);
+      setText(''); setPhoto(null); setReferences(initialBoardReferences); setUseBoardPhotos(initialBoardReferences.length > 0); setNotice(null); setShowSuggestions(false);
       onClose();
       onSubmit(request);
     });
@@ -148,7 +171,10 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
     close();
     if (handoff.current) clearTimeout(handoff.current);
     // A native picker cannot open over a dismissing Modal on iOS; the sheet's exit finishes first.
-    handoff.current = setTimeout(() => onAddOwnPhoto(source), reduceMotion ? 0 : VISION_ADD_SHEET_HANDOFF_MS);
+    // Even with reduced motion the native Modal needs its short exit to finish
+    // before iOS can present another native controller over it.
+    const delay = reduceMotion ? AnchorMotion.duration.micro + 32 : VISION_ADD_SHEET_HANDOFF_MS;
+    handoff.current = setTimeout(() => onAddOwnPhoto(source), delay);
   };
 
   return (
@@ -167,8 +193,6 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
           </View>
         ) : (
         <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.body}>
-          <VisionReferenceStrip references={references} onChange={updateReferences} onNotice={setNotice}
-            collapsed={keyboardOpen} compact={keyboardOpen} testID="vision-add-scene-reference" />
           <View onLayout={event => { fieldY.current = event.nativeEvent.layout.y; }}>
           <VisionSceneField
             handleRef={fieldRef}
@@ -181,6 +205,19 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
             minHeight={64}
           />
           </View>
+          <VisionReferenceStrip references={references} onChange={updateReferences} onNotice={setNotice}
+            collapsed={keyboardOpen} compact={keyboardOpen} testID="vision-add-scene-reference" />
+          {boardReferencePhotos.length > 0 ? (
+            <View style={styles.boardReferenceToggle}>
+              <View style={styles.boardReferenceCopy}>
+                <Text style={styles.boardReferenceTitle}>Use up to two photos from this board</Text>
+                <Text style={styles.boardReferenceHint}>Guide the new images with your existing vision</Text>
+              </View>
+              <Switch testID="vision-add-scene-board-reference-toggle" value={useBoardPhotos} onValueChange={toggleBoardPhotos}
+                accessibilityLabel="Use photos from this Vision board as references"
+                trackColor={{ false: colors.border.default, true: colors.paywall.gold }} thumbColor={colors.canvas} />
+            </View>
+          ) : null}
           {!keyboardOpen ? <View style={styles.suggestions}>
             <Pressable testID="vision-add-scene-show-suggestions" accessibilityRole="button" accessibilityLabel={showSuggestions ? 'Hide suggestions' : text.trim() ? 'Show suggestions' : 'Need a spark? Show suggestions'}
               onPress={() => setShowSuggestions(value => !value)} style={styles.suggestionToggle}>
@@ -197,17 +234,20 @@ export function VisionAddSceneSheet({ visible, onClose, anchorIntention, onSubmi
             onDisabledPress={() => setNotice(`Describe the scene in ${ADD_SCENE_MIN_CHARS}–${ADD_SCENE_MAX_CHARS} characters, or add a reference photo.`)} onPress={() => { void submit(); }} /> : null}
           {onAddOwnPhoto && canAddImage && !keyboardOpen ? (
             <View style={styles.ownRow}>
-              <Pressable testID="vision-add-own-photo" accessibilityRole="button" accessibilityLabel="Use my own photo" onPress={() => addOwn('library')} style={styles.ownAction}>
-                <Text style={styles.ownLabel}>Use my own photo</Text>
+              <Pressable testID="vision-add-own-photo" accessibilityRole="button" accessibilityLabel="Use my own photo" onPress={() => addOwn('library')} style={styles.photoAction}>
+                <Images size={16} color={colors.text.primary} strokeWidth={1.7} />
+                <Text style={styles.photoLabel}>Use my own photo</Text>
               </Pressable>
-              <Pressable testID="vision-add-own-camera" accessibilityRole="button" accessibilityLabel="Take a photo" onPress={() => addOwn('camera')} style={styles.ownAction}>
-                <Text style={styles.ownLabel}>Take a photo</Text>
+              <Pressable testID="vision-add-own-camera" accessibilityRole="button" accessibilityLabel="Take a photo" onPress={() => addOwn('camera')} style={styles.photoAction}>
+                <Camera size={16} color={colors.text.primary} strokeWidth={1.7} />
+                <Text style={styles.photoLabel}>Take a photo</Text>
               </Pressable>
             </View>
           ) : null}
           {onAddNote && !keyboardOpen ? (
-            <Pressable testID="vision-add-note" accessibilityRole="button" accessibilityLabel="Add a note" onPress={addNote} style={[styles.ownAction, styles.noteAction]}>
-              <Text style={styles.ownLabel}>Add a note</Text>
+            <Pressable testID="vision-add-note" accessibilityRole="button" accessibilityLabel="Add a note" onPress={addNote} style={[styles.photoAction, styles.noteAction]}>
+              <StickyNote size={16} color={colors.text.primary} strokeWidth={1.7} />
+              <Text style={styles.photoLabel}>Add a note</Text>
             </Pressable>
           ) : null}
         </View>
@@ -235,14 +275,18 @@ const styles = StyleSheet.create({
   handle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 99, backgroundColor: colors.border.default, marginBottom: 14 },
   title: { fontFamily: VISION_SERIF, fontSize: 26, lineHeight: 31, color: colors.text.primary, textAlign: 'center' },
   body: { gap: spacing[3], paddingBottom: spacing[3] },
+  boardReferenceToggle: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing[3], paddingHorizontal: spacing[3], borderRadius: radii.md, backgroundColor: colors.grouped },
+  boardReferenceCopy: { flex: 1, gap: 2 },
+  boardReferenceTitle: { ...typography.bodySM, color: colors.text.primary },
+  boardReferenceHint: { ...typography.caption, color: colors.text.secondary },
   suggestions: { gap: spacing[1] },
   suggestionToggle: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   suggestionToggleText: { ...typography.bodySM, color: colors.text.secondary, textDecorationLine: 'underline' },
   notice: { ...typography.bodySM, color: colors.semantic.error },
   sub: { ...typography.bodyMD, color: colors.text.secondary, textAlign: 'center', marginTop: spacing[1], marginBottom: spacing[3] },
-  noteAction: { alignSelf: 'center' },
+  noteAction: { alignSelf: 'center', flex: 0, width: '50%' },
   actions: { gap: spacing[2], paddingTop: spacing[2] },
-  ownRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing[5] },
-  ownAction: { minHeight: 44, justifyContent: 'center' },
-  ownLabel: { fontFamily: 'Inter-Regular', fontSize: 13, color: colors.text.secondary, textDecorationLine: 'underline' },
+  ownRow: { flexDirection: 'row', gap: spacing[2] },
+  photoAction: { flex: 1, minHeight: 44, flexDirection: 'row', gap: spacing[2], alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing[2], borderWidth: 1, borderColor: colors.border.default, borderRadius: radii.pill, backgroundColor: colors.surface },
+  photoLabel: { flexShrink: 1, fontFamily: 'Inter-SemiBold', fontSize: 12, textAlign: 'center', color: colors.text.primary },
 });

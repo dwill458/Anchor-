@@ -1,7 +1,7 @@
+import { CreationAuthError } from './CreationAuthError';
 import { Image } from 'react-native';
-import { API_URL } from '@/config';
 import { warmUpBackend } from '@/services/backendWarmup';
-import { AuthService } from '@/services/AuthService';
+import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { ErrorTrackingService } from '@/services/ErrorTrackingService';
 import { FrictionAnalytics } from '@/services/FrictionAnalytics';
 import { PerformanceMonitoring } from '@/services/PerformanceMonitoring';
@@ -9,6 +9,9 @@ import type { AIStyle, AnchorCategory, GeneratedVariation } from '@/types';
 import { logger } from '@/utils/logger';
 import { DEVELOPER_MASTER_ACCOUNT_ID } from '@/utils/developerMasterAccount';
 import { selectedDevImageModel } from '@/stores/devImageModelStore';
+import { generateAuthorizedAnchor } from '@/services/AnchorCreationSession';
+import { useFirstAnchorFlowStore, flushFirstAnchorFlowDraft } from '@/stores/firstAnchorFlowStore';
+import { captureCreationAuthContext } from '@/services/CreationAuthContext';
 
 /**
  * The styling request, extracted from AIGeneratingScreen so the one-screen creation flow can
@@ -22,16 +25,16 @@ import { selectedDevImageModel } from '@/stores/devImageModelStore';
 export const GENERATION_TIMEOUT_MS = 180_000;
 export const ESTIMATED_PROGRESS_CAP = 94;
 
-export type GenerationFailureKind = 'connection' | 'generic';
+export type GenerationFailureKind = 'auth' | 'connection' | 'generic';
 
 export class AnchorGenerationError extends Error {
   readonly kind: GenerationFailureKind;
-  readonly code: 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed';
+  readonly code: 'firebase_auth_failed' | 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed';
 
   constructor(
     message: string,
     kind: GenerationFailureKind,
-    code: 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed'
+    code: 'firebase_auth_failed' | 'network_error' | 'ai_generation_timeout' | 'ai_generation_failed'
   ) {
     super(message);
     this.name = 'AnchorGenerationError';
@@ -41,6 +44,7 @@ export class AnchorGenerationError extends Error {
 }
 
 export interface AnchorGenerationRequest {
+  creationRequestKey?: string;
   /** `reinforcedSigilSvg || baseSigilSvg` — sent as-is; geometry is baked into the result. */
   sigilSvg: string;
   styleChoice: AIStyle;
@@ -86,6 +90,7 @@ export function nextEstimatedProgress(previous: number): number {
 
 export const AnchorGenerationService = {
   async generate(request: AnchorGenerationRequest): Promise<AnchorGenerationResult> {
+    const context = captureCreationAuthContext();
     const devImageModel = selectedDevImageModel('anchor');
     const {
       sigilSvg,
@@ -111,6 +116,15 @@ export const AnchorGenerationService = {
       else signal.addEventListener('abort', onExternalAbort);
     }
 
+    const startedAt = Date.now();
+    const retryCount = Math.max(0, (generationAttempt ?? 1) - 1);
+    AnalyticsService.track?.(AnalyticsEvents?.ANCHOR_GENERATION_STARTED ?? 'anchor_generation_started', {
+      style_id: styleChoice,
+      category,
+      attempt: generationAttempt,
+      retry_count: retryCount,
+      has_reinforced_svg: hasReinforcedSvg,
+    });
     FrictionAnalytics.stepCompleted('anchor_creation', 'ai_generation_started', {
       style_id: styleChoice,
       category,
@@ -123,38 +137,42 @@ export const AnchorGenerationService = {
     });
 
     try {
-      const token = await AuthService.getIdToken();
-      const response = await fetch(`${API_URL}/api/ai/enhance`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      let requestKey = request.creationRequestKey ?? useFirstAnchorFlowStore.getState().draft?.generationRequestKey;
+      if (!requestKey) {
+        requestKey = `generation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        useFirstAnchorFlowStore.getState().updateDraft({ generationRequestKey: requestKey });
+      }
+      await flushFirstAnchorFlowDraft();
+      context.assertCurrent();
+      if (!request.creationRequestKey && useFirstAnchorFlowStore.getState().draft?.generationRequestKey !== requestKey) {
+        throw new Error('Creation draft changed. Retry your current draft.');
+      }
+      const result = await generateAuthorizedAnchor({
           sigilSvg,
           styleChoice,
           intentionText,
-          anchorId: `temp-${Date.now()}`,
-          provider: 'gemini',
-          tier: 'premium',
           generationAttempt,
           ...(devImageModel ? { devImageModel } : {}),
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || errorData.error || 'AI enhancement failed');
-      }
-
-      const result = await response.json();
+        }, requestKey, controller.signal);
       const variations: Array<string | GeneratedVariation> = Array.isArray(result.variations)
         ? result.variations
         : [];
 
+      const durationMs =
+        typeof result.generationTime === 'number'
+          ? Math.round(result.generationTime * 1000)
+          : Math.max(0, Date.now() - startedAt);
       trace.putAttribute('variation_count', variations.length);
       trace.stop({ success: true });
+      AnalyticsService.track?.(AnalyticsEvents?.ANCHOR_GENERATION_COMPLETED ?? 'anchor_generation_completed', {
+        style_id: styleChoice,
+        category,
+        variation_count: variations.length,
+        received_two_variations: variations.length >= 2,
+        duration_ms: durationMs,
+        retry_count: retryCount,
+        provider: result.provider || 'gemini',
+      });
       FrictionAnalytics.stepCompleted('anchor_creation', 'ai_generating', {
         style_id: styleChoice,
         category,
@@ -180,7 +198,8 @@ export const AnchorGenerationService = {
     } catch (error) {
       trace.stop({ success: false });
 
-      if (__DEV__ && !devImageModel && (userId === DEVELOPER_MASTER_ACCOUNT_ID || isConnectionError(error))) {
+      const authFailure = error instanceof CreationAuthError;
+      if (!authFailure && __DEV__ && !devImageModel && (userId === DEVELOPER_MASTER_ACCOUNT_ID || isConnectionError(error))) {
         logger.warn('[AnchorGeneration] Dev fallback with bundled fixtures');
         const FIXTURES = [
           require('@/assets/vision/vision-future-desk.jpg'),
@@ -205,23 +224,32 @@ export const AnchorGenerationService = {
 
       const aborted = error instanceof Error && error.name === 'AbortError';
       const connection = isConnectionError(error) && !aborted;
-      const code = connection ? 'network_error' : aborted ? 'ai_generation_timeout' : 'ai_generation_failed';
+      const code = authFailure ? 'firebase_auth_failed' : connection ? 'network_error' : aborted ? 'ai_generation_timeout' : 'ai_generation_failed';
 
       FrictionAnalytics.flowError('anchor_creation', 'ai_generating', code, {
         style_id: styleChoice,
         category,
         attempt: generationAttempt,
       });
-      ErrorTrackingService.captureException(error, {
-        screen: 'AnchorCreationFlow',
-        action: 'generate_ai_variations',
+      AnalyticsService.track(AnalyticsEvents.ANCHOR_GENERATION_FAILED, {
         style_choice: styleChoice,
+        category,
+        attempt: generationAttempt,
+        failure_category: code,
+        error_code: code,
       });
-      logger.error('[AnchorGeneration] AI generation error', error);
+      if (!authFailure) {
+        ErrorTrackingService.captureException(error, {
+          screen: 'AnchorCreationFlow',
+          action: 'generate_ai_variations',
+          style_choice: styleChoice,
+        });
+        logger.error('[AnchorGeneration] AI generation error', error);
+      }
 
       throw new AnchorGenerationError(
         error instanceof Error ? error.message : 'AI enhancement failed',
-        connection ? 'connection' : 'generic',
+        authFailure ? 'auth' : connection ? 'connection' : 'generic',
         code
       );
     } finally {

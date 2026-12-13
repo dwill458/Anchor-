@@ -4,7 +4,6 @@ import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, Text
 import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CHART_COPY } from '@/constants/v2/chartCopy';
-import { trackTeaching } from '@/utils/v2/teachingAnalytics';
 import { CHART_MAP_TOKENS as T } from '../map/chartMapTokens';
 import type { ChartSheetDetent, ChartSheetViewport } from './ChartSheet';
 import type { ChartOneMoveTargetRefs } from './chartOneMoveTypes';
@@ -21,7 +20,9 @@ type Props = {
   measureInWindow?: (node: MeasurableNode, callback: (x: number, y: number, width: number, height: number) => void) => void;
   onRequestVisible: () => void;
   onReady: () => void;
-  onDismiss: () => void;
+  onVisible?: () => void;
+  onHidden?: () => void;
+  onDismiss: (reason?: string) => void;
 };
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -31,7 +32,7 @@ const MARGIN = 18;
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 /** A screen-level coach mark. Its root and the sheet targets are measured in window coordinates. */
-export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, detent, targets, viewportRef, viewportLayoutRevision, measureInWindow, onRequestVisible, onReady, onDismiss }: Props) {
+export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, detent, targets, viewportRef, viewportLayoutRevision, measureInWindow, onRequestVisible, onReady, onVisible, onHidden, onDismiss }: Props) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const rootRef = useRef<ViewInstance>(null);
@@ -53,18 +54,25 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
   const rightScrimStyle = useAnimatedStyle(() => ({ left: spotlightValue.value.x + spotlightValue.value.width, top: spotlightValue.value.y, width: Math.max(0, width - spotlightValue.value.x - spotlightValue.value.width), height: spotlightValue.value.height }));
   const beats = CHART_COPY.teaching.oneMove.beats;
   const current = beats[beat];
-  const beatKey = `chart.oneMove.${beat + 1}`;
 
+  const measurementGeneration = useRef(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const measure = useCallback(() => {
+    const generation = measurementGeneration.current;
     if (!visible || readyRef.current || visibilityRequested.current) return;
     const root = rootRef.current;
-    const target = [targets.rowRef.current, targets.circleRef.current, targets.bodyRef.current][beat];
+    const target = targets.rowRef.current;
     if (!root || !target) return;
     const measureNode = measureInWindow ?? ((node: MeasurableNode, callback: (x: number, y: number, width: number, height: number) => void) => node.measureInWindow(callback));
     measureNode(root, (rootX, rootY, rootWidth, rootHeight) => {
+      if (!visibleRef.current || generation !== measurementGeneration.current) return;
+      if (rootWidth <= 0 || rootHeight <= 0) return;
       const nextRoot = { x: rootX, y: rootY, width: rootWidth, height: rootHeight };
       setRootRect(previous => previous?.x === rootX && previous.y === rootY && previous.width === rootWidth && previous.height === rootHeight ? previous : nextRoot);
       const updateTarget = (x: number, y: number, targetWidth: number, targetHeight: number, viewport?: Rect) => {
+        if (!visibleRef.current || generation !== measurementGeneration.current) return;
+        if (targetWidth <= 0 || targetHeight <= 0 || y + targetHeight <= rootY || y >= rootY + rootHeight || x + targetWidth <= rootX || x >= rootX + rootWidth) return;
         const nextTarget = { x: x - rootX, y: y - rootY, width: targetWidth, height: targetHeight };
         const clippedByViewport = Boolean(viewport) && (y < viewport!.y || y + targetHeight > viewport!.y + viewport!.height || x < viewport!.x || x + targetWidth > viewport!.x + viewport!.width);
         const partiallyOffscreen = y < rootY || y + targetHeight > rootY + rootHeight || clippedByViewport;
@@ -95,9 +103,9 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
         setReady(true);
         if (!shownBeatsRef.current.has(beat)) {
           shownBeatsRef.current.add(beat);
-          trackTeaching('teaching_beat_shown', { screen: 'chart', beat: `chart.oneMove.${beat + 1}`, step: beat + 1, total: beats.length, reason: 'ready' });
+          onReady();
         }
-        onReady();
+        onVisible?.();
       };
       if (viewportRef.current) {
         measureNode(viewportRef.current, (viewportX, viewportY, viewportWidth, viewportHeight) => {
@@ -105,9 +113,10 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
         });
       } else measureNode(target, (x, y, targetWidth, targetHeight) => updateTarget(x, y, targetWidth, targetHeight));
     });
-  }, [beat, beats.length, detent, measureInWindow, onReady, onRequestVisible, targets.bodyRef, targets.circleRef, targets.rowRef, viewportLayoutRevision, viewportRef, visible]);
+  }, [beat, beats.length, detent, measureInWindow, onReady, onVisible, onRequestVisible, targets.bodyRef, targets.circleRef, targets.rowRef, viewportLayoutRevision, viewportRef, visible]);
 
   useEffect(() => {
+    onHidden?.();
     if (!visible) {
       readyRef.current = false;
       visibilityAttempts.current = 0;
@@ -118,16 +127,11 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
     readyRef.current = false;
     visibilityRequested.current = false;
     setReady(false);
-    const frame = requestAnimationFrame(measure);
-    const retry = setInterval(() => {
-      if (readyRef.current && !visibilityRequested.current) {
-        clearInterval(retry);
-        return;
-      }
-      measure();
-    }, 180);
-    return () => { cancelAnimationFrame(frame); clearInterval(retry); };
-  }, [height, measure, replayVersion, visible, width]);
+    const frame = setTimeout(measure, 16);
+    // Layout, viewport revision and detent changes request another measurement.
+    // The coordinator bounds recovery; no timer repeatedly drives native layout.
+    return () => { measurementGeneration.current++; clearTimeout(frame); };
+  }, [height, measure, onHidden, replayVersion, visible, width]);
 
   useEffect(() => {
     if (!rootRect || !targetRect) return;
@@ -156,28 +160,24 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
   useEffect(() => {
     if (!visible) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'back' });
-      onDismiss();
+      onDismiss('back');
       return true;
     });
     return () => subscription.remove();
-  }, [beat, beatKey, beats.length, onDismiss, visible]);
+  }, [onDismiss, visible]);
 
   useEffect(() => {
     if (!visible || !current) return;
-    AccessibilityInfo.announceForAccessibility(`${current.title} ${current.body} ${CHART_COPY.teaching.oneMove.steps.replace('{n}', String(beat + 1))}`);
-  }, [beat, current, visible]);
+    AccessibilityInfo.announceForAccessibility(`${current.title} ${current.body} ${beats.length > 1 ? CHART_COPY.teaching.oneMove.steps.replace('{n}', String(beat + 1)) : ''}`);
+  }, [beat, beats.length, current, visible]);
 
   const handleScrimDismiss = () => {
-    trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'scrim' });
-    onDismiss();
+    onDismiss('scrim');
   };
 
   const advance = () => {
-    trackTeaching('teaching_beat_advanced', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'next' });
     if (beat === beats.length - 1) {
-      trackTeaching('teaching_beat_dismissed', { screen: 'chart', beat: beatKey, step: beat + 1, total: beats.length, reason: 'complete' });
-      onDismiss();
+      onDismiss('complete');
     } else setBeat(value => value + 1);
   };
   const onRootLayout = () => measure();
@@ -208,14 +208,14 @@ export function ChartOneMoveTeaching({ visible, replayVersion, reducedMotion, de
     <AnimatedPressable accessibilityRole="button" accessibilityLabel={CHART_COPY.teaching.oneMove.dismiss} onPress={handleScrimDismiss} style={[styles.scrim, { backgroundColor: scrim }, bottomScrimStyle]} />
     <AnimatedPressable accessibilityRole="button" accessibilityLabel={CHART_COPY.teaching.oneMove.dismiss} onPress={handleScrimDismiss} style={[styles.scrim, { backgroundColor: scrim }, leftScrimStyle]} />
     <AnimatedPressable accessibilityRole="button" accessibilityLabel={CHART_COPY.teaching.oneMove.dismiss} onPress={handleScrimDismiss} style={[styles.scrim, { backgroundColor: scrim }, rightScrimStyle]} />
-    <Animated.View pointerEvents="none" style={[styles.spotlight, spotlight, spotlightStyle]} />
+    <Animated.View testID="chart-teaching-target-hole" pointerEvents="none" style={[styles.spotlight, spotlight, spotlightStyle]} />
     <View pointerEvents="none" style={[styles.arrow, placeBelow ? styles.arrowUp : styles.arrowDown, { left: arrowX, top: placeBelow ? tipTop - 10 : tipTop + tipHeight }]} />
     <View onLayout={event => setTipHeight(event.nativeEvent.layout.height)} accessibilityRole="summary" accessibilityLiveRegion="polite" accessible={false} style={[styles.tip, { left: tipX, top: tipTop, width: tipWidth, maxHeight: tipMaxHeight }]}>
       <ScrollView bounces={false} contentContainerStyle={styles.tipContent}>
         <Text style={styles.title}>{current.title}</Text>
         <Text style={styles.body}>{current.body}</Text>
         <View style={styles.footer}>
-          <Text style={styles.steps}>{CHART_COPY.teaching.oneMove.steps.replace('{n}', String(beat + 1))}</Text>
+          {beats.length > 1 ? <Text style={styles.steps}>{CHART_COPY.teaching.oneMove.steps.replace('{n}', String(beat + 1))}</Text> : <View />}
           <Pressable accessibilityRole="button" onPress={advance} style={styles.button}>
             <Text style={styles.buttonText}>{beat === beats.length - 1 ? CHART_COPY.teaching.oneMove.gotIt : CHART_COPY.teaching.oneMove.next}</Text>
           </Pressable>

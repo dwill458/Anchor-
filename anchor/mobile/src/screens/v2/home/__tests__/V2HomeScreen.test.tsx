@@ -34,6 +34,7 @@ import { chartPreviewCourses } from '@/components/chart/__fixtures__/chartPrevie
 import { playCreationSound } from '@/services/CreationSounds';
 import { HOME_ARRIVAL_SOUND_PLAYED_KEY, resetHomeArrivalSoundClaimForTests } from '../V2HomeScreen';
 import { homeArrivalCelebrationId } from '@/components/v2/home/homeArrival';
+import { bindGuidanceAccount, guidanceCoordinator } from '@/hooks/v2/guidance/guidanceRuntime';
 import { useHomeArrivalStore } from '@/stores/v2/homeArrivalStore';
 import { useCelebrationStore } from '@/stores/v2/celebrationStore';
 
@@ -128,7 +129,7 @@ beforeEach(() => {
   useAnchorStore.setState({ anchors: [], currentAnchorId: undefined });
   useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'Deontrez' } as never, hasCompletedOnboarding: false });
   useCourseStore.setState({ activeCourse: null });
-  useSessionStore.setState({ practiceHistory: [] });
+  useSessionStore.setState({ practiceHistory: [], totalSessionsCount: 0, sessionLog: [] });
   mockUseChartPreview.mockReturnValue(selectChartPreview(null));
 });
 
@@ -141,6 +142,19 @@ const oneAnchor = () =>
   });
 
 describe('Home structure', () => {
+  it('opens Chart for the selected checklist anchor without a pending Details lesson', async () => {
+    useAnchorStore.setState({ anchors: [makeAnchor({ id: 'first' }), makeAnchor({ id: 'selected' })], currentAnchorId: 'selected' });
+    useCourseStore.setState({ courses: [], activeCourse: null });
+    await bindGuidanceAccount('user-1');
+    guidanceCoordinator.bind('user-1', { records: {}, discovery: {}, hadPracticeBeforeGuidance: false });
+    const onOpenChart = jest.fn();
+    renderHome({ onOpenChart });
+    fireEvent.press(screen.getByText('Show'));
+    fireEvent.press(screen.getByTestId('v2-getting-started-step-chart'));
+    expect(onOpenChart).toHaveBeenCalledWith('selected');
+    expect(guidanceCoordinator.pending()).toBeNull();
+  });
+
   it('plays the first post-onboarding Home arrival once ever', async () => {
     const storage = new Map<string, string>();
     (AsyncStorage.getItem as jest.Mock).mockImplementation(async (key: string) => storage.get(key) ?? null);
@@ -218,8 +232,22 @@ describe('Home structure', () => {
     expect(onOpenProgress).toHaveBeenCalledWith('a');
   });
 
+  it('on first arrival, tapping the Anchor begins Step 1 instead of a separate "Tap your anchor" cue', async () => {
+    oneAnchor();
+    renderHome();
+    await waitFor(() => expect(screen.getByTestId('v2-home-today-step1')).toBeTruthy());
+    expect(screen.queryByTestId('v2-home-tap-anchor-chip')).toBeNull();
+    (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
+      .mockImplementation((callback) => callback(100, 200, 154, 154));
+    fireEvent.press(screen.getByTestId('v2-home-carousel-active'));
+    expect(mockNavigate).toHaveBeenCalledWith('V2Practice', expect.objectContaining({ anchorId: 'a', source: 'home' }));
+    expect(mockNavigate).not.toHaveBeenCalledWith('V2AnchorDetails', expect.anything());
+  });
+
   it('opens Anchor details after the measured artwork copy is mounted', async () => {
     oneAnchor();
+    // After the first practice the Anchor opens its details again.
+    useSessionStore.setState({ totalSessionsCount: 1 });
     renderHome();
     (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
       .mockImplementation((callback) => callback(100, 200, 154, 154));
@@ -247,6 +275,7 @@ describe('Home structure', () => {
 
   it('still opens details on a deliberate tap with slight finger movement', async () => {
     oneAnchor();
+    useSessionStore.setState({ totalSessionsCount: 1 });
     renderHome();
     (screen.getByTestId('v2-home-anchor-disc').parent?.instance.measureInWindow as jest.Mock)
       .mockImplementation((callback) => callback(100, 200, 154, 154));
@@ -335,6 +364,30 @@ describe('Consistency (Thread Strength) states', () => {
 });
 
 describe('Today', () => {
+  // The full Today card (reason line, All Practices) follows the first practice; first arrival is compact.
+  beforeEach(() => { useSessionStore.setState({ totalSessionsCount: 1 }); });
+
+  it('on first arrival keeps Today to the practice and Begin', () => {
+    useSessionStore.setState({ totalSessionsCount: 0 });
+    oneAnchor();
+    renderHome();
+    expect(screen.getByTestId('v2-home-today-begin')).toBeTruthy();
+    expect(screen.queryByTestId('v2-home-today-reason')).toBeNull();
+    expect(screen.queryByText('All Practices')).toBeNull();
+  });
+
+  it('keeps Today incomplete when only a Chart destination has been reached', () => {
+    oneAnchor();
+    renderHome({}, { today: {
+      state: 'ready', mode: 'release', action: 'Release', reason: 'destination_reached',
+      completionSignal: { id: 'destination', type: 'destination_reached', occurredAt: new Date().toISOString() },
+      threadStrength: null, threadDelta: null, threadDeltaStatus: 'UNAVAILABLE',
+    } });
+    expect(screen.getByText('TODAY')).toBeTruthy();
+    expect(screen.queryByText('Returned today')).toBeNull();
+    expect(screen.queryByText('DONE TODAY')).toBeNull();
+  });
+
   it('renders product language, never the server reason identifier', () => {
     oneAnchor();
     renderHome();
@@ -381,6 +434,27 @@ describe('Today', () => {
     expect(screen.getByText(/^Next · Visualize ·/)).toBeTruthy();
     fireEvent.press(screen.getByTestId('v2-home-today-begin'));
     expect(onOpenPractice).toHaveBeenCalledWith('a', 'visualize');
+  });
+
+  it('clears the completion label when the current day has no practice and Today is refreshing', () => {
+    oneAnchor();
+    useSessionStore.setState({ practiceHistory: [{
+      id: 'session-today', accountId: 'user-1', anchorId: 'a', practiceMode: 'focus',
+      completedAt: new Date().toISOString(), completedDurationSeconds: 30, completionStatus: 'completed',
+    } as never] });
+    renderHome();
+    expect(screen.getByText('DONE TODAY')).toBeTruthy();
+
+    const model = mockUseV2HomeModel.mock.results.at(-1)?.value;
+    mockUseV2HomeModel.mockReturnValue({ ...model, today: { state: 'loading' } });
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    act(() => useSessionStore.setState(state => ({ practiceHistory: state.practiceHistory.map(
+      session => ({ ...session, completedAt: yesterday.toISOString() }),
+    ) })));
+
+    expect(screen.getByText('TODAY')).toBeTruthy();
+    expect(screen.queryByText('DONE TODAY')).toBeNull();
   });
 
   it('uses All Practices when every available mode is complete', () => {

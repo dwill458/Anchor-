@@ -22,15 +22,33 @@ function setup(overrides: Partial<Props> = {}) {
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
-it('prioritises commit over day closed over One Move and keeps the header intrinsic', () => {
+// The stacked day-closed card was removed from the sheet; a closed day keeps today's completed move,
+// checked, in the scroll content (never in the peek header), and it survives a content refresh.
+it('keeps the completed Move checked in the scroll content on a closed day, with no day-closed card', () => {
+  const screen = setup({ view: viewOf(dayClosedCourse()) });
+  expect(screen.queryByTestId('chart-day-closed')).toBeNull();
+  expect(screen.getByTestId('chart-sheet-peek').findAllByProps({ testID: 'chart-one-move-check' })).toHaveLength(0);
+  expect(screen.getByTestId('chart-sheet-scroll').findAllByProps({ testID: 'chart-one-move-check' }).length).toBeGreaterThan(0);
+  expect(screen.getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+  expect(screen.getByText('Finish onboarding redesign')).toBeTruthy();
+  screen.update({ ...screen.props, view: { ...screen.props.view, version: 99 } });
+  act(() => jest.advanceTimersByTime(120));
+  expect(screen.queryByTestId('chart-day-closed')).toBeNull();
+  expect(screen.getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+});
+
+it('prioritises commit over the closed-day row over One Move and keeps the header intrinsic', () => {
   const commit = setup({ view: viewOf(dayClosedCourse()), commit: { number: 1 } });
   expect(commit.getByTestId('chart-commit')).toBeTruthy();
   expect(commit.queryByTestId('chart-day-closed')).toBeNull();
   expect(commit.queryByTestId('chart-one-move')).toBeNull();
   commit.unmount();
   const closed = setup({ view: viewOf(dayClosedCourse()) });
-  expect(closed.getByTestId('chart-day-closed')).toBeTruthy();
+  // No day-closed card any more: today's completed move stays, checked, instead of the next one.
+  expect(closed.queryByTestId('chart-day-closed')).toBeNull();
   expect(closed.queryByTestId('chart-one-move')).toBeNull();
+  expect(closed.getByTestId('chart-one-move-check').props.accessibilityState.checked).toBe(true);
+  expect(closed.queryByText('Launch creator campaign')).toBeNull();
   closed.unmount();
   const current = setup();
   expect(current.getByTestId('chart-one-move-check')).toBeTruthy();
@@ -38,16 +56,17 @@ it('prioritises commit over day closed over One Move and keeps the header intrin
   expect(current.getAllByTestId('chart-one-move-row')).toHaveLength(1);
 });
 
-it('replays teaching from the eyebrow and keeps the row count as short text', () => {
+it('replays teaching from the eyebrow and shows no invented per-move count', () => {
   const replay = jest.fn();
   const screen = setup({ onReplayTeaching: replay });
   fireEvent.press(screen.getByLabelText('Replay move teaching'));
   expect(replay).toHaveBeenCalledTimes(1);
-  expect(screen.getByText('0 of 1 done')).toBeTruthy();
+  expect(screen.queryByText('0 of 1 done')).toBeNull();
 });
 it('keeps the expanded One Move instance and its detail mounted while the sheet changes detent', () => {
   let sheetRef: React.RefObject<ChartSheetHandle | null> | null = null;
-  const screen = setup({ onExpandSheet: () => sheetRef?.current?.snapTo('full') });
+  const raw = course(); raw.waypoints[1].completionCriteria = 'Growth is visible to everyone.';
+  const screen = setup({ view: viewOf(raw), onExpandSheet: () => sheetRef?.current?.snapTo('full') });
   sheetRef = screen.ref;
 
   fireEvent.press(screen.getByTestId('chart-one-move-body'));
@@ -64,7 +83,7 @@ it('keeps half mounted and inaccessible at peek, then makes the existing control
   expect(screen.getByTestId('chart-sheet-half', { includeHiddenElements: true })).toBeTruthy();
   expect(screen.queryByTestId('chart-practice-row')).toBeNull();
   act(() => screen.ref.current!.snapTo('half'));
-  for (const id of ['chart-practice-row', 'chart-waypoint-bar', 'chart-waypoint-progress', 'chart-update-progress-button', 'chart-mark-waypoint-cta', 'chart-edit-waypoint-button']) expect(screen.getByTestId(id)).toBeTruthy();
+  for (const id of ['chart-practice-row', 'chart-waypoint-bar', 'chart-waypoint-progress', 'chart-update-progress-button', 'chart-edit-waypoint-button']) expect(screen.getByTestId(id)).toBeTruthy();
   fireEvent.press(screen.getByTestId('chart-update-progress-button'));
   for (const id of ['chart-progress-sheet', 'chart-progress-input', 'chart-save-progress']) expect(screen.getByTestId(id)).toBeTruthy();
 });

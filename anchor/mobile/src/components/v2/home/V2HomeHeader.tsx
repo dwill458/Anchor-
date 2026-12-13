@@ -1,7 +1,8 @@
-import React, { memo } from 'react';
+import type { ViewInstance } from 'react-native';
+import React, { memo, useEffect, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { Settings2 } from 'lucide-react-native';
+import { Settings2, UserRound } from 'lucide-react-native';
 import { V2IconButton } from '@/components/v2';
 import { colors, spacing, typography } from '@/theme/v2';
 
@@ -13,6 +14,7 @@ type Props = {
   onCreateAnchor?: () => void;
   onOpenProfile?: () => void;
   showChartUtility?: boolean;
+  createAnchorRef?: React.RefObject<ViewInstance | null>;
 };
 
 function IconChart({ color = colors.text.primary }: { color?: string }) {
@@ -64,7 +66,13 @@ function V2HomeHeaderComponent({
   onCreateAnchor,
   onOpenProfile,
   showChartUtility = true,
+  createAnchorRef,
 }: Props) {
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profilePictureUrl]);
+  const showAvatarImage = Boolean(profilePictureUrl && !avatarFailed);
   const comma = greeting.indexOf(',');
   const salutation = comma < 0 ? greeting : greeting.slice(0, comma + 1);
   const name = comma < 0 ? '' : greeting.slice(comma + 1).trim();
@@ -79,8 +87,22 @@ function V2HomeHeaderComponent({
           onPress={onOpenProfile}
           style={styles.avatarButton}
         >
-          {profilePictureUrl ? <Image source={{ uri: profilePictureUrl }} style={styles.avatar} /> : (
-            <View style={styles.avatarFallback}><Text style={styles.avatarInitial}>{profileInitial ?? ''}</Text></View>
+          {showAvatarImage ? (
+            <Image
+              key={profilePictureUrl!}
+              source={{ uri: profilePictureUrl! }}
+              style={styles.avatar}
+              onError={() => setAvatarFailed(true)}
+            />
+          ) : (
+            <View testID="v2-home-avatar-fallback" style={styles.avatarFallback}>
+              {/* No name yet (a guest): a clear person glyph, never an empty placeholder disc. */}
+              {profileInitial ? (
+                <Text style={styles.avatarInitial}>{profileInitial}</Text>
+              ) : (
+                <UserRound size={20} color={colors.text.primary} strokeWidth={1.6} />
+              )}
+            </View>
           )}
           <View pointerEvents="none" style={styles.settingsBadge}>
             <Settings2 size={11} color={colors.text.secondary} strokeWidth={2} />
@@ -99,11 +121,13 @@ function V2HomeHeaderComponent({
             onPress={onOpenChart}
           />
         ) : null}
-        <V2IconButton
-          icon={<IconPlus color={colors.text.primary} />}
-          accessibilityLabel="Create Anchor"
-          onPress={onCreateAnchor}
-        />
+        <View ref={createAnchorRef} collapsable={false}>
+          <V2IconButton
+            icon={<IconPlus color={colors.text.primary} />}
+            accessibilityLabel="Create Anchor"
+            onPress={onCreateAnchor}
+          />
+        </View>
         {/* // DEFERRED: The standalone D button is folded into the photo avatar Profile entry.
         <V2IconButton
             icon={<IconProfileLetter letter={profileInitial} color={colors.text.primary} />}
@@ -128,7 +152,16 @@ const styles = StyleSheet.create({
   greetingGroup: { flex: 1, minWidth: 0 },
   avatar: { width: 40, height: 40, borderRadius: 20 },
   avatarButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  avatarFallback: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.grouped, alignItems: 'center', justifyContent: 'center' },
+  avatarFallback: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.grouped,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border.default,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   avatarInitial: { fontFamily: typography.bodySemiBold, fontSize: 16, color: colors.text.primary },
   settingsBadge: {
     position: 'absolute',

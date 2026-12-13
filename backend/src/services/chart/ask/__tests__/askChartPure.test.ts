@@ -64,8 +64,14 @@ describe('normalizeAskTurn', () => {
   it('trims, dedupes and caps suggestions, and keeps the reply', () => {
     const turn = normalizeAskTurn(validTurn);
     expect(turn.reply).toBe(validTurn.reply);
-    expect(turn.suggestions).toEqual(['Mostly myself', 'Mix of both', 'Body shop', 'A']);
+    expect(turn.suggestions).toEqual(['Mostly myself', 'Mix of both', 'Body shop', 'Not sure yet']);
     expect(turn.action).toBeNull();
+  });
+
+  it('adds one not-sure reply, and never to an empty or already-covered set', () => {
+    expect(normalizeAskTurn({ ...validTurn, suggestions: ['Under a year', 'A few years'] }).suggestions).toEqual(['Under a year', 'A few years', 'Not sure yet']);
+    expect(normalizeAskTurn({ ...validTurn, suggestions: ['Soon', "I'm not sure"] }).suggestions).toEqual(['Soon', "I'm not sure"]);
+    expect(normalizeAskTurn({ ...validTurn, suggestions: [] }).suggestions).toEqual([]);
   });
 
   it('rejects an empty reply and malformed shapes instead of repairing them', () => {
@@ -75,7 +81,7 @@ describe('normalizeAskTurn', () => {
     expect(() => normalizeAskTurn({ ...validTurn, remember: { key: 'passwords', value: 'x' } })).toThrow(AskTurnInvalidError);
   });
 
-  it('cleans an action: at most three moves, no blank titles, bounded lengths', () => {
+  it('cleans an action: at most five moves, no blank titles, bounded lengths', () => {
     const turn = normalizeAskTurn({
       ...validTurn,
       action: {
@@ -94,8 +100,14 @@ describe('normalizeAskTurn', () => {
       },
     });
     expect(turn.action?.waypointId).toBe('wp-1');
-    expect(turn.action?.moves.map(move => move.title)).toEqual(['Strip the paint', 'Treat rust', 'Sand']);
+    expect(turn.action?.moves.map(move => move.title)).toEqual(['Strip the paint', 'Treat rust', 'Sand', 'Prime']);
     expect(turn.action?.moves[1].rationale).toHaveLength(280);
+  });
+
+  it('accepts five proposed moves and rejects six', () => {
+    const action = { type: 'ADD_MOVES', waypointId: 'wp-1', reason: null, detail: null, summary: 'Plan', moves: Array.from({ length: 5 }, (_, i) => ({ title: `Move ${i}`, detail: null })) };
+    expect(normalizeAskTurn({ ...validTurn, action }).action?.moves).toHaveLength(5);
+    expect(() => normalizeAskTurn({ ...validTurn, action: { ...action, moves: [...action.moves, { title: 'Six', detail: null }] } })).toThrow(AskTurnInvalidError);
   });
 
   it('only keeps whitelisted memories', () => {

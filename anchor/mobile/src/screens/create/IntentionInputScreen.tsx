@@ -1,4 +1,4 @@
-import type { ScrollViewInstance, TextInputInstance } from 'react-native';
+import type { ScrollViewInstance, TextInputInstance, ViewInstance } from 'react-native';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
@@ -16,6 +16,8 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { useCreationReduceMotion } from '@/hooks/useReduceMotionEnabled';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
@@ -25,9 +27,7 @@ import { detectCategoryFromText } from '@/utils/categoryDetection';
 import { colors } from '@/theme/colors';
 import { focusAreaById, focusAreaForCategory } from '@/constants/v2/focusAreas';
 import { ArrowLeft } from 'lucide-react-native';
-import { useTeachingGate } from '@/utils/useTeachingGate';
-import { useTeachingStore } from '@/stores/teachingStore';
-import { AnalyticsService } from '@/services/AnalyticsService';
+import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { warmUpBackend } from '@/services/backendWarmup';
 import { playCreationSound } from '@/services/CreationSounds';
 import { TEACHINGS } from '@/constants/teaching';
@@ -40,6 +40,8 @@ import { useFirstAnchorFlowStore } from '@/stores/firstAnchorFlowStore';
 import { computeFlowLayout } from './flow/flowLayout';
 import { intentFontSize } from './flow/geometry';
 import { useIntentionHandoffStore } from './flow/intentionHandoff';
+import { preloadFlowFonts } from './flow/flowFonts';
+import { trace, traceReset } from '@/utils/dev/creationTrace';
 import {
     ContinueButtonFace,
     DrawLinkFace,
@@ -71,16 +73,50 @@ const PLACEHOLDER_POOL = [
     'Listen before reacting',
 ];
 
+const INTENTION_STARTERS = [
+    'I stay focused on what matters most',
+    'I give my family my time not just my work',
+    "I am building a life I'm excited to wake up to",
+] as const;
+
 export interface IntentionInputScreenProps {
     fromOnboarding?: boolean;
     chosenCategory?: AnchorCategory;
     onBack?: () => void;
+    /**
+     * Arriving from Welcome: the header, field and starters rise in one after another
+     * (translateY 12 → 0, opacity 0 → 1, 40 ms apart) once the paper has settled.
+     */
+    entrance?: boolean;
+}
+
+/** Staggered arrival of the screen's three content groups (see `entrance`). */
+export const INTENTION_ENTRANCE = { delayMs: 110, staggerMs: 40, durationMs: 340, rise: 12 } as const;
+
+function EntranceGroup({ active, index, children }: { active: boolean; index: number; children: React.ReactNode }) {
+    const reduceMotion = useCreationReduceMotion();
+    const progress = useSharedValue(active ? 0 : 1);
+    useEffect(() => {
+        if (!active) return;
+        const delay = INTENTION_ENTRANCE.delayMs + index * INTENTION_ENTRANCE.staggerMs;
+        progress.value = withDelay(delay, withTiming(1, {
+            duration: reduceMotion ? 200 : INTENTION_ENTRANCE.durationMs,
+            easing: Easing.out(Easing.cubic),
+        }));
+        // Mount-only: the entrance plays once.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const style = useAnimatedStyle(() => ({
+        opacity: progress.value,
+        transform: [{ translateY: reduceMotion ? 0 : (1 - progress.value) * INTENTION_ENTRANCE.rise }],
+    }));
+    return <Animated.View style={style}>{children}</Animated.View>;
 }
 
 /** Evolve opens this screen from a Release screen: the old intention is the starting text, and the marker rides on to creation. */
 type EvolveRouteParams = { initialIntention?: string; evolve?: { fromAnchorId: string } } | undefined;
 
-export default function IntentionInputScreen({ fromOnboarding = false, chosenCategory, onBack }: IntentionInputScreenProps = {}) {
+export default function IntentionInputScreen({ fromOnboarding = false, chosenCategory, onBack, entrance = false }: IntentionInputScreenProps = {}) {
     const navigation = useNavigation<NavigationProp>();
     const routeParams = (useRoute() as { params?: EvolveRouteParams } | undefined)?.params;
     const evolve = routeParams?.evolve;
@@ -90,9 +126,9 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         : '';
     const insets = useSafeAreaInsets();
     const { width, height } = useWindowDimensions();
-    const recordShown = useTeachingStore((s) => s.recordShown);
 
     const scrollViewRef = useRef<ScrollViewInstance>(null);
+    const rootRef = useRef<ViewInstance>(null);
     const textInputRef = useRef<TextInputInstance>(null);
     const [intention, setIntention] = useState('');
     const [placeholder, setPlaceholder] = useState('');
@@ -104,7 +140,6 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
     );
     // Constraint feedback waits for Continue: it is never shown while the words are being written.
     const [submitError, setSubmitError] = useState<string | null>(null);
-    const [isFocused, setIsFocused] = useState(false);
     const [rulesOpen, setRulesOpen] = useState(false);
     // Once Continue has been pressed the words belong to the flow's canvas, and the button must
     // not grey out while it fades behind them.
@@ -121,34 +156,11 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
     // Set while a gate (paywall) is open so coming back keeps what was typed.
     const returningFromGateRef = useRef(false);
 
-    // Teaching: whisper state (Guide Mode)
-    const [undertoneText, setUndertoneText] = useState<string | null>(null);
-    const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const firstTimeShownRef = useRef(false);
-    const hesitationShownRef = useRef(false);
-
-    // Teaching gate — evaluated once per render cycle; gates enforce lifetime limits
-    const firstTimeTeaching = useTeachingGate({
-        screenId: 'intention_input',
-        candidateIds: ['intention_input_first_time_v1'],
-    });
-    const hesitationTeaching = useTeachingGate({
-        screenId: 'intention_input',
-        candidateIds: ['intention_input_hesitation_v1'],
-    });
-
-    const showUndertone = (text: string, teachingId: string) => {
-        const content = TEACHINGS[teachingId];
-        setUndertoneText(text);
-        recordShown(teachingId, 'inline_whisper', content?.maxShows ?? 1);
-        AnalyticsService.track('teaching_shown', {
-            teaching_id: teachingId,
-            pattern: 'inline_whisper',
-            screen: 'intention_input',
-            trigger: content?.trigger ?? 'first_time',
-            guide_mode: true,
-        });
-    };
+    // The creation canvas's typefaces load while the intention is being written, so the flow has
+    // them on its first frame (no blank page between Continue and the glide).
+    useEffect(() => {
+        void preloadFlowFonts();
+    }, []);
 
     useEffect(() => {
         if (area) return;
@@ -165,21 +177,20 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
             startingRef.current = false;
             setLaunching(false);
 
-            // Fresh entry or absence of an active in-flight draft always resets the intention text.
-            if (!returningFromGate && (!returningFromChild || !useFirstAnchorFlowStore.getState().draft)) {
-                setIntention(initialIntention);
-                setSubmitError(null);
-                useFirstAnchorFlowStore.getState().clearDraft();
-            }
-            setIsFocused(false);
-            setUndertoneText(null);
-
-            if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-
-            return () => {
-                if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+            const restoreInput = () => {
+                const saved = useFirstAnchorFlowStore.getState().draft;
+                if (!returningFromGate && (!returningFromChild || !saved)) {
+                    // A cold restart must recover usable paid output through its original
+                    // server session, including a response that never reached this device.
+                    const recoverable = !evolve && saved?.generationRequestKey && saved.originalIntention;
+                    setIntention(recoverable ? saved.originalIntention! : initialIntention);
+                    setSubmitError(null);
+                    if (!recoverable && useFirstAnchorFlowStore.persist.hasHydrated()) useFirstAnchorFlowStore.getState().clearDraft();
+                }
             };
-        }, [idleTimerRef, initialIntention])
+            restoreInput();
+            if (!useFirstAnchorFlowStore.persist.hasHydrated()) return useFirstAnchorFlowStore.persist.onFinishHydration(restoreInput);
+        }, [initialIntention])
     );
 
     // Reset draft and intention when leaving this screen
@@ -196,11 +207,6 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         };
     }, [navigation]);
 
-    // Cleanup idle timer on unmount
-    useEffect(() => () => {
-        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    }, []);
-
     // DECISION D9: Continue (typed) needs two different consonants after distillation.
     const consonantCount = useMemo(() => distillIntention(intention).finalLetters.length, [intention]);
     const hasEnoughConsonants = consonantCount >= MIN_CONSONANTS;
@@ -208,43 +214,15 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
     const canContinue = intention.trim().length >= 1;
 
     const handleFocus = () => {
-        setIsFocused(true);
-        // First-time undertone: show after 3.5s of focus with no keystrokes
-        if (firstTimeTeaching && !firstTimeShownRef.current) {
-            idleTimerRef.current = setTimeout(() => {
-                if (firstTimeTeaching && !firstTimeShownRef.current) {
-                    firstTimeShownRef.current = true;
-                    showUndertone(firstTimeTeaching.copy, firstTimeTeaching.teachingId);
-                }
-            }, 3500);
-        }
         setTimeout(() => {
             scrollViewRef.current?.scrollToEnd({ animated: true });
         }, 150);
-    };
-
-    const handleBlur = () => {
-        setIsFocused(false);
-        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
     };
 
     const handleIntentionChange = (text: string) => {
         if (text.length <= MAX_CHARS) {
             setIntention(text);
             setSubmitError(null);
-
-            // Reset idle timer on every keystroke
-            if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-
-            // Schedule hesitation hint after 14s idle (only if user has typed something)
-            if (isFocused && hesitationTeaching && !hesitationShownRef.current && text.length > 0) {
-                idleTimerRef.current = setTimeout(() => {
-                    if (hesitationTeaching && !hesitationShownRef.current) {
-                        hesitationShownRef.current = true;
-                        showUndertone(hesitationTeaching.copy, hesitationTeaching.teachingId);
-                    }
-                }, 14000);
-            }
         }
     };
 
@@ -288,6 +266,12 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                 anchors_created_during_trial: entitlements.anchorsCreatedDuringTrial,
                 tier: entitlements.tier,
             });
+            AnalyticsService.track(AnalyticsEvents?.PREMIUM_FEATURE_ATTEMPTED ?? 'premium_feature_attempted', {
+                feature: 'additional_anchor_creation',
+                trigger: reason,
+                entry_point: 'intention_input',
+                tier: entitlements.tier,
+            });
 
             if (reason === 'pro_daily_anchor_cap_reached') {
                 const copy = getAnchorCreationLimitCopy(reason);
@@ -306,8 +290,17 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         }
 
         startingRef.current = true;
+        traceReset('Continue tapped');
         const distillation = distillIntention(intention);
         const category = chosenCategory ?? detectCategoryFromText(intention);
+        AnalyticsService.track(AnalyticsEvents?.INTENTION_SUBMITTED ?? 'intention_submitted', {
+            category,
+            source,
+            from_onboarding: Boolean(fromOnboarding),
+            is_evolve: Boolean(evolve),
+            intention_length: intention.trim().length,
+            distilled_letter_count: distillation.finalLetters.length,
+        });
         updateFirstAnchorDraft({
             originalIntention: intention,
             distilledLetters: distillation.finalLetters,
@@ -333,6 +326,7 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         //     distilledLetters: distillation.finalLetters,
         // });
         const go = (fieldFrame?: { x: number; y: number; width: number; height: number }) => {
+            trace('navigate to flow', { glide: Boolean(fieldFrame) });
             Keyboard.dismiss();
             launchedForwardRef.current = true;
             setLaunching(true);
@@ -354,6 +348,9 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
 
         // Measure the field so the words can glide from exactly where they were typed. If the
         // measurement is unavailable or stalls, fall back to the centred fade — never block.
+        // The frame is relative to this screen's own full-screen root (window origins differ
+        // between screens on Android edge-to-edge), which is where the flow's root sits too, so
+        // the flow can place the words on its very first frame without measuring anything.
         let started = false;
         const begin = (fieldFrame?: { x: number; y: number; width: number; height: number }) => {
             if (started) return;
@@ -363,17 +360,22 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
         };
         const measureFallback = setTimeout(() => begin(), 150);
         const input = textInputRef.current;
+        const root = rootRef.current;
         if (input && typeof input.measureInWindow === 'function') {
-            input.measureInWindow((x, y, w, h) => begin({ x, y, width: w, height: h }));
+            input.measureInWindow((x, y, w, h) => {
+                if (!root || typeof root.measureInWindow !== 'function') {
+                    begin({ x, y, width: w, height: h });
+                    return;
+                }
+                root.measureInWindow((rx, ry) => begin({ x: x - (rx || 0), y: y - (ry || 0), width: w, height: h }));
+            });
         } else {
             begin();
         }
     };
 
-    const hintText = undertoneText;
-
     return (
-        <View style={styles.container}>
+        <View ref={rootRef} style={styles.container} collapsable={false}>
             <StatusBar style="dark" />
 
             <SafeAreaView style={styles.safeArea}>
@@ -408,9 +410,12 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                 <ArrowLeft size={22} color={colors.creation.ink} strokeWidth={2} />
                             </TouchableOpacity>
                         ) : null}
-                        <IntentionHeader />
+                        <EntranceGroup active={entrance} index={0}>
+                            <IntentionHeader />
+                        </EntranceGroup>
 
                         <View style={styles.fieldBlock}>
+                          <EntranceGroup active={entrance} index={1}>
                             <IntentionFieldLabel count={intention.length} max={MAX_CHARS} />
                             <TextInput
                                 ref={textInputRef}
@@ -422,7 +427,6 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                 value={intention}
                                 onChangeText={handleIntentionChange}
                                 onFocus={handleFocus}
-                                onBlur={handleBlur}
                                 placeholder={area ? area.placeholder : placeholder}
                                 placeholderTextColor={colors.creation.placeholder}
                                 multiline
@@ -437,19 +441,45 @@ export default function IntentionInputScreen({ fromOnboarding = false, chosenCat
                                 underlineColorAndroid="transparent"
                                 accessibilityLabel="Your intention"
                             />
-                            <IntentionRule />
+                            <IntentionRule active={intention.trim().length > 0} />
 
                             {submitError ? (
                                 <Text style={styles.consonantHint} accessibilityLiveRegion="polite">{submitError}</Text>
                             ) : null}
 
-                            {hintText ? (
-                                <Text style={styles.guidance} accessibilityLiveRegion="polite">
-                                    {hintText}
-                                </Text>
-                            ) : (
-                                <StaticHints tip={area?.tip} />
-                            )}
+                            <StaticHints tip={area?.tip} />
+                          </EntranceGroup>
+
+                          <EntranceGroup active={entrance} index={2}>
+                            <View style={styles.startersSection}>
+                                <Text style={styles.startersLabel}>OR START WITH ONE</Text>
+                                <View style={styles.startersList}>
+                                    {INTENTION_STARTERS.map((starter) => {
+                                        const isSelected = intention.trim() === starter;
+                                        return (
+                                            <Pressable
+                                                key={starter}
+                                                accessibilityRole="button"
+                                                accessibilityState={{ selected: isSelected }}
+                                                accessibilityLabel={`Use starter intention: ${starter}`}
+                                                onPress={() => {
+                                                    playCreationSound('uiTap');
+                                                    setIntention(starter);
+                                                    setSubmitError(null);
+                                                }}
+                                                style={({ pressed }) => [
+                                                    styles.starterPill,
+                                                    isSelected && styles.starterPillSelected,
+                                                    pressed && styles.starterPillPressed,
+                                                ]}
+                                            >
+                                                <Text style={styles.starterPillText}>{starter}</Text>
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            </View>
+                          </EntranceGroup>
                         </View>
                     </ScrollView>
 
@@ -561,6 +591,44 @@ const styles = StyleSheet.create({
         color: colors.creation.muted,
         marginTop: 20,
     },
+    startersSection: {
+        marginTop: 22,
+        marginBottom: 20,
+    },
+    startersLabel: {
+        fontFamily: INTENTION_FONTS.sansBold,
+        fontSize: 10.5,
+        letterSpacing: 1.8,
+        color: '#525A68',
+        marginBottom: 10,
+    },
+    startersList: {
+        alignItems: 'flex-start',
+        gap: 8,
+    },
+    starterPill: {
+        backgroundColor: '#F3EAD9',
+        borderWidth: 1,
+        borderColor: 'rgba(158, 123, 71, 0.36)',
+        borderRadius: 24,
+        paddingVertical: 9,
+        paddingHorizontal: 14,
+        minHeight: 36,
+        justifyContent: 'center',
+    },
+    starterPillSelected: {
+        borderColor: '#9E7B47',
+        backgroundColor: '#EBDCBE',
+    },
+    starterPillPressed: {
+        opacity: 0.85,
+    },
+    starterPillText: {
+        fontFamily: INTENTION_FONTS.sans,
+        fontSize: 13,
+        lineHeight: 18,
+        color: '#141923',
+    },
     bottom: {
         paddingHorizontal: INTENTION_SIDE_PADDING,
         paddingTop: 12,
@@ -574,14 +642,14 @@ const styles = StyleSheet.create({
         height: 17,
         borderRadius: 8.5,
         borderWidth: 1.2,
-        borderColor: colors.creation.muted,
+        borderColor: '#9E7B47',
         alignItems: 'center',
         justifyContent: 'center',
     },
     infoGlyph: {
         fontFamily: INTENTION_FONTS.sansBold,
         fontSize: 10,
-        color: colors.creation.muted,
+        color: '#9E7B47',
         lineHeight: 12,
     },
     rulesSheet: {

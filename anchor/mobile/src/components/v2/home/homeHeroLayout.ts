@@ -12,7 +12,16 @@ type HeroLayoutInput = {
   selectedIndex?: number;
   /** Unused, as above. */
   intentions?: string[];
+  /**
+   * Extra dp the hero gives back so the first viewport ends on a whole Getting started card instead
+   * of clipping it (measured by Home). Clamped to HOME_HERO_MAX_FIT_REDUCTION.
+   */
+  fitReduction?: number;
 };
+
+/** Most the hero ever gives back to keep the Getting started card whole on first arrival. */
+// A small trim only: a phone that would need more keeps the full-size Anchor.
+export const HOME_HERO_MAX_FIT_REDUCTION = 48;
 
 /**
  * The intention always owns exactly this many lines of the track, whatever it says. The track was
@@ -74,7 +83,7 @@ const TRACK_CHROME = 87;
  * them — a usable-height give-back and a width cap — so nothing that already
  * fits is disturbed.
  */
-export function resolveHomeHeroLayout({ platform, width, height, topInset, bottomInset, evolvedScene = false, fontScale = 1 }: HeroLayoutInput) {
+export function resolveHomeHeroLayout({ platform, width, height, topInset, bottomInset, evolvedScene = false, fontScale = 1, fitReduction = 0 }: HeroLayoutInput) {
   const viewport = resolveV2Viewport({ width, height, topInset, bottomInset });
   const compact = viewport.usableHeight < 790;
   // The S24 Ultra can report only 384 dp of width at its default display
@@ -88,11 +97,12 @@ export function resolveHomeHeroLayout({ platform, width, height, topInset, botto
   const tunedConstruction = tunedAnchor + CONSTRUCTION_SLACK;
   const tunedTrack = tunedBox + TRACK_CHROME + HERO_INTENTION_LINES * HERO_INTENTION_LINE_HEIGHT;
 
+  const fit = clamp(0, Number.isFinite(fitReduction) ? fitReduction : 0, HOME_HERO_MAX_FIT_REDUCTION);
   const anchorSize = Math.round(Math.min(
     tunedAnchor - shortfall * MAX_SHORT_ANCHOR_REDUCTION,
     width * MAX_ANCHOR_WIDTH_SHARE,
     viewport.usableHeight * MAX_ANCHOR_HEIGHT_SHARE,
-  ));
+  ) - fit);
   const anchorDelta = tunedAnchor - anchorSize;
 
   return {

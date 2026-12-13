@@ -44,6 +44,12 @@ jest.mock('../../../../services/chart/ChartService', () => ({ chartService: mock
 jest.mock('../../../../services/chart/ChartPlannerService', () => ({ chartPlannerService: mockPlanner }));
 
 const mockAccess = { hasProAccess: true };
+const mockCourseService = { completeWaypoint: jest.fn(), getCourse: jest.fn() };
+jest.mock('../../../../services/CourseService', () => ({ courseService: mockCourseService }));
+const mockEvaluateMilestones = jest.fn();
+jest.mock('../../../../services/v2/milestones/MilestoneService', () => ({
+  milestoneService: { evaluateQuietly: (...args: unknown[]) => mockEvaluateMilestones(...args) },
+}));
 jest.mock('../../../../services/MonetizationAccessService', () => ({
   getMonetizationAccess: jest.fn(async () => mockAccess),
 }));
@@ -68,6 +74,40 @@ beforeEach(() => {
 });
 
 describe('Chart v2 routes', () => {
+  it('completes an owned waypoint through v2 for an existing free-account Chart', async () => {
+    mockAccess.hasProAccess = false;
+    const completion = { course: { anchorId: 'a1' }, completedWaypoint: { id: 'w1', title: 'First' }, courseCompleted: false, replayed: false };
+    const chart = { id: 'c1', version: 3 };
+    mockCourseService.completeWaypoint.mockResolvedValue(completion);
+    mockCourseService.getCourse.mockResolvedValue(chart);
+    const response = await request(app()).post('/api/v2/charts/c1/waypoints/w1/complete')
+      .send({ idempotencyKey: key, expectedCourseVersion: 2 });
+    expect(response.status).toBe(200);
+    expect(mockCourseService.completeWaypoint).toHaveBeenCalledWith('db-user-1', 'c1', 'w1', { idempotencyKey: key, expectedCourseVersion: 2 });
+    expect(response.body.data).toEqual({ ...completion, chart });
+    expect(mockEvaluateMilestones).toHaveBeenCalledWith('db-user-1', 'a1', { kind: 'chart', sourceEntityId: 'c1', eventId: 'w1' });
+  });
+
+  it('validates waypoint completion and respects write shutdown', async () => {
+    const invalid = await request(app()).post('/api/v2/charts/c1/waypoints/w1/complete').send({ idempotencyKey: key });
+    expect(invalid.status).toBe(400);
+    mockFlags.write = false;
+    const disabled = await request(app()).post('/api/v2/charts/c1/waypoints/w1/complete').send({ idempotencyKey: key, expectedCourseVersion: 2 });
+    expect(disabled.status).toBe(403);
+    expect(mockCourseService.completeWaypoint).not.toHaveBeenCalled();
+  });
+
+  it.each([[404, 'COURSE_NOT_FOUND'], [409, 'COURSE_VERSION_CONFLICT']])('preserves canonical completion errors (%s)', async (status, code) => {
+    const { AppError } = jest.requireActual('../../../middleware/errorHandler');
+    mockCourseService.completeWaypoint.mockRejectedValueOnce(new AppError('Completion refused', status, code));
+    const response = await request(app()).post('/api/v2/charts/c1/waypoints/w1/complete')
+      .send({ idempotencyKey: key, expectedCourseVersion: 2 });
+    expect(response.status).toBe(status);
+    expect(response.body.error.code).toBe(code);
+    expect(mockCourseService.getCourse).not.toHaveBeenCalled();
+    expect(mockEvaluateMilestones).not.toHaveBeenCalled();
+  });
+
   it('reads the Chart for an Anchor', async () => {
     mockChartService.getChartForAnchor.mockResolvedValue({ chart: null });
     const response = await request(app()).get('/api/v2/anchors/a1/chart');
@@ -171,6 +211,14 @@ describe('Chart v2 routes', () => {
     expect(tooMany.status).toBe(400);
   });
 
+  it.each([3, 4, 5, 6, 7, 8, 12])('passes all %i reviewed waypoints through the API contract', async count => {
+    const waypoints = Array.from({ length: count }, (_, index) => ({ title: `State ${index + 1}` }));
+    mockChartService.createChart.mockResolvedValue({ id: 'c1', waypoints, waypointCount: count });
+    const response = await request(app()).post('/api/v2/anchors/a1/chart').send({ idempotencyKey: key, destinationText: 'A meaningful destination', waypoints });
+    expect(response.status).toBe(201);
+    expect(mockChartService.createChart.mock.calls[0][1].waypoints).toEqual(waypoints);
+  });
+
   it('completes a Move', async () => {
     mockChartService.completeMove.mockResolvedValue({ replayed: false });
     const response = await request(app()).post('/api/v2/charts/c1/moves/m1/complete');
@@ -233,35 +281,65 @@ describe('Chart v2 routes', () => {
   describe('Chart creation is Pro; viewing and working a Chart is not', () => {
     const route = [{ title: 'First waypoint' }];
 
-    it('refuses plan, draft revision and save for a free account, before any write', async () => {
+    it('allows Route Preview (plan and draft adjust) for free accounts, but refuses committing/saving the Chart', async () => {
       mockAccess.hasProAccess = false;
+      mockPlanner.generate.mockResolvedValue({ status: 'proposal', proposal: {} });
+      mockPlanner.adjust.mockResolvedValue({ status: 'proposal', proposal: {} });
+
       const plan = await request(app()).post('/api/v2/anchors/a1/chart/plan').send({ idempotencyKey: key });
       const adjust = await request(app())
         .post('/api/v2/anchors/a1/chart/plan/adjust')
         .send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', draft: { destination: 'Somewhere', waypoints: route } });
+      expect(plan.status).toBe(200);
+      expect(adjust.status).toBe(200);
+
+      mockPrisma.user.updateMany.mockClear();
       const create = await request(app())
         .post('/api/v2/anchors/a1/chart')
         .send({ idempotencyKey: key, destinationText: 'Somewhere', waypoints: route });
-      for (const response of [plan, adjust, create]) {
-        expect(response.status).toBe(403);
-        expect(response.body.error.code).toBe('CHART_PREMIUM_REQUIRED');
-      }
-      expect(mockPlanner.generate).not.toHaveBeenCalled();
-      expect(mockPlanner.adjust).not.toHaveBeenCalled();
+      expect(create.status).toBe(403);
+      expect(create.body.error.code).toBe('CHART_PREMIUM_REQUIRED');
       expect(mockChartService.createChart).not.toHaveBeenCalled();
       expect(mockPrisma.user.updateMany).not.toHaveBeenCalled();
     });
 
-    it('still lets a free account open a Chart, adjust a saved one and complete a Move', async () => {
+    it('rate-limits free accounts after 5 Route Preview calls per day', async () => {
+      mockAccess.hasProAccess = false;
+      mockPlanner.generate.mockResolvedValue({ status: 'proposal', proposal: {} });
+      // Earlier test in this suite already used 2 preview calls for the same default test user;
+      // keep calling until we hit 429 within 6 requests to confirm the 5/day cap is enforced.
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const res = await request(app())
+          .post('/api/v2/anchors/a1/chart/plan')
+          .send({ idempotencyKey: `free-rate-key-${i}-${Date.now()}` });
+        statuses.push(res.status);
+        if (res.status === 429) {
+          expect(res.body.error.code).toBe('CHART_FREE_DAILY_LIMIT');
+          break;
+        }
+      }
+      expect(statuses).toContain(429);
+    });
+
+    it('still lets a free account open a Chart and complete a Move after the daily cap', async () => {
       mockAccess.hasProAccess = false;
       mockChartService.getChartForAnchor.mockResolvedValue({ chart: null });
-      mockPlanner.adjust.mockResolvedValue({ status: 'proposal' });
       mockChartService.completeMove.mockResolvedValue({ id: 'c1' });
       expect((await request(app()).get('/api/v2/anchors/a1/chart')).status).toBe(200);
-      expect(
-        (await request(app()).post('/api/v2/anchors/a1/chart/plan/adjust').send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', courseId: 'c1' })).status
-      ).toBe(200);
       expect((await request(app()).post('/api/v2/charts/c1/moves/m1/complete')).status).toBe(200);
+    });
+
+    it('counts adjusting a saved Chart against the free daily cap', async () => {
+      // The cap was exhausted by the Route Preview test above for this same user.
+      mockAccess.hasProAccess = false;
+      mockPlanner.adjust.mockResolvedValue({ status: 'proposal' });
+      const res = await request(app())
+        .post('/api/v2/anchors/a1/chart/plan/adjust')
+        .send({ idempotencyKey: key, reason: 'TOO_MANY_STEPS', courseId: 'c1' });
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe('CHART_FREE_DAILY_LIMIT');
+      expect(mockPlanner.adjust).not.toHaveBeenCalled();
     });
   });
 });

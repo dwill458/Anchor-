@@ -100,7 +100,9 @@ describe('Chart intelligence progress interactions', () => {
     const detail = withTracking({ progressMode: 'completion', state, reachedAt, completionCriteria: 'The app is publicly available in the store.' });
     if (state === 'REACHED') { detail.currentWaypointId = 'w3'; detail.currentMoveId = 'm3'; detail.reachedCount = 2; }
     const screen = render(content(detail, chartActions(), true));
-    expect(screen.getByText(`${label} · The app is publicly available in the store.`)).toBeTruthy();
+    // The sheet no longer prints "Not reached · {criteria}" (the route list and card carry reached-when); a reached waypoint still says so.
+    if (state === 'CURRENT') expect(screen.queryByText(/Not reached/)).toBeNull();
+    else expect(screen.getByText(`${label} · The app is publicly available in the store.`)).toBeTruthy();
     expect(screen.queryByTestId('chart-waypoint-bar')).toBeNull();
     expect(screen.queryByText(/\d+%/)).toBeNull();
     expect(screen.queryByTestId('chart-update-progress-button')).toBeNull();
@@ -111,15 +113,15 @@ describe('Chart intelligence progress interactions', () => {
     const screen = render(content(course(), actions, true));
     fireEvent.press(screen.getByTestId('chart-edit-waypoint-button'));
     fireEvent.changeText(screen.getByLabelText('Waypoint title'), 'Reach the first 25 active users');
-    expect(screen.getByText('Cancel')).toBeTruthy();
-    fireEvent.press(screen.getByText('Save'));
+    expect(screen.getByTestId('chart-edit-waypoint-cancel')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-save'));
     await waitFor(() => expect(actions.editWaypoint).toHaveBeenCalledWith('w2', {
       title: 'Reach the first 25 active users', rationale: 'Growth becomes visible.',
     }));
     const modal = () => screen.UNSAFE_getAllByType(V2SheetModal).find(item => item.props.testID === 'chart-edit-waypoint-modal')!;
     expect(modal().props.visible).toBe(true);
     expect(screen.getByLabelText('Waypoint title').props.value).toBe('Reach the first 25 active users');
-    fireEvent.press(screen.getByText('Cancel'));
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-cancel'));
     await waitFor(() => expect(modal().props.visible).toBe(false));
   });
 
@@ -131,7 +133,7 @@ describe('Chart intelligence progress interactions', () => {
     fireEvent.changeText(screen.getByLabelText('Metric unit'), 'credit card debt');
     fireEvent.changeText(screen.getByLabelText('Metric baseline'), '1000');
     fireEvent.changeText(screen.getByLabelText('Metric target'), '0');
-    fireEvent.press(screen.getByText('Save'));
+    fireEvent.press(screen.getByTestId('chart-edit-waypoint-save'));
     await waitFor(() => expect(actions.editWaypoint).toHaveBeenCalledWith('w2', expect.objectContaining({
       progressMode: 'numeric', kind: 'METRIC', metricBaseline: 1000, metricTarget: 0, metricLabel: 'credit card debt',
     })));

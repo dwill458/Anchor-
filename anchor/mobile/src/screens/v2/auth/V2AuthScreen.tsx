@@ -10,9 +10,12 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type ScrollViewInstance,
   type TextInputInstance,
   TouchableOpacity,
   useWindowDimensions,
+  ScrollView,
+  StatusBar as RNStatusBar,
   View,
 } from 'react-native';
 import * as AppleAuthentication from 'expo-apple-authentication';
@@ -21,7 +24,6 @@ import Animated, {
   FadeIn,
   FadeInDown,
   FadeOut,
-  FadeOutUp,
   LinearTransition,
   useAnimatedStyle,
   useSharedValue,
@@ -29,8 +31,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { ArrowRight, ChevronLeft, Eye, EyeOff, LockKeyhole, Mail, UserRound } from 'lucide-react-native';
+import { StatusBar } from 'expo-status-bar';
+import { ArrowRight, ChevronLeft, Eye, EyeOff, LockKeyhole, Mail } from 'lucide-react-native';
 import { V2Screen } from '@/components/v2';
+import { BackupRecoverySubscreen } from '@/screens/settings/BackupRecoverySubscreen';
 import { AuthService } from '@/services/AuthService';
 import { ISOLATED_PREVIEW_AUTH_MESSAGE, isIsolatedSqlCipherPreview } from '@/config/isolatedPreview';
 import PostAuthFlowService from '@/services/PostAuthFlowService';
@@ -38,7 +42,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useFirstRunStore } from '@/stores/v2/firstRunStore';
 import { colors, spacing, typography, AnchorMotion } from '@/theme/v2';
 import type { User } from '@/types';
-import { GoogleIcon, AppleIcon } from './components/AuthSocialIcons';
+import { GoogleIcon } from './components/AuthSocialIcons';
 import { AuthEngravedLinework } from './components/AuthEngravedLinework';
 import { OnboardingAnalytics, type AuthContext, type AuthMode, type AuthMethod, type ValidationCode } from '@/services/v2/onboardingAnalytics';
 
@@ -85,16 +89,46 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
+  const [showRecovery, setShowRecovery] = useState(false);
   const signedInUser = useAuthStore((state) => state.user);
   const emailRef = useRef<TextInputInstance>(null);
   const passwordRef = useRef<TextInputInstance>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    const handleShow = (event?: { endCoordinates?: { height?: number } }) => {
+      setIsKeyboardVisible(true);
+      setKeyboardHeight(event?.endCoordinates?.height ?? 0);
+    };
+    const handleHide = () => {
+      setIsKeyboardVisible(false);
+      setKeyboardHeight(0);
+    };
+
+    const showSub = Keyboard.addListener('keyboardDidShow', handleShow);
+    const willShowSub = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillShow', handleShow)
+      : null;
+    const hideSub = Keyboard.addListener('keyboardDidHide', handleHide);
+    const willHideSub = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillHide', handleHide)
+      : null;
+
+    return () => {
+      showSub.remove();
+      willShowSub?.remove();
+      hideSub.remove();
+      willHideSub?.remove();
+    };
+  }, []);
 
   // Segment width: total width minus padding (20 * 2) minus container inner padding (3 * 2) divided by 2
   const segmentContainerWidth = width - 40;
@@ -176,7 +210,7 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
     }
     void complete(() => mode === 'signin'
       ? AuthService.signInWithEmail(email, password)
-      : AuthService.signUpWithEmail(email, password, name), 'email');
+      : AuthService.signUpWithEmail(email, password), 'email');
   };
 
   const sendReset = async () => {
@@ -235,6 +269,14 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
   };
 
   const isCompact = height < 750;
+  const topInset = Platform.OS === 'android'
+    ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0)
+    : insets.top;
+  const androidKeyboardPad = Platform.OS === 'android' && isKeyboardVisible ? keyboardHeight : 0;
+
+  if (showRecovery) {
+    return <BackupRecoverySubscreen onBack={() => setShowRecovery(false)} />;
+  }
 
   if (saveProgress && signedInUser) {
     return (
@@ -277,18 +319,31 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
 
   return (
     <View style={styles.root}>
+      <StatusBar style="dark" />
       <V2Screen
         scroll
+        scrollViewRef={scrollViewRef}
         keyboardAvoiding
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        edges={['top']}
-        contentContainerStyle={styles.scrollContent}
+        edges={[]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          isKeyboardVisible && styles.scrollContentKeyboard,
+          androidKeyboardPad > 0 && { paddingBottom: androidKeyboardPad + 24 },
+        ]}
         testID="v2-auth-screen"
       >
         {/* UPPER WORLD: Warm Paper Hero with Centered Brand & Landscape */}
-        <View style={styles.heroContainer}>
-          {/* Top Navigation Row: Back chevron & Contextual Auth label */}
+        <View
+          testID="v2-auth-hero"
+          style={[
+            styles.heroContainer,
+            { paddingTop: topInset + spacing[2] },
+            isKeyboardVisible && styles.heroContainerKeyboard,
+          ]}
+        >
+          {/* Top Navigation Row: Back chevron */}
           <View style={styles.topNavRow}>
             <Pressable
               onPress={onBack}
@@ -299,56 +354,52 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
             >
               <ChevronLeft size={24} color="#171717" strokeWidth={1.75} />
             </Pressable>
-
-            <Pressable
-              onPress={() => switchMode(mode === 'signin' ? 'create' : 'signin')}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel={mode === 'signin' ? 'Switch to Create account' : 'Switch to Sign in'}
-              style={styles.contextualNavButton}
-            >
-              <Text style={styles.contextualNavText}>
-                {mode === 'signin' ? 'CREATE ACCOUNT' : 'SIGN IN'}
-              </Text>
-            </Pressable>
           </View>
 
-          {/* Centered Brand Block */}
-          <Animated.View
-            entering={FadeInDown.duration(AnchorMotion.duration.expressive)}
-            style={[styles.brandBlock, isCompact && styles.brandBlockCompact]}
-          >
-            <Image
-              source={require('@/assets/home/anchor-brand-mark.png')}
-              resizeMode="contain"
-              style={[styles.brandMark, isCompact && styles.brandMarkCompact]}
-            />
-            <Text style={styles.wordmark}>ANCHOR</Text>
-            <Text style={styles.brandDescriptor}>VISUAL GOAL SETTING</Text>
+          {!isKeyboardVisible ? (
+            <>
+              {/* Centered Brand Block */}
+              <Animated.View
+                entering={FadeInDown.duration(AnchorMotion.duration.expressive)}
+                style={[styles.brandBlock, isCompact && styles.brandBlockCompact]}
+              >
+                <Image
+                  source={require('@/assets/home/anchor-brand-mark.png')}
+                  resizeMode="contain"
+                  style={[styles.brandMark, isCompact && styles.brandMarkCompact]}
+                />
+                <Text style={styles.wordmark}>ANCHOR</Text>
+                <Text style={styles.brandDescriptor}>VISUAL GOAL SETTING</Text>
 
-            <View style={styles.editorialDivider} />
+                <View style={styles.editorialDivider} />
 
-            <Text style={styles.editorialCopy}>
-              {saveProgress ? 'Your work now exists.\nCreate an account to save it.' : mode === 'signin'
-                ? 'Return to what matters.'
-                : 'A stronger tomorrow\nstarts with what you create today.'}
-            </Text>
-          </Animated.View>
+                <Text style={styles.editorialCopy}>
+                  {saveProgress ? 'Your work now exists.\nCreate an account to save it.' : mode === 'signin'
+                    ? 'Return to what matters.'
+                    : 'A stronger tomorrow\nstarts with what you create today.'}
+                </Text>
+              </Animated.View>
 
-          {/* Engraved Mountain Valley Landscape Transition */}
-          <View style={styles.landscapeWrapper} pointerEvents="none">
-            <Image
-              source={require('@/assets/images/auth-landscape-valley.png')}
-              resizeMode="cover"
-              style={[styles.landscapeImage, isCompact && styles.landscapeImageCompact]}
-            />
-          </View>
+              {/* Engraved Mountain Valley Landscape Transition */}
+              <View style={styles.landscapeWrapper} pointerEvents="none">
+                <Image
+                  source={require('@/assets/images/auth-landscape-valley.png')}
+                  resizeMode="cover"
+                  style={[styles.landscapeImage, isCompact && styles.landscapeImageCompact]}
+                />
+              </View>
+            </>
+          ) : null}
         </View>
 
         {/* LOWER WORLD: Deep Ink Auth Surface */}
         <Animated.View
           layout={LinearTransition.duration(AnchorMotion.duration.standard)}
-          style={[styles.inkRegion, { paddingBottom: Math.max(insets.bottom + 10, 20) }]}
+          style={[
+            styles.inkRegion,
+            isKeyboardVisible && styles.inkRegionKeyboard,
+            { paddingBottom: Math.max(insets.bottom + 10, 20) },
+          ]}
         >
           {/* Subtle Background Engraved Linework Watermark */}
           <AuthEngravedLinework width={width} height={150} />
@@ -369,25 +420,6 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
           </View>
 
           {/* Form Fields */}
-          {mode === 'create' ? (
-            <Animated.View
-              entering={FadeInDown.duration(200)}
-              exiting={FadeOutUp.duration(160)}
-              style={styles.fieldGroup}
-            >
-              <Field
-                icon={<UserRound size={18} color="rgba(244, 246, 250, 0.42)" strokeWidth={1.75} />}
-                label="Name (optional)"
-                value={name}
-                onChangeText={setName}
-                autoCapitalize="words"
-                autoComplete="name"
-                returnKeyType="next"
-                onSubmitEditing={() => emailRef.current?.focus()}
-              />
-            </Animated.View>
-          ) : null}
-
           <View style={styles.fieldGroup}>
             <Field
               ref={emailRef}
@@ -414,6 +446,11 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
               onChangeText={(value) => {
                 setPassword(value);
                 setError(null);
+              }}
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollTo({ y: isCompact ? 32 : 0, animated: true });
+                }, 120);
               }}
               secureTextEntry={!passwordVisible}
               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
@@ -527,21 +564,32 @@ export function V2AuthScreen({ initialMode = 'signin', saveProgress = false, onB
               <Text style={styles.socialButtonText}>Google</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Continue with Apple"
-              disabled={loading}
-              activeOpacity={0.75}
-              onPress={() => socialSignIn('apple')}
-              style={styles.socialButton}
-            >
-              <AppleIcon size={18} color="#FFFFFF" />
-              <Text style={styles.socialButtonText}>Apple</Text>
-            </TouchableOpacity>
+            {appleAvailable ? (
+              <AppleAuthentication.AppleAuthenticationButton
+                buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+                buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.WHITE}
+                cornerRadius={12}
+                style={styles.appleButton}
+                accessibilityLabel="Continue with Apple"
+                pointerEvents={loading ? 'none' : 'auto'}
+                onPress={() => socialSignIn('apple')}
+              />
+            ) : null}
           </View>
 
+          {mode === 'signin' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Restore from backup"
+              onPress={() => setShowRecovery(true)}
+              style={styles.restoreLinkButton}
+            >
+              <Text style={styles.restoreLinkText}>Restore from backup</Text>
+            </Pressable>
+          ) : null}
+
           {/* Quiet Legal Copy */}
-          <Text style={styles.legal}>
+          <Text style={[styles.legal, { paddingBottom: Math.max(insets.bottom, 12) }]}>
             By continuing, you agree to our{'\n'}
             <Text onPress={openTerms} style={styles.legalLink}>Terms</Text> and{' '}
             <Text onPress={openPrivacy} style={styles.legalLink}>Privacy Policy</Text>.
@@ -627,12 +675,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.canvas,
     overflow: 'hidden',
     position: 'relative',
-    paddingTop: spacing[2],
   },
   topNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-start',
     paddingHorizontal: 16,
     height: 44,
   },
@@ -641,17 +688,6 @@ const styles = StyleSheet.create({
     height: 44,
     justifyContent: 'center',
     alignItems: 'flex-start',
-  },
-  contextualNavButton: {
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-  },
-  contextualNavText: {
-    fontFamily: typography.utilitySemibold.fontFamily,
-    fontSize: 11,
-    letterSpacing: 1.5,
-    color: '#7A756D',
-    textTransform: 'uppercase',
   },
 
   brandBlock: {
@@ -716,6 +752,15 @@ const styles = StyleSheet.create({
   },
   landscapeImageCompact: {
     height: 118,
+  },
+  heroContainerKeyboard: {
+    paddingBottom: 6,
+  },
+  inkRegionKeyboard: {
+    marginTop: 0,
+  },
+  scrollContentKeyboard: {
+    paddingBottom: 32,
   },
 
   /* DARK AUTH PANEL */
@@ -903,6 +948,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
   },
+  appleButton: {
+    flex: 1,
+    height: 46,
+  },
   socialButton: {
     flex: 1,
     height: 46,
@@ -923,6 +972,19 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '600',
     color: '#F4F6FA',
+  },
+
+  restoreLinkButton: {
+    alignSelf: 'center',
+    marginTop: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  restoreLinkText: {
+    fontFamily: typography.utilityMedium.fontFamily,
+    fontSize: 13,
+    color: '#DFC08A',
+    textDecorationLine: 'underline',
   },
 
   /* LEGAL */

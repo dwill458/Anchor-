@@ -13,6 +13,13 @@ const mockPrisma = {
 };
 jest.mock('../../lib/prisma', () => ({ prisma: mockPrisma }));
 
+// External verified entitlement fixtures; persisted subscription flags never grant access.
+jest.mock('../RevenueCatEntitlementService', () => ({
+  getRevenueCatAccess: jest.fn(async (userId: string) => userId === 'account-pro' || userId === 'account-trial'
+    ? { isActive: true, isTrialPeriod: userId === 'account-trial', productIdentifier: 'verified-product', expiresAt: new Date(Date.now() + 86400000).toISOString() }
+    : { isActive: false, productIdentifier: null }),
+}));
+
 // Provider configuration is read through these resolvers. Driving them directly
 // keeps "the planner is unconfigured" independent of how the key reaches env.
 const plannerConfig: { apiKey: string | undefined } = { apiKey: 'test-planner-key' };
@@ -103,7 +110,7 @@ describe('ChartCapabilityService (Workstream G)', () => {
       expect(capabilities.plannerQuota.remaining).toBe(3);
     });
 
-    it('gives Pro accounts ten per rolling day', async () => {
+    it('gives Pro accounts ten per UTC day', async () => {
       const capabilities = await capabilitiesFor('pro');
       expect(capabilities.canGenerateChartPlan).toBe(true);
       expect(capabilities.plannerQuota.limit).toBe(10);

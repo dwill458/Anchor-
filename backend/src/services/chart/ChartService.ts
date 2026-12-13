@@ -1,7 +1,9 @@
+import type { MoveGuidance } from '../../types/chart';
 import { randomUUID } from 'crypto';
 import { CourseAnchorRole, CourseEventType, CourseStatus, Prisma } from '@prisma/client';
 import { AppError } from '../../api/middleware/errorHandler';
 import { prisma } from '../../lib/prisma';
+import { logger } from '../../utils/logger';
 import { courseEventService } from '../CourseEventService';
 import {
   MAX_COURSE_WAYPOINTS,
@@ -26,6 +28,56 @@ import {
 } from '../CourseService';
 import { isTerminal } from '../WaypointStateService';
 import type { CourseDetail, CourseSummary } from '../../types/chart';
+import {
+  EMPTY_PLAN_COLUMNS,
+  isCalendarDate,
+  isPlanTime,
+  normalizeCueText,
+  PLAN_CUE_MAX,
+  resolvePlanWrite,
+  type MovePlanInput,
+} from './movePlan';
+
+type StoredPlan = { cue?: unknown; date?: unknown; time?: unknown };
+
+/** A planner cue saved on a new Move: cleaned, at most 60 characters, otherwise none. */
+function plannerCue(value: string | null | undefined): string | null {
+  const cue = normalizeCueText(value);
+  return cue && cue.length <= PLAN_CUE_MAX ? cue : null;
+}
+
+/**
+ * A plan stored on a proposal, re-checked at apply time without a date window: the window was applied when the
+ * proposal was made (against the person's today), and a day passing since then must not drop it.
+ */
+function storedPlanColumns(plan: StoredPlan | null | undefined): {
+  planCue: string | null;
+  planDate: string | null;
+  planTime: string | null;
+} {
+  const cue = typeof plan?.cue === 'string' ? normalizeCueText(plan.cue) : null;
+  const date = typeof plan?.date === 'string' && isCalendarDate(plan.date) ? plan.date : null;
+  const time = date && typeof plan?.time === 'string' && isPlanTime(plan.time) ? plan.time : null;
+  return {
+    planCue: cue && cue.length <= PLAN_CUE_MAX ? cue : null,
+    planDate: date,
+    planTime: time,
+  };
+}
+
+type PlanMovesAction = {
+  type: 'PLAN_MOVES';
+  status: string;
+  waypointId: string | null;
+  plans?: Array<{ moveId: string } & StoredPlan>;
+  previous?: Array<{
+    moveId: string;
+    planCue: string | null;
+    planDate: string | null;
+    planTime: string | null;
+    planRemind: boolean;
+  }>;
+};
 
 type Tx = Prisma.TransactionClient;
 
@@ -42,7 +94,9 @@ export type RouteWaypointInput = {
   requirements?: Array<{ id: string; title: string; completed: boolean }>;
   completionCriteria?: string | null;
   /** AI-proposed concrete actions, kept as suggestions until accepted by the person. */
-  suggestedMoves?: Array<{ title: string; rationale?: string | null }>;
+  suggestedMoves?: Array<
+    MoveGuidance & { title: string; rationale?: string | null; cue?: string | null }
+  >;
 };
 
 export type ChartAnchorSummary = {
@@ -113,7 +167,8 @@ function metricInput(waypoint: RouteWaypointInput) {
     metricBaseline: waypoint.metricBaseline,
     metricTarget: waypoint.metricTarget,
     progressMode: waypoint.progressMode,
-    requirements: waypoint.requirements, completionCriteria: waypoint.completionCriteria,
+    requirements: waypoint.requirements,
+    completionCriteria: waypoint.completionCriteria,
   };
 }
 
@@ -143,6 +198,17 @@ async function nextMovePosition(tx: Tx, waypointId: string): Promise<number> {
   return (last?.position ?? 0) + 100;
 }
 
+function moveColumns(move?: (MoveGuidance & { rationale?: string | null }) | null) {
+  return {
+    rationale: cleanOptional(move?.whyItMatters ?? move?.rationale, 280),
+    doneWhen: move?.doneWhen,
+    isPrimary: move?.isPrimary,
+    estimatedMinutes: move?.estimatedMinutes,
+    assistMode: move?.assistMode,
+    assistStarterPrompt: move?.assistStarterPrompt,
+  };
+}
+
 export class ChartService {
   async getChartForAnchor(userId: string, anchorId: string): Promise<ChartForAnchor> {
     const anchor = await loadOwnedAnchor(prisma, userId, anchorId);
@@ -154,7 +220,10 @@ export class ChartService {
         OR: [
           { anchorId },
           // Pre-2.0 Courses reached their Anchor only through a DESTINATION link.
-          { anchorId: null, anchorLinks: { some: { anchorId, role: CourseAnchorRole.DESTINATION } } },
+          {
+            anchorId: null,
+            anchorLinks: { some: { anchorId, role: CourseAnchorRole.DESTINATION } },
+          },
         ],
       },
       orderBy: { updatedAt: 'desc' },
@@ -164,7 +233,9 @@ export class ChartService {
       courses.find(course => course.status === CourseStatus.ACTIVE) ??
       courses
         .filter(course => course.status === CourseStatus.COMPLETED)
-        .sort((left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0))[0] ??
+        .sort(
+          (left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0)
+        )[0] ??
       null;
 
     let chart: CourseDetail | null = null;
@@ -181,7 +252,9 @@ export class ChartService {
     }
     const historyIds = courses.filter(course => course.id !== live?.id).map(course => course.id);
     const history = historyIds.length
-      ? await Promise.all(historyIds.slice(0, 10).map(async id => toSummary(await findCourse(prisma, userId, id))))
+      ? await Promise.all(
+          historyIds.slice(0, 10).map(async id => toSummary(await findCourse(prisma, userId, id)))
+        )
       : [];
     return {
       anchor: {
@@ -214,7 +287,9 @@ export class ChartService {
       proposalId?: string | null;
       complexity?: string | null;
       waypoints: RouteWaypointInput[];
-      oneMove?: { title: string; rationale?: string | null } | null;
+      oneMove?:
+        | (MoveGuidance & { title: string; rationale?: string | null; cue?: string | null })
+        | null;
     }
   ): Promise<CourseDetail> {
     const destinationText = cleanTitle(input.destinationText, 140);
@@ -286,10 +361,12 @@ export class ChartService {
               ...waypointMetricCreateData(metricInput(waypoint)),
             },
           });
-          const firstMoveTitle = index === 0 ? cleanTitle(input.oneMove?.title ?? '', 120).toLowerCase() : '';
+          const firstMoveTitle =
+            index === 0 ? cleanTitle(input.oneMove?.title ?? '', 120).toLowerCase() : '';
           let movePosition = index === 0 && firstMoveTitle ? 200 : 100;
           const seenTitles = new Set<string>(firstMoveTitle ? [firstMoveTitle] : []);
           for (const move of waypoint.suggestedMoves ?? []) {
+            if (index === 0 && firstMoveTitle && move.isPrimary) continue;
             const title = cleanTitle(move.title, 120);
             if (!title || seenTitles.has(title.toLowerCase())) continue;
             seenTitles.add(title.toLowerCase());
@@ -299,10 +376,11 @@ export class ChartService {
                 courseId,
                 waypointId: id,
                 title,
-                rationale: cleanOptional(move.rationale, 280),
+                ...moveColumns(move),
                 source: 'AI',
-                status: 'SUGGESTED',
+                status: move.isPrimary ? 'ACTIVE' : 'SUGGESTED',
                 position: movePosition,
+                planCue: plannerCue(move.cue),
               },
             });
             movePosition += 100;
@@ -320,10 +398,11 @@ export class ChartService {
               courseId,
               waypointId: waypointIds[0],
               title: oneMoveTitle,
-              rationale: cleanOptional(input.oneMove?.rationale, 280),
+              ...moveColumns(input.oneMove),
               source: input.proposalId ? 'AI' : 'USER',
               status: 'ACTIVE',
               position: 100,
+              planCue: plannerCue(input.oneMove?.cue),
             },
           });
         }
@@ -372,7 +451,14 @@ export class ChartService {
             data: { status: 'ACCEPTED', acceptedAt: new Date(), courseId },
           });
         }
-        return projection(await findCourse(tx, userId, courseId));
+        const saved = projection(await findCourse(tx, userId, courseId));
+        logger.info('chart_saved_waypoint_counts', {
+          courseId,
+          reviewedCount: input.waypoints.length,
+          savedCount: saved.waypoints.length,
+          responseCount: saved.waypointCount,
+        });
+        return saved;
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -382,7 +468,8 @@ export class ChartService {
           where: { idempotencyKey: input.idempotencyKey },
           select: { id: true, userId: true },
         });
-        if (replay?.userId === userId) return projection(await findCourse(prisma, userId, replay.id));
+        if (replay?.userId === userId)
+          return projection(await findCourse(prisma, userId, replay.id));
         throw new AppError('This Anchor already has a Chart', 409, 'ACTIVE_COURSE_EXISTS');
       }
       throw error;
@@ -403,10 +490,14 @@ export class ChartService {
       status?: 'SUGGESTED' | 'ACTIVE';
       makeCurrent?: boolean;
       idempotencyKey: string;
+      /** Optional plan (cue, local date, local time, reminder). Validated before any write. */
+      plan?: MovePlanInput | null;
     }
   ): Promise<CourseDetail> {
     const title = cleanTitle(input.title, 120);
     if (!title) throw new AppError('A Move needs a title', 422, 'VALIDATION_ERROR');
+    const planColumns =
+      input.plan === undefined ? null : resolvePlanWrite(input.plan, EMPTY_PLAN_COLUMNS);
     return runSerializable(async tx => {
       const replay = await tx.move.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (replay) {
@@ -419,7 +510,11 @@ export class ChartService {
       assertCourseActive(row);
       const waypoint = assertWaypointBelongs(row, input.waypointId);
       if (isTerminal(waypoint)) {
-        throw new AppError('This waypoint is already behind you', 409, 'WAYPOINT_TRANSITION_INVALID');
+        throw new AppError(
+          'This waypoint is already behind you',
+          409,
+          'WAYPOINT_TRANSITION_INVALID'
+        );
       }
       const status = input.status ?? 'ACTIVE';
       const moveId = randomUUID();
@@ -435,6 +530,7 @@ export class ChartService {
           status,
           position: await nextMovePosition(tx, waypoint.id),
           idempotencyKey: input.idempotencyKey,
+          ...(planColumns ?? {}),
         },
       });
       const becomesCurrent =
@@ -444,6 +540,229 @@ export class ChartService {
       await tx.course.update({
         where: { id: courseId },
         data: { version: { increment: 1 }, ...(becomesCurrent ? { currentMoveId: moveId } : {}) },
+      });
+      return projection(await findCourse(tx, userId, courseId));
+    });
+  }
+
+  /** Atomically apply the server-stored proposal. The message id is its durable batch identity. */
+  async applyAskProposal(
+    userId: string,
+    courseId: string,
+    messageId: string
+  ): Promise<{ chart: CourseDetail; added: number; batchId: string }> {
+    return runSerializable(async tx => {
+      const message = await tx.chartMessage.findFirst({
+        where: { id: messageId, userId, role: 'ASSISTANT', conversation: { userId, courseId } },
+        select: { id: true, structured: true },
+      });
+      const structured = message?.structured as {
+        action?: {
+          type: string;
+          status: string;
+          waypointId: string | null;
+          moves: Array<
+            { title: string; rationale?: string | null; detail?: string | null } & StoredPlan
+          >;
+        };
+      } | null;
+      const action = structured?.action;
+      if (!message || !action) throw new AppError('Proposal not found', 404, 'PROPOSAL_NOT_FOUND');
+      if (action.type === 'PLAN_MOVES') {
+        return this.applyPlanMoves(
+          tx,
+          userId,
+          courseId,
+          message.id,
+          structured as { action: PlanMovesAction }
+        );
+      }
+      if (action.type !== 'ADD_MOVES' || !action.waypointId)
+        throw new AppError('Proposal unavailable', 409, 'PROPOSAL_UNAVAILABLE');
+      if (action.status === 'DISMISSED')
+        throw new AppError('Proposal was already dismissed', 409, 'SYNC_CONFLICT');
+      const row = await findCourse(tx, userId, courseId);
+      if (action.status === 'APPLIED')
+        return { chart: projection(row), added: action.moves.length, batchId: message.id };
+      assertCourseActive(row);
+      const waypoint = assertWaypointBelongs(row, action.waypointId);
+      if (isTerminal(waypoint) || waypoint.id !== row.currentWaypointId)
+        throw new AppError('That waypoint is already behind you', 409, 'PROPOSAL_STALE');
+      if (
+        !Array.isArray(action.moves) ||
+        action.moves.length < 1 ||
+        action.moves.length > 5 ||
+        action.moves.some(move => !cleanTitle(move.title, 120))
+      )
+        throw new AppError('Nothing to apply', 409, 'PROPOSAL_UNAVAILABLE');
+      const existing = row.moves.filter(
+        move => move.waypointId === waypoint.id && move.status === 'ACTIVE'
+      );
+      // Older single-move proposals retain their original append and current-move behavior.
+      const legacySingle = action.moves.length === 1 && action.moves[0].detail === undefined;
+      const start = legacySingle
+        ? await nextMovePosition(tx, waypoint.id)
+        : Math.min(0, ...existing.map(move => move.position)) - action.moves.length * 100;
+      const ids = action.moves.map(() => randomUUID());
+      for (const [index, move] of action.moves.entries()) {
+        await tx.move.create({
+          data: {
+            id: ids[index],
+            userId,
+            courseId,
+            waypointId: waypoint.id,
+            title: cleanTitle(move.title, 120),
+            rationale: cleanOptional(move.detail ?? move.rationale, 280),
+            source: 'AI',
+            status: 'ACTIVE',
+            position: start + index * 100,
+            batchId: message.id,
+            idempotencyKey: `ask-move:${message.id}:${index}`,
+            // The reminder is device-local and the person turns it on: Ask never sets planRemind.
+            ...storedPlanColumns(move),
+            planRemind: false,
+          },
+        });
+      }
+      await tx.course.update({
+        where: { id: courseId },
+        data: {
+          ...(!legacySingle || !row.currentMoveId ? { currentMoveId: ids[0] } : {}),
+          version: { increment: 1 },
+        },
+      });
+      await tx.chartMessage.update({
+        where: { id: message.id },
+        data: {
+          structured: {
+            ...structured,
+            action: { ...action, status: 'APPLIED' },
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return {
+        chart: projection(await findCourse(tx, userId, courseId)),
+        added: ids.length,
+        batchId: message.id,
+      };
+    });
+  }
+
+  /**
+   * PLAN_MOVES: writes the proposed plans onto existing moves in the caller's serializable transaction. Every move
+   * must still be ACTIVE on the current waypoint, otherwise the whole proposal is stale. Each move's previous plan
+   * is stored on the message so undo restores it exactly. A move keeps its reminder setting unless the new plan
+   * has no time.
+   */
+  private async applyPlanMoves(
+    tx: Tx,
+    userId: string,
+    courseId: string,
+    messageId: string,
+    structured: { action: PlanMovesAction }
+  ): Promise<{ chart: CourseDetail; added: number; batchId: string }> {
+    const action = structured.action;
+    if (action.status === 'DISMISSED')
+      throw new AppError('Proposal was already dismissed', 409, 'SYNC_CONFLICT');
+    const row = await findCourse(tx, userId, courseId);
+    if (action.status === 'APPLIED')
+      return { chart: projection(row), added: 0, batchId: messageId };
+    assertCourseActive(row);
+    const plans = Array.isArray(action.plans) ? action.plans.slice(0, 3) : [];
+    if (!plans.length) throw new AppError('Nothing to apply', 409, 'PROPOSAL_UNAVAILABLE');
+    const previous: NonNullable<PlanMovesAction['previous']> = [];
+    const writes: Array<{
+      id: string;
+      data: ReturnType<typeof storedPlanColumns> & { planRemind: boolean };
+    }> = [];
+    for (const plan of plans) {
+      const move = row.moves.find(item => item.id === plan.moveId);
+      if (!move || move.status !== 'ACTIVE' || move.waypointId !== row.currentWaypointId)
+        throw new AppError('That move has changed since this was suggested', 409, 'PROPOSAL_STALE');
+      previous.push({
+        moveId: move.id,
+        planCue: move.planCue,
+        planDate: move.planDate,
+        planTime: move.planTime,
+        planRemind: move.planRemind,
+      });
+      const columns = storedPlanColumns(plan);
+      writes.push({
+        id: move.id,
+        data: { ...columns, planRemind: columns.planTime ? move.planRemind : false },
+      });
+    }
+    for (const write of writes) await tx.move.update({ where: { id: write.id }, data: write.data });
+    await tx.course.update({ where: { id: courseId }, data: { version: { increment: 1 } } });
+    await tx.chartMessage.update({
+      where: { id: messageId },
+      data: {
+        structured: {
+          ...structured,
+          action: { ...action, status: 'APPLIED', previous },
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return {
+      chart: projection(await findCourse(tx, userId, courseId)),
+      added: 0,
+      batchId: messageId,
+    };
+  }
+
+  /** Remove only incomplete moves from an owned proposal batch; a PLAN_MOVES undo restores the plans it replaced. */
+  async undoAskProposal(userId: string, courseId: string, batchId: string): Promise<CourseDetail> {
+    return runSerializable(async tx => {
+      const message = await tx.chartMessage.findFirst({
+        where: { id: batchId, userId, role: 'ASSISTANT', conversation: { userId, courseId } },
+        select: { structured: true },
+      });
+      const action = (message?.structured as { action?: { type: string; status: string } } | null)
+        ?.action;
+      if (message && action?.type === 'PLAN_MOVES' && action.status === 'APPLIED') {
+        const structured = message.structured as unknown as { action: PlanMovesAction };
+        const row = await findCourse(tx, userId, courseId);
+        assertCourseActive(row);
+        for (const before of structured.action.previous ?? []) {
+          const move = row.moves.find(item => item.id === before.moveId);
+          if (!move) continue;
+          await tx.move.update({
+            where: { id: move.id },
+            data: {
+              planCue: before.planCue,
+              planDate: before.planDate,
+              planTime: before.planTime,
+              planRemind: before.planRemind,
+            },
+          });
+        }
+        // Status stays APPLIED, as an ADD_MOVES undo does; restoring `previous` again is a no-op.
+        await tx.course.update({ where: { id: courseId }, data: { version: { increment: 1 } } });
+        return projection(await findCourse(tx, userId, courseId));
+      }
+      if (!message || action?.type !== 'ADD_MOVES' || action.status !== 'APPLIED')
+        throw new AppError('Proposal not found', 404, 'PROPOSAL_NOT_FOUND');
+      const row = await findCourse(tx, userId, courseId);
+      assertCourseActive(row);
+      const removed = row.moves.filter(
+        move => move.batchId === batchId && move.status !== 'COMPLETED'
+      );
+      if (!removed.length) return projection(row);
+      const removedIds = new Set(removed.map(move => move.id));
+      const next = removedIds.has(row.currentMoveId ?? '')
+        ? selectNextActiveMove(
+            row.moves.filter(move => !removedIds.has(move.id)),
+            row.currentWaypointId
+          )
+        : undefined;
+      if (next !== undefined)
+        await tx.course.update({
+          where: { id: courseId },
+          data: { currentMoveId: next?.id ?? null, version: { increment: 1 } },
+        });
+      else await tx.course.update({ where: { id: courseId }, data: { version: { increment: 1 } } });
+      await tx.move.deleteMany({
+        where: { userId, courseId, batchId, status: { not: 'COMPLETED' } },
       });
       return projection(await findCourse(tx, userId, courseId));
     });
@@ -461,7 +780,11 @@ export class ChartService {
       assertCourseActive(row);
       const waypoint = assertWaypointBelongs(row, waypointId);
       if (isTerminal(waypoint)) {
-        throw new AppError('This waypoint is already behind you', 409, 'WAYPOINT_TRANSITION_INVALID');
+        throw new AppError(
+          'This waypoint is already behind you',
+          409,
+          'WAYPOINT_TRANSITION_INVALID'
+        );
       }
       const now = new Date();
       await tx.move.updateMany({
@@ -493,13 +816,39 @@ export class ChartService {
     userId: string,
     courseId: string,
     moveId: string,
-    input: { title?: string; rationale?: string | null; accept?: boolean; makeCurrent?: boolean }
+    input: {
+      title?: string;
+      rationale?: string | null;
+      accept?: boolean;
+      makeCurrent?: boolean;
+      /** `null` clears the plan; omitted fields inside it keep their current value. */
+      plan?: MovePlanInput | null;
+    }
   ): Promise<CourseDetail> {
     return runSerializable(async tx => {
       const row = await findCourse(tx, userId, courseId);
       assertCourseActive(row);
       const move = row.moves.find(item => item.id === moveId);
       if (!move) throw new AppError('Move not found', 404, 'MOVE_NOT_FOUND');
+      if (input.plan !== undefined && move.status !== 'SUGGESTED' && move.status !== 'ACTIVE') {
+        throw new AppError('Only open Moves can be planned', 409, 'MOVE_NOT_PLANNABLE');
+      }
+      const planColumns =
+        input.plan === undefined
+          ? null
+          : resolvePlanWrite(input.plan, {
+              planCue: move.planCue,
+              planDate: move.planDate,
+              planTime: move.planTime,
+              planRemind: move.planRemind,
+            });
+      // A plan-only write never moves the One Move, its position or its status.
+      const planOnly =
+        planColumns !== null &&
+        input.title === undefined &&
+        input.rationale === undefined &&
+        !input.accept &&
+        !input.makeCurrent;
       if (move.status === 'COMPLETED' || move.status === 'DISMISSED') {
         throw new AppError('This Move can no longer be changed', 409, 'MOVE_TRANSITION_INVALID');
       }
@@ -510,13 +859,19 @@ export class ChartService {
         where: { id: moveId },
         data: {
           ...(title !== undefined ? { title } : {}),
-          ...(input.rationale !== undefined ? { rationale: cleanOptional(input.rationale, 280) } : {}),
+          ...(input.rationale !== undefined
+            ? { rationale: cleanOptional(input.rationale, 280) }
+            : {}),
+          ...(planColumns ?? {}),
           status,
         },
       });
       const onCurrentWaypoint = move.waypointId === row.currentWaypointId;
       const becomesCurrent =
-        status === 'ACTIVE' && onCurrentWaypoint && (input.makeCurrent || !row.currentMoveId);
+        !planOnly &&
+        status === 'ACTIVE' &&
+        onCurrentWaypoint &&
+        (input.makeCurrent || !row.currentMoveId);
       await tx.course.update({
         where: { id: courseId },
         data: { version: { increment: 1 }, ...(becomesCurrent ? { currentMoveId: moveId } : {}) },
@@ -532,13 +887,22 @@ export class ChartService {
       const move = row.moves.find(item => item.id === moveId);
       if (!move) throw new AppError('Move not found', 404, 'MOVE_NOT_FOUND');
       if (move.status === 'COMPLETED') {
-        throw new AppError('Completed Moves are part of your history', 409, 'MOVE_TRANSITION_INVALID');
+        throw new AppError(
+          'Completed Moves are part of your history',
+          409,
+          'MOVE_TRANSITION_INVALID'
+        );
       }
       if (move.status !== 'DISMISSED') {
-        await tx.move.update({ where: { id: moveId }, data: { status: 'DISMISSED', dismissedAt: new Date() } });
+        await tx.move.update({
+          where: { id: moveId },
+          data: { status: 'DISMISSED', dismissedAt: new Date() },
+        });
       }
       const replacement =
-        row.currentMoveId === moveId ? selectNextActiveMove(row.moves, row.currentWaypointId, moveId) : undefined;
+        row.currentMoveId === moveId
+          ? selectNextActiveMove(row.moves, row.currentWaypointId, moveId)
+          : undefined;
       await tx.course.update({
         where: { id: courseId },
         data: {
@@ -555,7 +919,11 @@ export class ChartService {
    * the current Chart without new events, so double taps cannot duplicate
    * Progress evidence. Never completes the waypoint.
    */
-  async completeMove(userId: string, courseId: string, moveId: string): Promise<MoveCompletionResult> {
+  async completeMove(
+    userId: string,
+    courseId: string,
+    moveId: string
+  ): Promise<MoveCompletionResult> {
     return runSerializable(async tx => {
       const row = await findCourse(tx, userId, courseId);
       const move = row.moves.find(item => item.id === moveId);
@@ -573,9 +941,14 @@ export class ChartService {
         throw new AppError('This Move was removed', 409, 'MOVE_TRANSITION_INVALID');
       }
       const now = new Date();
-      await tx.move.update({ where: { id: moveId }, data: { status: 'COMPLETED', completedAt: now } });
+      await tx.move.update({
+        where: { id: moveId },
+        data: { status: 'COMPLETED', completedAt: now },
+      });
       const wasCurrent = row.currentMoveId === moveId;
-      const nextMove = wasCurrent ? selectNextActiveMove(row.moves, row.currentWaypointId, moveId) : null;
+      const nextMove = wasCurrent
+        ? selectNextActiveMove(row.moves, row.currentWaypointId, moveId)
+        : null;
       await tx.course.update({
         where: { id: courseId },
         data: {
@@ -602,7 +975,12 @@ export class ChartService {
         courseEventId: event.id,
         courseId,
         occurredAt: now,
-        metadata: { courseId, moveId, moveTitle: move.title.slice(0, 120), waypointId: move.waypointId },
+        metadata: {
+          courseId,
+          moveId,
+          moveTitle: move.title.slice(0, 120),
+          waypointId: move.waypointId,
+        },
       });
       return {
         chart: projection(await findCourse(tx, userId, courseId)),
@@ -619,9 +997,18 @@ export class ChartService {
     userId: string,
     courseId: string,
     waypointId: string,
-    input: { expectedCourseVersion: number; metricCurrent?: number | null; requirementId?: string; completed?: boolean }
+    input: {
+      expectedCourseVersion: number;
+      metricCurrent?: number | null;
+      requirementId?: string;
+      completed?: boolean;
+    }
   ): Promise<CourseDetail> {
-    if (input.metricCurrent !== undefined && input.metricCurrent !== null && !(Number.isFinite(input.metricCurrent) && Math.abs(input.metricCurrent) <= 1e12)) {
+    if (
+      input.metricCurrent !== undefined &&
+      input.metricCurrent !== null &&
+      !(Number.isFinite(input.metricCurrent) && Math.abs(input.metricCurrent) <= 1e12)
+    ) {
       throw new AppError('Progress must be a finite number', 422, 'VALIDATION_ERROR');
     }
     return runSerializable(async tx => {
@@ -630,20 +1017,46 @@ export class ChartService {
       assertCourseActive(row);
       const waypoint = assertWaypointBelongs(row, waypointId);
       if (isTerminal(waypoint)) {
-        throw new AppError('This waypoint is already behind you', 409, 'WAYPOINT_TRANSITION_INVALID');
+        throw new AppError(
+          'This waypoint is already behind you',
+          409,
+          'WAYPOINT_TRANSITION_INVALID'
+        );
       }
       if (input.requirementId !== undefined) {
-        const requirements = Array.isArray(waypoint.requirements) ? waypoint.requirements as unknown as Array<{ id: string; title: string; completed: boolean }> : [];
-        if (waypoint.progressMode !== 'checklist' || !requirements.some(r => r.id === input.requirementId) || input.completed === undefined) throw new AppError('Checklist item not found', 422, 'VALIDATION_ERROR');
-        await tx.waypoint.update({ where: { id: waypointId }, data: { requirements: requirements.map(r => r.id === input.requirementId ? { ...r, completed: input.completed! } : r) } });
+        const requirements = Array.isArray(waypoint.requirements)
+          ? (waypoint.requirements as unknown as Array<{
+              id: string;
+              title: string;
+              completed: boolean;
+            }>)
+          : [];
+        if (
+          waypoint.progressMode !== 'checklist' ||
+          !requirements.some(r => r.id === input.requirementId) ||
+          input.completed === undefined
+        )
+          throw new AppError('Checklist item not found', 422, 'VALIDATION_ERROR');
+        await tx.waypoint.update({
+          where: { id: waypointId },
+          data: {
+            requirements: requirements.map(r =>
+              r.id === input.requirementId ? { ...r, completed: input.completed! } : r
+            ),
+          },
+        });
         await tx.course.update({ where: { id: courseId }, data: { version: { increment: 1 } } });
         return projection(await findCourse(tx, userId, courseId));
       }
-      if (input.metricCurrent === undefined) throw new AppError('Progress value required', 422, 'VALIDATION_ERROR');
+      if (input.metricCurrent === undefined)
+        throw new AppError('Progress value required', 422, 'VALIDATION_ERROR');
       if (waypoint.metricTarget === null) {
         throw new AppError('This waypoint has no measure', 422, 'VALIDATION_ERROR');
       }
-      await tx.waypoint.update({ where: { id: waypointId }, data: { metricCurrent: input.metricCurrent } });
+      await tx.waypoint.update({
+        where: { id: waypointId },
+        data: { metricCurrent: input.metricCurrent },
+      });
       await tx.course.update({ where: { id: courseId }, data: { version: { increment: 1 } } });
       return projection(await findCourse(tx, userId, courseId));
     });
@@ -667,7 +1080,7 @@ export class ChartService {
       adjustmentReason?: string | null;
       confirmRewrite?: boolean;
       routeScope?: 'DESTINATION' | 'NEXT_STRETCH';
-      oneMove?: { title: string; rationale?: string | null } | null;
+      oneMove?: (MoveGuidance & { title: string; rationale?: string | null }) | null;
     }
   ): Promise<CourseDetail> {
     const adjustedKey = eventKey('route-adjusted', input.idempotencyKey);
@@ -681,50 +1094,108 @@ export class ChartService {
       }
       const row = await findCourse(tx, userId, courseId);
       assertExpectedVersion(row, input.expectedCourseVersion);
-      const extendingStretch = !row.deletedAt && row.status === 'COMPLETED' && row.routeScope === 'NEXT_STRETCH';
-      if (!extendingStretch) { assertCourseWritable(row); assertCourseActive(row); }
+      const extendingStretch =
+        !row.deletedAt && row.status === 'COMPLETED' && row.routeScope === 'NEXT_STRETCH';
+      if (!extendingStretch) {
+        assertCourseWritable(row);
+        assertCourseActive(row);
+      }
       ensureNoCorruption(row);
       if (input.proposalId) {
-        const proposal = await tx.aIPlanProposal.findFirst({ where: { id: input.proposalId, userId, courseId, status: 'PENDING' } });
-        if (!proposal || proposal.expiresAt <= new Date()) throw new AppError('Proposal is unavailable', 409, 'PROPOSAL_UNAVAILABLE');
-        if (proposal.baseCourseVersion !== row.version) throw new AppError('Route changed since review', 409, 'COURSE_VERSION_CONFLICT');
+        const proposal = await tx.aIPlanProposal.findFirst({
+          where: { id: input.proposalId, userId, courseId, status: 'PENDING' },
+        });
+        if (!proposal || proposal.expiresAt <= new Date())
+          throw new AppError('Proposal is unavailable', 409, 'PROPOSAL_UNAVAILABLE');
+        if (proposal.baseCourseVersion !== row.version)
+          throw new AppError('Route changed since review', 409, 'COURSE_VERSION_CONFLICT');
       }
 
       const reached = row.waypoints.filter(waypoint => waypoint.reachedAt);
       const ahead = row.waypoints.filter(waypoint => !isTerminal(waypoint));
       validateRoute(input.waypoints, 1);
-      if (!extendingStretch && reached.filter(w => w.position >= (row.routeStartPosition ?? 0)).length + input.waypoints.length > MAX_COURSE_WAYPOINTS) {
+      if (
+        !extendingStretch &&
+        reached.filter(w => w.position >= (row.routeStartPosition ?? 0)).length +
+          input.waypoints.length >
+          MAX_COURSE_WAYPOINTS
+      ) {
         throw new AppError(
           `A route may contain at most ${MAX_COURSE_WAYPOINTS} waypoints`,
           400,
           'VALIDATION_ERROR'
         );
       }
-      const keptIds = new Set(input.waypoints.map(waypoint => waypoint.id).filter(Boolean) as string[]);
+      const keptIds = new Set(
+        input.waypoints.map(waypoint => waypoint.id).filter(Boolean) as string[]
+      );
       for (const id of keptIds) {
         const existing = row.waypoints.find(waypoint => waypoint.id === id);
         if (!existing) throw new AppError('Waypoint not found', 404, 'WAYPOINT_NOT_FOUND');
         const candidate = input.waypoints.find(w => w.id === id)!;
         const recorded = existing.metricCurrent !== null && existing.metricCurrent !== undefined;
-        const checked = Array.isArray(existing.requirements) && existing.requirements.some(r => typeof r === 'object' && r && 'completed' in r && r.completed === true);
-        if ((recorded && ((candidate.metricTarget !== undefined && candidate.metricTarget !== existing.metricTarget) || (candidate.metricBaseline !== undefined && candidate.metricBaseline !== existing.metricBaseline) || (candidate.metricLabel !== undefined && candidate.metricLabel !== existing.metricLabel) || (candidate.progressMode !== undefined && candidate.progressMode !== existing.progressMode))) || (checked && candidate.requirements !== undefined && JSON.stringify(candidate.requirements) !== JSON.stringify(existing.requirements))) {
-          throw new AppError('Recorded progress must stay attached to its original measure. Replace this waypoint to keep it in history.', 409, 'ROUTE_PROGRESS_CONFLICT');
+        const checked =
+          Array.isArray(existing.requirements) &&
+          existing.requirements.some(
+            r => typeof r === 'object' && r && 'completed' in r && r.completed === true
+          );
+        if (
+          (recorded &&
+            ((candidate.metricTarget !== undefined &&
+              candidate.metricTarget !== existing.metricTarget) ||
+              (candidate.metricBaseline !== undefined &&
+                candidate.metricBaseline !== existing.metricBaseline) ||
+              (candidate.metricLabel !== undefined &&
+                candidate.metricLabel !== existing.metricLabel) ||
+              (candidate.progressMode !== undefined &&
+                candidate.progressMode !== existing.progressMode))) ||
+          (checked &&
+            candidate.requirements !== undefined &&
+            JSON.stringify(candidate.requirements) !== JSON.stringify(existing.requirements))
+        ) {
+          throw new AppError(
+            'Recorded progress must stay attached to its original measure. Replace this waypoint to keep it in history.',
+            409,
+            'ROUTE_PROGRESS_CONFLICT'
+          );
         }
         if (isTerminal(existing)) {
-          throw new AppError('Reached waypoints are part of your history', 409, 'WAYPOINT_TRANSITION_INVALID');
+          throw new AppError(
+            'Reached waypoints are part of your history',
+            409,
+            'WAYPOINT_TRANSITION_INVALID'
+          );
         }
       }
       const removed = ahead.filter(waypoint => !keptIds.has(waypoint.id));
       const removesCurrent = removed.some(waypoint => waypoint.id === row.currentWaypointId);
-      const removesWorkedWaypoint = removed.some(waypoint =>
-        (waypoint.metricCurrent !== null && waypoint.metricCurrent !== undefined) || (Array.isArray(waypoint.requirements) && waypoint.requirements.some(r => typeof r === 'object' && r && 'completed' in r && r.completed === true)) || row.moves.some(move => move.waypointId === waypoint.id && move.status === 'COMPLETED')
+      const removesWorkedWaypoint = removed.some(
+        waypoint =>
+          (waypoint.metricCurrent !== null && waypoint.metricCurrent !== undefined) ||
+          (Array.isArray(waypoint.requirements) &&
+            waypoint.requirements.some(
+              r => typeof r === 'object' && r && 'completed' in r && r.completed === true
+            )) ||
+          row.moves.some(move => move.waypointId === waypoint.id && move.status === 'COMPLETED')
       );
       if ((removesCurrent || removesWorkedWaypoint) && !input.confirmRewrite) {
+        const hasProgress = (waypoint: (typeof removed)[number]) =>
+          waypoint.id === row.currentWaypointId ||
+          (waypoint.metricCurrent !== null && waypoint.metricCurrent !== undefined) ||
+          (Array.isArray(waypoint.requirements) &&
+            waypoint.requirements.some(
+              r => typeof r === 'object' && r && 'completed' in r && r.completed === true
+            )) ||
+          row.moves.some(move => move.waypointId === waypoint.id && move.status === 'COMPLETED');
         throw new AppError(
           'This change removes a waypoint you have already worked on',
           409,
           'ROUTE_REWRITE_CONFIRMATION_REQUIRED',
-          { removesCurrent, removesWorkedWaypoint }
+          {
+            removesCurrent,
+            removesWorkedWaypoint,
+            affectedTitles: removed.filter(hasProgress).map(waypoint => waypoint.title),
+          }
         );
       }
 
@@ -751,7 +1222,9 @@ export class ChartService {
       // Two-phase positions keep (courseId, position) unique while reordering.
       const terminalMax = Math.max(
         0,
-        ...row.waypoints.filter(waypoint => isTerminal(waypoint)).map(waypoint => waypoint.position),
+        ...row.waypoints
+          .filter(waypoint => isTerminal(waypoint))
+          .map(waypoint => waypoint.position),
         ...removed.map(waypoint => waypoint.position)
       );
       const orderedIds: string[] = [];
@@ -773,12 +1246,26 @@ export class ChartService {
               data: { status: 'DISMISSED', dismissedAt: now },
             });
             let movePosition = await nextMovePosition(tx, waypoint.id);
-            const seenTitles = new Set<string>(row.moves
-              .filter(move => move.waypointId === waypoint.id && (move.status === 'ACTIVE' || move.status === 'COMPLETED'))
-              .map(move => move.title.toLowerCase()));
+            const seenTitles = new Set<string>(
+              row.moves
+                .filter(
+                  move =>
+                    move.waypointId === waypoint.id &&
+                    (move.status === 'ACTIVE' || move.status === 'COMPLETED')
+                )
+                .map(move => move.title.toLowerCase())
+            );
+            const retainedPrimary = row.moves.find(
+              item =>
+                item.waypointId === waypoint.id &&
+                item.isPrimary &&
+                (item.status === 'ACTIVE' || item.status === 'COMPLETED')
+            );
             for (const move of generatedMoves) {
               const title = cleanTitle(move.title, 120);
               if (!title || seenTitles.has(title.toLowerCase())) continue;
+              // Keep work already committed on a retained waypoint. Never create two required moves.
+              const primary = move.isPrimary && !retainedPrimary;
               seenTitles.add(title.toLowerCase());
               await tx.move.create({
                 data: {
@@ -786,10 +1273,12 @@ export class ChartService {
                   courseId,
                   waypointId: waypoint.id,
                   title,
-                  rationale: cleanOptional(move.rationale, 280),
+                  ...moveColumns(move),
+                  isPrimary: primary,
                   source: 'AI',
-                  status: 'SUGGESTED',
+                  status: primary ? 'ACTIVE' : 'SUGGESTED',
                   position: movePosition,
+                  planCue: plannerCue(move.cue),
                 },
               });
               movePosition += 100;
@@ -822,10 +1311,11 @@ export class ChartService {
                 courseId,
                 waypointId: id,
                 title,
-                rationale: cleanOptional(move.rationale, 280),
+                ...moveColumns(move),
                 source: 'AI',
-                status: 'SUGGESTED',
+                status: move.isPrimary ? 'ACTIVE' : 'SUGGESTED',
                 position: movePosition,
+                planCue: plannerCue(move.cue),
               },
             });
             movePosition += 100;
@@ -844,13 +1334,19 @@ export class ChartService {
         }
       }
       for (const [index, id] of orderedIds.entries()) {
-        await tx.waypoint.update({ where: { id }, data: { position: terminalMax + (index + 1) * 100 } });
+        await tx.waypoint.update({
+          where: { id },
+          data: { position: terminalMax + (index + 1) * 100 },
+        });
       }
 
       // The first waypoint ahead is current. If it changed, the One Move follows it.
       const nextCurrentId = orderedIds[0];
       const currentMoveStillValid = row.moves.some(
-        move => move.id === row.currentMoveId && move.waypointId === nextCurrentId && move.status === 'ACTIVE'
+        move =>
+          move.id === row.currentMoveId &&
+          move.waypointId === nextCurrentId &&
+          move.status === 'ACTIVE'
       );
       const refreshedMoves = await tx.move.findMany({ where: { courseId } });
       const nextMove = currentMoveStillValid
@@ -859,7 +1355,19 @@ export class ChartService {
       let revisedMoveId: string | null = null;
       if (input.oneMove && !nextMove) {
         revisedMoveId = randomUUID();
-        await tx.move.create({ data: { id: revisedMoveId, userId, courseId, waypointId: nextCurrentId, title: cleanTitle(input.oneMove.title, 120), rationale: cleanOptional(input.oneMove.rationale, 280), source: 'AI', status: 'ACTIVE', position: await nextMovePosition(tx, nextCurrentId) } });
+        await tx.move.create({
+          data: {
+            id: revisedMoveId,
+            userId,
+            courseId,
+            waypointId: nextCurrentId,
+            title: cleanTitle(input.oneMove.title, 120),
+            ...moveColumns(input.oneMove),
+            source: 'AI',
+            status: 'ACTIVE',
+            position: await nextMovePosition(tx, nextCurrentId),
+          },
+        });
       }
       const destinationText = input.destinationText ? cleanTitle(input.destinationText, 140) : null;
       await tx.course.update({
@@ -867,9 +1375,17 @@ export class ChartService {
         data: {
           currentWaypointId: nextCurrentId,
           currentMoveId: nextMove?.id ?? revisedMoveId,
-          ...(extendingStretch ? { status: CourseStatus.ACTIVE, completedAt: null, routeStartPosition: terminalMax + 100 } : {}),
+          ...(extendingStretch
+            ? {
+                status: CourseStatus.ACTIVE,
+                completedAt: null,
+                routeStartPosition: terminalMax + 100,
+              }
+            : {}),
           ...(input.routeScope ? { routeScope: input.routeScope } : {}),
-          ...(destinationText && destinationText !== row.destinationText ? { destinationText } : {}),
+          ...(destinationText && destinationText !== row.destinationText
+            ? { destinationText }
+            : {}),
           version: { increment: 1 },
         },
       });
@@ -892,7 +1408,9 @@ export class ChartService {
         sourceEntityId: courseId,
         snapshot: {
           waypointCount: reached.length + orderedIds.length,
-          ...(input.adjustmentReason ? { adjustmentReason: input.adjustmentReason.slice(0, 32) } : {}),
+          ...(input.adjustmentReason
+            ? { adjustmentReason: input.adjustmentReason.slice(0, 32) }
+            : {}),
         },
         occurredAt: now,
         idempotencyKey: adjustedKey,
@@ -912,7 +1430,8 @@ export class ChartService {
     target: { courseId?: string; anchorId?: string },
     expectedCourseVersion?: number
   ): Promise<CourseDetail> {
-    const courseId = target.courseId ?? (await this.resolveActiveCourseId(userId, target.anchorId!));
+    const courseId =
+      target.courseId ?? (await this.resolveActiveCourseId(userId, target.anchorId!));
     return courseService.archiveCourse(userId, courseId, expectedCourseVersion);
   }
 
@@ -921,7 +1440,8 @@ export class ChartService {
     target: { courseId?: string; anchorId?: string },
     expectedCourseVersion?: number
   ): Promise<{ deleted: true }> {
-    const courseId = target.courseId ?? (await this.resolveActiveCourseId(userId, target.anchorId!));
+    const courseId =
+      target.courseId ?? (await this.resolveActiveCourseId(userId, target.anchorId!));
     await courseService.softDeleteCourse(userId, courseId, expectedCourseVersion);
     return { deleted: true };
   }
@@ -935,7 +1455,10 @@ export class ChartService {
         status: { in: [CourseStatus.ACTIVE, CourseStatus.COMPLETED, CourseStatus.DRAFT] },
         OR: [
           { anchorId },
-          { anchorId: null, anchorLinks: { some: { anchorId, role: CourseAnchorRole.DESTINATION } } },
+          {
+            anchorId: null,
+            anchorLinks: { some: { anchorId, role: CourseAnchorRole.DESTINATION } },
+          },
         ],
       },
       orderBy: { updatedAt: 'desc' },

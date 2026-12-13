@@ -1,18 +1,19 @@
 import type { ViewInstance } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Keyboard, Platform, Pressable, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, AppState, Keyboard, Platform, Pressable, StatusBar, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
-import { ArrowLeft } from 'lucide-react-native';
+import { ArrowLeft, Pencil } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CircularAnchorRenderer } from '@/components/v2/anchor';
 import { v2Haptics } from '@/hooks/v2';
 import { useCelebrationReduceMotion } from '@/hooks/useCelebrationReduceMotion';
+import { usePerformanceTier } from '@/hooks/usePerformanceTier';
 import { AnalyticsService } from '@/services/AnalyticsService';
 import { playCreationSound } from '@/services/CreationSounds';
 import { SoundPool } from '@/services/audio/SoundPool';
 import { useCelebrationStore, type CelebrationLevel } from '@/stores/v2/celebrationStore';
-import { colors } from '@/theme/v2';
+import { colors, getCategoryColor } from '@/theme/v2';
 import { safeHaptics } from '@/utils/haptics';
 import { resolveAnchorCategory } from '@/utils/categoryDetection';
 import type { AnchorCategory } from '@/types';
@@ -32,6 +33,7 @@ import { VisionSealHold } from './VisionSealHold';
 import { VisionEntrance } from './VisionEntrance';
 import { VisionPhotoStack } from './VisionPhotoStack';
 import { VisionHairline } from './VisionHairline';
+import { VisionPlacementMap } from './VisionPlacementMap';
 import { useVisionPicker, VisionPickerHolding } from './VisionPickerHolding';
 import { visionCelebrationTrace } from './visionCelebrationTrace';
 import { CEREMONY, ceremonyDuration } from './VisionDevelop';
@@ -49,6 +51,8 @@ const CEREMONY_SOUND_KEYS = ['creation:uiTap', 'creation:anchorPulse', 'creation
 
 /** Seal flight + stamp + minimum hold + board rise + arrival settle, matching the hand-off timeline. */
 const SCENE_MS = 2460, REDUCED_SCENE_MS = 1000;
+const SESSION_LOAD_WAIT_MS = 15000;
+const SESSION_LOAD_NOTICE = 'Your saved scene is taking too long to load. Go back and try again. Your description is safe.';
 let visionCeremonySequence = 0;
 
 export type VisionCeremonyBeat = 'ask' | 'describe' | 'develop' | 'choose' | 'keep' | 'seal' | 'pinned';
@@ -84,6 +88,18 @@ export interface VisionCeremonyProps extends Omit<V2VisionCreationFlowProps, 'in
   canAddImage?: boolean;
   /** Blocks parent route gestures while an accepted seal is being saved and presented. */
   onSealingChange?: (active: boolean) => void;
+  /** Add mode: the board's eight slots (which are filled) and where this picture goes; the placement row in Develop changes it. */
+  placement?: { occupied: ReadonlyArray<boolean>; slot: number; onChange: (slot: number) => void };
+}
+
+/** One segment of the Develop rail. It fills only when its real signal arrives; the fill itself is the only motion. */
+function RailSegment({ on, still, testID }: { on: boolean; still: boolean; testID: string }) {
+  const fill = useSharedValue(on ? 1 : 0);
+  useEffect(() => { fill.value = still ? (on ? 1 : 0) : withTiming(on ? 1 : 0, { duration: on ? 1600 : 0, easing: Easing.linear }); }, [on, still]);
+  const style = useAnimatedStyle(() => ({ transform: [{ scaleX: fill.value }] }));
+  return <View testID={testID} accessibilityState={{ checked: on }} style={styles.segment}>
+    <Animated.View style={[styles.segmentFill, { transformOrigin: 'left' }, style]} />
+  </View>;
 }
 
 function measure(node: ViewInstance | null): Promise<VisionImageRect | null> {
@@ -109,6 +125,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const { width, height } = useWindowDimensions(), insets = useSafeAreaInsets();
   // One Reduce Motion source for the celebration: the ceremony's motion and its coordinator level agree.
   const reduced = useCelebrationReduceMotion();
+  const lowPerformance=usePerformanceTier()==='low';
   const usable = height - insets.top - insets.bottom;
   const [beat, setBeat] = useState<VisionCeremonyBeat>(props.startAt ?? 'ask');
   const [description, setDescriptionState] = useState(props.initialDescription ?? '');
@@ -127,6 +144,8 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const [inspectCandidateId, setInspectCandidateId] = useState<string | null>(null);
   const [resumeDismissed, setResumeDismissed] = useState(Boolean(props.autoStart || props.photo || props.startAt && props.startAt !== 'ask'));
   const [choicePlacements, setChoicePlacements] = useState<Record<number, PrintPlacement>>({});
+  // The resume card hands back to the conversation view (C5); a fresh request returns to the ceremony's own two-up.
+  const [resumedSession, setResumedSession] = useState(false);
   const hydratedDraft = useRef(false);
   const [scopeReady, setScopeReady] = useState(!props.regenerating || !conversation);
   const freshScopeStarted = useRef(false);
@@ -137,6 +156,9 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const viewedRound = rounds.find(round => round.id === viewedRoundId) ?? (viewedRoundSnapshot?.id === viewedRoundId ? viewedRoundSnapshot : null);
   const displayedJob = viewedRound ?? actions.generation.job;
   const displayedRound = displayedJob && 'sessionId' in displayedJob && displayedJob.sessionId ? displayedJob as VisionConversationRound : null;
+  // First-round choose is the ceremony's own two-up (C1). Later rounds, refined versions and a resumed session keep the conversation view (C5).
+  const firstRound = !displayedRound || (displayedRound.roundNumber === 0 && rounds.length <= 1 && !resumedSession);
+  const conversationChoose = beat === 'choose' && Boolean(displayedRound) && !firstRound;
   const refineRound = rounds.find(round => round.candidates.some(candidate => candidate.id === refineCandidateId));
   const refineCandidate = refineRound?.candidates.find(candidate => candidate.id === refineCandidateId);
   const resumeVisible = !resumeDismissed && beat === 'ask' && session && (session.rounds.length > 0 || Boolean(session.description.trim()));
@@ -182,7 +204,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const continueSession = (candidateId?: string) => {
     if (!session) return;
     const round = (candidateId ? rounds.find(round => round.candidates.some(candidate => candidate.id === candidateId)) : rounds.find(round => round.id === session.viewedRoundId)) ?? rounds[rounds.length - 1];
-    setResumeDismissed(true); setDescription(conversation?.draft.current?.description ?? session.description);
+    setResumeDismissed(true); setResumedSession(true); setDescription(conversation?.draft.current?.description ?? session.description);
     if (!round) { setReferences(conversation?.draft.current?.references ?? conversationAttachments(session.references)); setStartPhoto(null); setBeat('describe'); return; }
     showRound(round.id); actions.generation.restoreJob?.(round);
     const index = candidateId ? round.candidates.findIndex(candidate => candidate.id === candidateId) : -1;
@@ -207,10 +229,11 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const [generationPending, setGenerationPending] = useState(false);
   const [generationAttempt, setGenerationAttempt] = useState(0);
   const generationStarting = useRef(false);
-  const pendingGeneration = useRef<{ text: string; refs?: VisionReferenceAttachment[]; options?: VisionSceneRequestOptions } | null>(null);
+  const pendingGeneration = useRef<{ text: string; referenceId?: string | null; refs?: VisionReferenceAttachment[]; options?: VisionSceneRequestOptions } | null>(null);
+  const lastReferenceId = useRef<string | null | undefined>(undefined);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const foregroundRef = useRef(foreground); foregroundRef.current = foreground;
-  const [litWords, setLitWords] = useState(0), [readDone, setReadDone] = useState(false), [waitBeat, setWaitBeat] = useState(0);
+  const [readDone, setReadDone] = useState(false), [waitBeat, setWaitBeat] = useState(0);
   const [revealStarted, setRevealStarted] = useState(false), [keyboardH, setKeyboardH] = useState(0);
   // DEFERRED: replaced by VisionEntrance (Oct 2026). Ask no longer measures its copy and footer; the entrance lays itself out.
   // const [askCopyH, setAskCopyH] = useState(150), [askFooterH, setAskFooterH] = useState(190);
@@ -318,12 +341,11 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     // Keep completed reading so a developed sibling cannot cancel its replacement timer.
     if (readingAttempt.current === generationAttempt && readDone) return;
     readingAttempt.current = generationAttempt;
-    setLitWords(reduced ? words.length : 0); setReadDone(false); setWaitBeat(0);
+    setReadDone(false); setWaitBeat(0);
     const interval = Math.min(CEREMONY.wordLightMaxMs, CEREMONY.wordLightTotalMs / Math.max(1, words.length));
-    const scheduled = reduced ? [] : words.map((_, i) => setTimeout(() => {
-      setLitWords(i + 1);
-      if ((i + 1) % 3 === 0 && AppState.currentState === 'active') playCreationSound('distillTick', .12);
-    }, interval * (i + 1)));
+    const scheduled = reduced ? [] : Array.from({ length: Math.floor(words.length / 3) }, (_, i) => setTimeout(() => {
+      if (AppState.currentState === 'active') playCreationSound('distillTick', .12);
+    }, interval * 3 * (i + 1)));
     scheduled.push(setTimeout(() => setReadDone(true), reduced ? 180 : Math.min(160 * words.length, 2600)));
     [9000, 20000, 40000].forEach((ms, i) => scheduled.push(setTimeout(() => setWaitBeat(i + 1), ms)));
     return () => scheduled.forEach(clearTimeout);
@@ -337,30 +359,35 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     if (ownPhoto && photos.length > 0 && photos.every(photo => developed.has(photo.uri))) setBeat('keep');
     if (!ownPhoto && !reading) {
       const usable = state.ready.filter(item => item.imageUrl && developed.has(item.imageUrl) && !failedImages.has(item.imageUrl));
-      if (state.selectable && usable.length > 0) setBeat('choose');
+      // Images that arrive while the person is writing the caption never dismiss the keyboard: Choose begins when it closes.
+      if (state.selectable && usable.length > 0 && keyboardH === 0) setBeat('choose');
     }
-  }, [beat, ownPhoto, developed, failedImages, photos, reading, state.selectable, state.ready.map(item => item.imageUrl).join('|')]);
+  }, [beat, ownPhoto, developed, failedImages, photos, reading, state.selectable, state.ready.map(item => item.imageUrl).join('|'), keyboardH]);
   const resumed = useRef(false);
   useEffect(() => {
     if (!props.resumeGeneration) { resumed.current = false; return; }
-    if (!scopeReady || !props.resumeGeneration || resumed.current || !descriptionRef.current.trim()) return;
+    if (!scopeReady || conversation?.loaded === false || !props.resumeGeneration || resumed.current || !descriptionRef.current.trim()) return;
     resumed.current = true; props.onResumeGenerationConsumed?.();
     const pending = pendingGeneration.current;
-    if (pending) void generate(pending.text, undefined, undefined, pending.refs, pending.options);
-    else void generate(descriptionRef.current);
-  }, [props.resumeGeneration, description, scopeReady]);
+    if (pending) void generate(pending.text, pending.referenceId, undefined, pending.refs, pending.options);
+    else void generate(descriptionRef.current, lastReferenceId.current);
+  }, [props.resumeGeneration, description, scopeReady, conversation?.loaded]);
 
   const generate = async (text: string, referenceId?: string | null, photo?: VisionStartPhoto | null, selectedReferences?: VisionReferenceAttachment[], options?: VisionSceneRequestOptions) => {
+    if (conversation?.loaded === false) { actions.setNotice(SESSION_LOAD_NOTICE); return false; }
     if (!scopeReady || actions.starting || generationStarting.current || committedRef.current) return false;
     generationStarting.current = true;
-    pendingGeneration.current = { text, refs: selectedReferences ?? (conversation ? references : undefined), options };
+    if (referenceId !== undefined) lastReferenceId.current = referenceId ?? undefined;
+    const resolvedReferenceId = referenceId !== undefined ? referenceId : lastReferenceId.current;
+    pendingGeneration.current = { text, referenceId: resolvedReferenceId, refs: selectedReferences ?? (conversation ? references : undefined), options };
     const fromChoose = beat === 'choose', priorDeveloped = developed;
-    setResumeDismissed(true); setViewedRoundId(null); setViewedRoundSnapshot(null); setChoicePlacements({});
+    setResumeDismissed(true); setResumedSession(false); setViewedRoundId(null); setViewedRoundSnapshot(null); setChoicePlacements({});
     setDescription(text); setPhotos([]); setActivePhotoId(null); setPhotoCaptions({}); setFailedImages(new Set()); setChosen(null); setDeveloped(new Set()); setRevealStarted(false); actions.setNotice(null);
     setGenerationPending(true); setGenerationAttempt(value => value + 1);
     requestTime.current = Date.now(); setBeat('develop');
     const structured = selectedReferences ?? (conversation ? references : undefined);
-    const started = await actions.generate(text, structured ? null : referenceId, structured ? null : photo, structured, options);
+    const hasStructured = Boolean(structured && structured.length > 0);
+    const started = await actions.generate(text, hasStructured ? null : resolvedReferenceId, hasStructured ? null : photo, hasStructured ? structured : undefined, options);
     generationStarting.current = false;
     if (!alive.current) return false;
     setGenerationPending(false);
@@ -373,6 +400,17 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   };
   const [fitRequest, setFitRequest] = useState<{ photo: CeremonyPhoto; size: { width: number; height: number } } | null>(null);
   const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!props.autoStart || autoStarted.current || conversation?.loaded !== false) return;
+    // Session recovery happens before any generation request. Do not leave the
+    // person watching a progress screen for work the server has never accepted.
+    const timer = setTimeout(() => {
+      autoStarted.current = true;
+      actions.setNotice(SESSION_LOAD_NOTICE);
+      setBeat('describe');
+    }, SESSION_LOAD_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [props.autoStart, conversation?.loaded]);
   useEffect(() => {
     if (!props.regenerating || freshScopeStarted.current || conversation?.loaded === false) return;
     freshScopeStarted.current = true;
@@ -389,7 +427,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       if (session && props.initialSessionId !== session.id) await conversation?.startDifferent();
       await generate(descriptionRef.current, photo ? null : undefined, photo);
     })().catch(cause => { actions.setNotice(cause instanceof Error ? cause.message : copy.failed); setBeat('describe'); });
-  }, [conversation?.loaded]);
+  }, [props.autoStart, conversation?.loaded]);
   const pick = async (source: 'library' | 'camera') => {
     if (committedRef.current) return;
     if (mode === 'add') AnalyticsService.track('vision_image_add_started', { anchor_id: anchorId, source_type: source });
@@ -450,8 +488,9 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   // Cleared only when Choose is entered again (See both again, or fresh candidates), never by the choice's own re-render.
   const choosing = useRef(false);
   useEffect(() => { if (beat === 'choose') choosing.current = false; }, [beat]);
-  const choose = (index: number, item: VisionGenerationCandidate) => {
-    if (!item.imageUrl || !item.assetId || !developed.has(item.imageUrl) || committedRef.current || choosing.current) return;
+  const choose = (index: number, item: VisionGenerationCandidate, explicitSelection = false) => {
+    if (!item.imageUrl || !item.assetId || failedImages.has(item.imageUrl) ||
+      (!explicitSelection && !developed.has(item.imageUrl)) || committedRef.current || choosing.current) return;
     choosing.current = true;
     void v2Haptics.selection(); playCreationSound('revealSettle');
     AnalyticsService.track('vision_image_selected', { anchor_id: anchorId,
@@ -482,6 +521,8 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       }
       if (result === false) throw new Error(ownPhoto ? copy.photoError : copy.saveError);
       savedRef.current = true;
+      if (ownPhoto) AnalyticsService.track('vision_photo_added', { anchor_id: anchorId, count: photos.length, mode: analyticsMode, source_type: 'USER_UPLOAD' });
+      AnalyticsService.track('vision_board_saved', { anchor_id: anchorId, mode: analyticsMode, path, first_image: firstImage });
       // The board save already validated the exact asset. Session completion is replayable and
       // must never repeat the board mutation if the network drops during this acknowledgement.
       if (!ownPhoto && candidate && session) void conversation?.update({ selectedCandidateId: candidate.id, viewedRoundId: displayedRound?.id, status: 'SEALED' }).catch(() => undefined);
@@ -516,13 +557,11 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const sealLine = useSharedValue(0);
   const sealLineStyle = useAnimatedStyle(() => ({ opacity: sealLine.value, transform: [{ scaleX: sealLine.value }] }));
   const boardRise = useSharedValue(height), ripple = useSharedValue(0), stamp = useSharedValue(1), breath = useSharedValue(0);
-  const wordExit = useSharedValue(0);
-  useEffect(() => { wordExit.value = withTiming(reading ? 0 : 1, { duration: ceremonyDuration(900, reduced) }); }, [reading, reduced]);
   useEffect(() => {
-    if (reduced || !foreground || beat !== 'develop') { cancelAnimation(breath); breath.value = 0; return; }
+    if (reduced || lowPerformance || !foreground || beat !== 'develop') { cancelAnimation(breath); breath.value = 0; return; }
     breath.value = withRepeat(withSequence(withTiming(1, { duration: 1300 }), withTiming(0, { duration: 1300 })), -1);
     return () => cancelAnimation(breath);
-  }, [reduced, foreground, beat]);
+  }, [reduced,lowPerformance,foreground,beat]);
   useEffect(() => {
     if (!committed) return;
     const timer = setTimeout(() => {
@@ -597,7 +636,6 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   const boardStyle = useAnimatedStyle(() => ({ transform: [{ translateY: boardRise.value }] }));
   const stampStyle = useAnimatedStyle(() => ({ transform: [{ scale: stamp.value }], opacity: 1 - breath.value * .25 }));
   const rippleStyle = useAnimatedStyle(() => ({ opacity: reduced ? 0 : (1 - ripple.value) * .8, transform: [{ scale: .6 + ripple.value * 2.6 }] }));
-  const wordsStyle = useAnimatedStyle(() => ({ opacity: 1 - wordExit.value, transform: [{ translateY: reduced ? 0 : -30 * wordExit.value }] }));
 
   // Ask reads top-down: copy, 28pt, frame (at most 30% of usable height), 32pt, buttons. The footer
   // pins to the bottom only when that stack would overlap it, and the frame shrinks to keep the gap.
@@ -609,23 +647,40 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   // const addPreview = mode === 'add' && Boolean(props.previewImageUrl);
   // const example = visionDescriptionExample(anchorIntention, anchorCategory);
   const curateW = Math.min(ownPhoto && photos.length > 1 ? width - 72 : width * .77, usable * .52 * .8);
-  const sealW = Math.min(width * .59, usable * .34 * .8), twoW = (width - 62) / 2;
+  // DEFERRED: the two-up sized itself at (width - 62) / 2 and sat at a third of the screen, separately for Develop and Choose.
+  // const twoW = (width - 62) / 2;
+  const sealW = Math.min(width * .59, usable * .34 * .8);
+  // Develop and Choose share one two-up: the prints take these places on Develop's first frame and keep them until one is chosen.
+  const TWO_GAP = 14, TWO_STRIP = 34, TWO_TOP = 104;
+  const twoStackH = 52 + 108 + 84 + 40; // rail, caption slip, placement row, note
+  const twoW = Math.max(110, Math.min((width - 44 - TWO_GAP) / 2, (usable - TWO_TOP - twoStackH - 8 - TWO_STRIP - 24) / 1.25 + 16));
+  const twoH = 8 + (twoW - 16) * 1.25 + TWO_STRIP;
+  const twoTop = insets.top + TWO_TOP, twoLeft = (width - (twoW * 2 + TWO_GAP)) / 2;
+  const railTop = twoTop + twoH + 22, slipTop = railTop + 56;
+  // Keep (generated): the chosen print comes to the centre at about 74% width; the other waits as a 58pt thumbnail on the action row.
+  const KEEP_TOP = 100, HOLD_H = 58, THUMB_W = 58, THUMB_H = 8 + (THUMB_W - 16) * 1.25 + 8;
+  const keepW = Math.max(180, Math.min(width * .74, (usable - KEEP_TOP - 24 - HOLD_H - 14 - THUMB_H - 16 - 8 - CEREMONY.captionStripPts) / 1.25 + 16));
+  const keepH = 8 + (keepW - 16) * 1.25 + CEREMONY.captionStripPts;
+  const keepTop = insets.top + KEEP_TOP, holdTop = keepTop + keepH + 24, keepRowTop = holdTop + HOLD_H + 14;
   const curateY = insets.top + usable * .11, sealY = insets.top + usable * .055, keepY = curateY + usable * .04;
   // Keep: lift the hero so its caption strip clears the keyboard by 16pt.
-  const lift = beat === 'keep' && keyboardH > 0 ? Math.max(0, keepY + curateW * 1.25 + 54 + 16 - (height - keyboardH)) : 0;
+  const lift = beat === 'keep' && keyboardH > 0 ? Math.max(0, (ownPhoto ? keepY + curateW * 1.25 + 54 : keepTop + keepH) + 16 - (height - keyboardH)) : 0;
   const printPlacement = (index: number, stackPosition = index): PrintPlacement => {
     const hero = ownPhoto ? stackPosition === 0 : index === chosen;
     // The entrance owns Ask; these prints stay invisible until Develop begins.
     if (beat === 'ask' || beat === 'describe') return { x: (width - askW) / 2, y: askFrameY, width: askW, height: askH, rotation: 0, opacity: 0 };
-    if (beat === 'keep') return { x: (width - curateW) / 2, y: hero || ownPhoto ? keepY : height + 80,
-      width: curateW, height: curateW * 1.25 + 54, rotation: ownPhoto || hero ? 0 : 8, opacity: ownPhoto || hero ? 1 : 0 };
+    if (beat === 'keep' && ownPhoto) return { x: (width - curateW) / 2, y: keepY, width: curateW, height: curateW * 1.25 + 54, rotation: 0, opacity: 1 };
+    // DEFERRED: generated Keep sent the other print off the bottom: { y: height + 80, rotation: 8, opacity: 0 }.
+    if (beat === 'keep') return hero
+      ? { x: (width - keepW) / 2, y: keepTop, width: keepW, height: keepH, rotation: 0, opacity: 1 }
+      : { x: 22, y: keepRowTop, width: THUMB_W, height: THUMB_H, rotation: -4, opacity: canChooseAnotherGenerated ? .75 : 0 };
     if (beat === 'seal' || beat === 'pinned') return { x: (width - sealW) / 2 + (ownPhoto ? stackPosition * 5 : 0), y: sealY + stackPosition * (ownPhoto ? 5 : 0),
       width: sealW, height: sealW * 1.25 + 54, rotation: hero ? 0 : stackPosition % 2 ? 3 : -3, opacity: hero || (ownPhoto && stackPosition < 3) ? 1 : 0 };
     if (ownPhoto) return { x: (width - curateW) / 2, y: keepY, width: curateW, height: curateW * 1.25 + 54, rotation: 0, opacity: 1 };
     if (refineCandidate) return { x: (width - 126) / 2, y: insets.top + 38, width: 126, height: 164, rotation: 0, opacity: index === refineCandidate.sortOrder ? 1 : 0 };
-    if (beat === 'choose' && displayedRound && choicePlacements[index]) return { ...choicePlacements[index], opacity: 1 };
-    return { x: 24 + index * (twoW + 14), y: insets.top + usable * .33, width: twoW, height: twoW * 1.5,
-      rotation: index === 0 ? -1.2 : 1.2, opacity: reading ? 0 : 1 };
+    if (conversationChoose && choicePlacements[index]) return { ...choicePlacements[index], opacity: 1 };
+    // DEFERRED: { x: 24 + index * (twoW + 14), y: insets.top + usable * .33, width: twoW, height: twoW * 1.5, rotation: ±1.2, opacity: reading ? 0 : 1 }
+    return { x: twoLeft + index * (twoW + TWO_GAP), y: twoTop, width: twoW, height: twoH, rotation: index === 0 ? -1.4 : 1.1, opacity: 1 };
   };
   const activePrintPlacement = printPlacement(activePhotoIndex, 0);
   const anchorSize = beat === 'seal' && !committed ? 128 : committed ? 78 : 48;
@@ -636,9 +691,25 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
     // Describe scrolls under a fixed mark, so the mark steps aside there and returns on Develop.
     width: anchorSize, height: anchorSize, opacity: beat === 'describe' || openPlaying || committed ? 0 : 1 };
   const fade = ceremonyDuration(CEREMONY.stageFadeMs, reduced);
-  const status = reading ? copy.reading
-    : waitBeat >= 3 ? copy.wait40 : waitBeat >= 2 ? copy.wait20 : state.ready.length === 1 ? copy.second : waitBeat >= 1 ? copy.developingImages : copy.composing;
+  const preparationLabel = actions.preparation?.stage === 'uploading'
+    ? `Uploading photo ${actions.preparation.current} of ${actions.preparation.total}`
+    : actions.preparation?.stage === 'saving' ? 'Preparing your scene' : null;
+  const status = preparationLabel ?? (reading ? copy.reading
+    : waitBeat >= 3 ? copy.wait40 : waitBeat >= 2 ? copy.wait20 : state.ready.length === 1 ? copy.second : waitBeat >= 1 ? copy.developingImages : copy.composing);
   const showCaption = ownPhoto || ['keep', 'seal', 'pinned'].includes(beat);
+  // Both two-up prints carry the caption live on their paper band while it develops and while choosing.
+  const twoUpCaption = !ownPhoto && (beat === 'develop' || beat === 'choose');
+  // The rail: three real signals, no timers. Reading ended; the job is running; the first image is here.
+  const jobStatus = generationPending ? null : displayedJob?.status ?? null;
+  const railSignals = [!reading, jobStatus === 'RUNNING' || jobStatus === 'PARTIAL' || jobStatus === 'COMPLETE', state.ready.length >= 1];
+  const railFilled = railSignals.map((_, index) => railSignals.slice(index).some(Boolean));
+  const developFailed = !ownPhoto && (state.phase === 'failed' || failedImages.size > 0);
+  const developPlaceholder = { uri: references[0]?.uri ?? startPhoto?.uri ?? null, color: getCategoryColor(anchorCategory) };
+  const [placementOpen, setPlacementOpen] = useState(false);
+  const firstEmptySlot = Math.max(0, props.placement?.occupied.findIndex(filled => !filled) ?? 0);
+  const placementSlot = props.placement && !props.placement.occupied[props.placement.slot] ? props.placement.slot : firstEmptySlot;
+  // While the keyboard is open the slip rides just above it; the placement row and the note step out of the way.
+  const slipY = keyboardH > 0 ? Math.min(slipTop, height - keyboardH - 104) : slipTop;
   const limitReached = actions.generation.errorCode === 'VISION_GENERATION_LIMIT';
   const liftY = useSharedValue(0);
   useEffect(() => { liftY.value = withTiming(-lift + (stampComplete ? 4 : 0), { duration: reduced ? 0 : 250 }); }, [lift, reduced, stampComplete]);
@@ -649,6 +720,21 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
   //   setDescription(example); setInputPath('words'); setBeat('describe'); void v2Haptics.selection();
   //   AnalyticsService.track('vision_ceremony_suggestion_tapped', { anchor_id: anchorId, mode: analyticsMode });
   // };
+  /** "Neither, try again": a conversation's first round asks the same session again; otherwise the original request repeats. Limit handling is unchanged. */
+  const tryAgain = () => {
+    if (displayedRound) {
+      void generate(session?.description || descriptionRef.current, null, null, references, { operation: references.length > 1 ? 'COMPOSE' : 'CREATE', sessionId: displayedRound.sessionId });
+      return;
+    }
+    void generate(descriptionRef.current, startPhoto ? null : lastReferenceId.current, startPhoto ?? undefined);
+  };
+  const seeBoth = () => { if (committedRef.current) return; setChosen(null); setBeat('choose'); };
+  // Refine needs the conversation's round for its sheet; without a session the Keep row offers See both only.
+  const refineAvailable = Boolean(conversation && rounds.length > 0);
+  const sealProgress = useSharedValue(0);
+  const outlineStyle = useAnimatedStyle(() => ({ width: Math.max(0, Math.min(1, sealProgress.value)) * (keepW + 10) }));
+  const beginSealHold = () => { playCreationSound('uiTap'); attempts.current += 1; if (!sealStarted.current) { sealStarted.current = true; AnalyticsService.track('vision_seal_started', { anchor_id: anchorId, mode: analyticsMode, path }); } };
+  const abandonSealHold = (progress: number) => AnalyticsService.track('vision_seal_abandoned', { anchor_id: anchorId, progress: Math.round(progress * 100) / 100 });
   const startDescribe = () => {
     if (mode === 'add') AnalyticsService.track('vision_image_add_started', { anchor_id: anchorId, source_type: 'AI_GENERATED' });
     setBeat('describe');
@@ -682,7 +768,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
         height: Math.max(0, activePrintPlacement.height - CEREMONY.captionStripPts - 16) }}
       indicatorStyle={{ top: activePrintPlacement.y + activePrintPlacement.height + 4, bottom: undefined }}
       renderItem={({ item, index, stackPosition, active, visible }) => <VisionPrintSlot key={item.key} placement={printPlacement(index, beat === 'keep' || beat === 'develop' ? 0 : stackPosition)}
-        zIndex={30} testID={`vision-ceremony-slot-${index}`}>
+        zIndex={30} pointerEvents={beat === 'ask' || beat === 'describe' ? 'none' : 'auto'} testID={`vision-ceremony-slot-${index}`}>
         <Animated.View style={[styles.fill, liftStyle, !visible && { opacity: 0 }]} pointerEvents={active && beat === 'keep' ? 'auto' : 'none'}>
           <VisionPrint uri={item.uri} developing={false} instant captionHint={beat === 'keep'} revealed={beat !== 'ask' && beat !== 'describe'}
             empty={beat === 'ask' || beat === 'describe'} active={foreground} showCaption={showCaption}
@@ -700,10 +786,12 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       : Array.from({ length: 2 }, (_, index) => {
         const item = state.slots[index];
         const uri = item?.imageUrl ?? undefined;
-        return <VisionPrintSlot key={item?.assetId ?? `generated-print-${index}`} placement={printPlacement(index)} testID={`vision-ceremony-slot-${index}`}>
-          <Animated.View style={[styles.fill, { zIndex: 1 }, liftStyle, beat === 'choose' && displayedRound && !refineCandidate ? { opacity: 0 } : undefined]} pointerEvents={index === chosen || beat === 'choose' ? 'auto' : 'none'}>
+        return <VisionPrintSlot key={index} placement={printPlacement(index)} pointerEvents={beat === 'ask' || beat === 'describe' ? 'none' : 'auto'} testID={`vision-ceremony-slot-${index}`}>
+          <Animated.View style={[styles.fill, { zIndex: 1 }, index === chosen ? liftStyle : undefined, conversationChoose && !refineCandidate ? { opacity: 0 } : undefined]} pointerEvents={index === chosen || beat === 'choose' || beat === 'keep' ? 'auto' : 'none'}>
             <VisionPrint uri={uri} developing={beat === 'develop'} revealMs={2400} inkRevealMs={2400} revealed={beat !== 'ask' && beat !== 'describe' && !reading}
-              empty={beat === 'ask' || beat === 'describe'} active={foreground} showCaption={showCaption && index === chosen} caption={caption} pinned={false}
+              empty={beat === 'ask' || beat === 'describe'} active={foreground} showCaption={twoUpCaption || (showCaption && index === chosen)} caption={caption} pinned={false}
+              captionStripPts={twoUpCaption ? TWO_STRIP : undefined} captionStyle={twoUpCaption ? styles.twoUpCaption : styles.handCaption}
+              placeholder={beat === 'develop' || beat === 'choose' ? developPlaceholder : null}
               revealDelayMs={0} pressed={stampComplete} imageRef={node => { printRefs.current[index] = node; }} onRevealStart={() => setRevealStarted(true)}
               onImageError={value => { setFailedImages(previous => new Set(previous).add(value)); setBeat('develop'); }}
               retryToken={item ? imageRetryTokens[item.assetId ?? item.id] ?? 0 : 0}
@@ -712,6 +800,8 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
               onReframe={beat === 'keep' && index === chosen ? setReframe : undefined} testID={`vision-ceremony-print-${index}`} />
             {beat === 'choose' && item ? <Pressable testID={`scene-candidate-${item.id}`} accessibilityRole="imagebutton" accessibilityLabel={`Choose image ${index + 1}`}
               disabled={!item.imageUrl || !developed.has(item.imageUrl) || failedImages.has(item.imageUrl)} onPress={() => choose(index, item)} style={styles.fill} /> : null}
+            {beat === 'keep' && index !== chosen && canChooseAnotherGenerated && !committed ? <Pressable testID={`vision-ceremony-thumb-${index}`} accessibilityRole="button"
+              accessibilityLabel={copy.both} onPress={seeBoth} style={styles.fill} /> : null}
           </Animated.View>
         </VisionPrintSlot>;
       }).reverse()}
@@ -719,8 +809,12 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       previewImageUrl={props.previewImageUrl} previewCaption={props.previewCaption?.trim() || anchorIntention} firstRun={!entrancePlayed.current} active={foreground}
       notice={actions.notice} anchorTarget={anchorPosition} onAnchorHandoff={() => setHandedOff(true)} onBack={back}
       onWords={startDescribe} canAddImage={props.canAddImage} /> : null}
+    {beat === 'keep' && !ownPhoto && !committed ? <Animated.View pointerEvents="none" testID="vision-seal-outline"
+      style={[styles.outline, { left: (width - keepW) / 2 - 5, top: keepTop - 5, height: keepH + 10 }, outlineStyle]}>
+      <View style={[styles.outlineBox, { width: keepW + 10, height: keepH + 10 }]} />
+    </Animated.View> : null}
     {committed ? <Animated.View pointerEvents="none" testID="vision-seal-stamp-line" style={[{ position: 'absolute', zIndex: 42, left: (width - sealW) / 2 + 10, top: sealY + sealW * 1.25 + 12, width: sealW - 20, height: 1, backgroundColor: '#B08A4A' }, sealLineStyle]} /> : null}
-    <VisionPrintSlot placement={anchorPosition} nodeRef={anchorRef} testID="vision-ceremony-anchor">
+    <VisionPrintSlot placement={anchorPosition} nodeRef={anchorRef} pointerEvents={beat === 'describe' ? 'none' : 'auto'} testID="vision-ceremony-anchor">
       <Animated.View style={[styles.mark, stampStyle]}>
         {committed ? <Animated.View pointerEvents="none" style={[styles.ripple, rippleStyle]} /> : null}
         <VisionSealHold active={beat === 'seal'} committed={committed} reduced={reduced} holdMs={CEREMONY.sealHoldMs} onCommit={commit}
@@ -730,7 +824,7 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
         </VisionSealHold>
       </Animated.View>
     </VisionPrintSlot>
-    {beat !== 'describe' && beat !== 'ask' && !(beat === 'choose' && displayedRound) ? <Animated.View key={beat} pointerEvents="box-none" entering={FadeIn.duration(fade)} exiting={FadeOut.duration(fade)} style={styles.fill}>
+    {beat !== 'describe' && beat !== 'ask' && !conversationChoose ? <Animated.View key={beat} pointerEvents="box-none" entering={FadeIn.duration(fade)} exiting={FadeOut.duration(fade)} style={styles.fill}>
       {!committed || (beat === 'pinned' && foreground) ? <Pressable accessibilityRole="button" accessibilityLabel={copy.back} onPress={back} style={[styles.back, { top: insets.top + 10 }]}><ArrowLeft size={20} color="#F4EDE0" /></Pressable> : null}
       {/* DEFERRED: replaced by VisionEntrance (Oct 2026). The old Ask copy, intention line, category eyebrow, footer and footnote:
       // {beat === 'ask' ? <>
@@ -748,23 +842,77 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       // </> : null}
       */}
       {beat === 'develop' || beat === 'choose' ? <>
-        {!ownPhoto ? <View style={[styles.copy, { top: insets.top + usable * .13 }]}><Text style={styles.eyebrow}>{copy.yourVision}</Text><Text accessibilityRole="header" style={styles.title}>{beat === 'choose' ? copy.choose : copy.future}</Text></View> : null}
-        {!ownPhoto && beat === 'develop' ? <Animated.View style={[styles.words, { top: insets.top + usable * .31 }, wordsStyle]}><Text style={styles.wordText}>{words.map((word, i) => <Text key={i} style={{ opacity: i < litWords ? 1 : .18 }}>{word} </Text>)}</Text></Animated.View> : null}
-        <View style={[styles.copy, { top: insets.top + usable * .7 }]}>
-          {beat === 'develop' && !ownPhoto ? <><Text accessibilityLiveRegion="polite" style={styles.status}>{status}</Text>
-            <Svg width={150} height={10} accessible={false}><Path d="M1 5 Q75 2 149 5" stroke="#F4EDE0" strokeWidth={1.3} strokeDasharray={150} strokeDashoffset={150 * (1 - (reading ? .25 : state.ready.length ? .8 : .55))} fill="none" /></Svg>
-            {!ownPhoto ? <Text style={styles.note}>{copy.waitNote}</Text> : null}</> : null}
-          {!ownPhoto && (state.phase === 'failed' || failedImages.size > 0) ? <><Text style={styles.status}>{copy.failed}</Text><Text style={styles.note}>{failedImages.size > 0 ? copy.unavailable : state.ready.length ? copy.failedPartial : copy.failedBody}</Text>
+        {/* DEFERRED: the "Your vision" eyebrow over the title at usable * .13. */}
+        {!ownPhoto ? <View style={[styles.copy, { top: insets.top + 56 }]}><Text accessibilityRole="header" style={styles.title}>{beat === 'choose' ? copy.choose : copy.future}</Text></View> : null}
+        {beat === 'develop' && !ownPhoto ? <Pressable testID="vision-develop-leave" accessibilityRole="button" accessibilityLabel={copy.leave} hitSlop={8}
+          onPress={() => { Keyboard.dismiss(); latest.current.onBack(); }} style={[styles.leave, { top: insets.top + 10 }]}><Text style={styles.leaveText}>{copy.leave}</Text></Pressable> : null}
+        {beat === 'develop' && !ownPhoto && !developFailed ? <View testID="vision-develop-rail" style={[styles.rail, { top: railTop }]}>
+          <Text accessibilityLiveRegion="polite" style={styles.railLabel} numberOfLines={1}>{status}</Text>
+          {/* DEFERRED: the single arc: <Svg width={150} height={10}><Path d="M1 5 Q75 2 149 5" ... strokeDashoffset={150 * (1 - (reading ? .25 : state.ready.length ? .8 : .55))} /></Svg> */}
+          {preparationLabel ? <VisionHairline pending prominent label={preparationLabel} testID="vision-preparation-progress" />
+            : <View style={styles.segments}>{railFilled.map((on, index) => <RailSegment key={index} on={on} still={reduced || lowPerformance} testID={`vision-develop-rail-${index}`} />)}</View>}
+        </View> : null}
+        {developFailed || ((actions.notice || actions.generation.error) && !(beat === 'choose' && !conversationChoose)) ? <View style={[styles.copy, { top: railTop }]}>
+          {developFailed ? <><Text style={styles.status}>{copy.failed}</Text><Text style={styles.note}>{failedImages.size > 0 ? copy.unavailable : state.ready.length ? copy.failedPartial : copy.failedBody}</Text>
             {link(copy.retry, () => { void (failedImages.size > 0 ? retryFailedGeneratedImages() : retryGeneration()); })}{link(copy.edit, () => setBeat('describe'))}</> : null}
           {(actions.notice || actions.generation.error) && !(beat === 'choose' && limitReached) ? <Text accessibilityLiveRegion="polite" style={styles.error}>{actions.notice ?? actions.generation.error}</Text> : null}
-        </View>
-        {beat === 'choose' ? <View style={[styles.footer, { bottom: insets.bottom + 30 }]}>
+        </View> : null}
+        {beat === 'develop' && !ownPhoto && !developFailed ? <View style={[styles.slipBlock, { top: slipY }]}>
+          <Text style={styles.slipLabel}>{copy.whileDeveloping}</Text>
+          <View style={styles.slip}>
+            <TextInput testID="vision-develop-caption" accessibilityLabel={copy.captionLabel} value={caption} maxLength={80} multiline={false}
+              onChangeText={text => setCaption(text.replace(/[\r\n]/g, ' ').slice(0, 80))} returnKeyType="done" onSubmitEditing={Keyboard.dismiss}
+              style={styles.slipInput} />
+            <Pencil size={18} color="#6B5330" strokeWidth={1.8} />
+          </View>
+          {keyboardH === 0 ? <View style={styles.where}>
+            {props.placement && mode === 'add' ? <>
+              <Pressable testID="vision-develop-placement" accessibilityRole="button" accessibilityLabel={copy.placeAdd(placementSlot)} accessibilityState={{ expanded: placementOpen }}
+                onPress={() => setPlacementOpen(open => !open)} style={styles.whereRow}>
+                <VisionPlacementMap width={44} viewportHeight={54} selected={placementSlot} occupied={props.placement.occupied} />
+                <Text style={styles.whereText}>{copy.placeAdd(placementSlot)}</Text>
+              </Pressable>
+              {placementOpen ? <View style={styles.wherePicker}>
+                <Text style={styles.slipLabel}>{copy.placeChoose}</Text>
+                <VisionPlacementMap width={112} selected={placementSlot} occupied={props.placement.occupied} testID="vision-develop-placement-picker"
+                  onPick={slot => { void v2Haptics.selection(); latest.current.placement?.onChange(slot); setPlacementOpen(false); }} />
+              </View> : null}
+            </> : <View style={styles.whereRow}>
+              <VisionPlacementMap width={44} viewportHeight={54} selected={0} occupied={[]} />
+              <Text style={styles.whereText}>{copy.opensBoard}</Text>
+            </View>}
+          </View> : null}
+        </View> : null}
+        {beat === 'develop' && !ownPhoto && keyboardH === 0 && !placementOpen ? <Text style={[styles.note, styles.waitNote, { bottom: insets.bottom + 22 }]}>
+          {preparationLabel ? 'Keep the app open while we prepare your scene.' : copy.waitNote}</Text> : null}
+        {beat === 'choose' && !conversationChoose ? <View style={[styles.copy, { top: railTop }]}>
+          <Text style={styles.chooseBody}>{copy.chooseBody}</Text>
           {/* TODO(limit): SCENE jobs do not expose remaining generations; never invent a count. */}
           {limitReached ? <Text testID="vision-ceremony-limit" accessibilityLiveRegion="polite" style={styles.note}>{actions.generation.error}</Text>
-            : link(copy.neither, () => { void generate(descriptionRef.current, startPhoto ? null : undefined, startPhoto ?? undefined); })}
+            : <Pressable testID="vision-ceremony-neither" accessibilityRole="button" accessibilityLabel={copy.neither} onPress={tryAgain} style={styles.pill}><Text style={styles.pillText}>{copy.neither}</Text></Pressable>}
+          {(actions.notice || actions.generation.error) && !limitReached ? <Text accessibilityLiveRegion="polite" style={styles.error}>{actions.notice ?? actions.generation.error}</Text> : null}
         </View> : null}
       </> : null}
-      {beat === 'keep' ? <>
+      {beat === 'keep' && !ownPhoto ? <>
+        <View style={[styles.copy, { top: insets.top + 56 }]}><Text accessibilityRole="header" style={styles.title}>{copy.thisOne}</Text></View>
+        {keyboardH === 0 ? <>
+          {/* The hold lives here now (C3): the seal begins on Keep, and Seal is only the stamp after it. */}
+          <View style={[styles.holdWrap, { top: holdTop, height: HOLD_H }]}>
+            <View style={styles.holdButton}>
+              <VisionSealHold variant="bar" active={beat === 'keep'} committed={committed} reduced={reduced} progress={sealProgress}
+                holdMs={firstImage ? CEREMONY.sealHoldMs : CEREMONY.sealHoldLaterMs} accessibilityLabel={copy.keep} testID="vision-ceremony-keep"
+                onCommit={() => { setBeat('seal'); commit(); }} onBegin={beginSealHold} onAbandon={abandonSealHold}>
+                <Text style={styles.holdText}>{copy.keep}</Text>
+              </VisionSealHold>
+            </View>
+          </View>
+          <View style={[styles.keepRow, { top: keepRowTop }]}>
+            {canChooseAnotherGenerated ? link(copy.both, seeBoth, 'vision-ceremony-see-both') : null}
+            {candidate?.assetId && candidate.imageUrl && refineAvailable ? link(copy.refine, () => openRefine(candidate), 'vision-ceremony-refine') : null}
+          </View>
+        </> : null}
+      </> : null}
+      {beat === 'keep' && ownPhoto ? <>
         <View style={[styles.copy, { top: insets.top + usable * .10 }]}><Text style={styles.eyebrow}>{copy.caption}</Text></View>
         {keyboardH === 0 ? <View style={[styles.footer, { bottom: insets.bottom + 20 }]}>
           {ownPhoto && failedImages.size > 0 ? <Text accessibilityLiveRegion="polite" style={styles.note}>{copy.unavailable}</Text> : null}
@@ -777,18 +925,19 @@ function ScopedVisionCeremony(props: VisionCeremonyProps) {
       {beat === 'seal' || beat === 'pinned' ? <>
         <View style={[styles.copy, { top: insets.top + usable * .52 }]}>
           {stampComplete ? <Animated.Text entering={FadeIn.duration(220)} accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>{copy.sealed}</Animated.Text> : !committed ? <Text style={styles.title}>{copy.hold}</Text> : null}
-          {committed ? <VisionHairline pending={saving} label={copy.saving} testID="vision-ceremony-saving" /> : <Text style={styles.note}>{copy.commitment}</Text>}{saveError ? <><Text accessibilityLiveRegion="polite" style={styles.error}>{saveError}</Text>{link(copy.retry, () => { void save(); }, 'vision-ceremony-save-retry')}</> : null}</View>
-        {!committed ? <Text style={[styles.press, { bottom: insets.bottom + 30 }]}>{copy.press}</Text> : null}
+          {/* DEFERRED: the commitment note under the hold: : <Text style={styles.note}>{copy.commitment}</Text> */}
+          {committed ? <VisionHairline pending={saving} label={copy.saving} testID="vision-ceremony-saving" /> : null}{saveError ? <><Text accessibilityLiveRegion="polite" style={styles.error}>{saveError}</Text>{link(copy.retry, () => { void save(); }, 'vision-ceremony-save-retry')}</> : null}</View>
+        {/* DEFERRED: the hold lives on Keep now. {!committed ? <Text style={[styles.press, { bottom: insets.bottom + 30 }]}>{copy.press}</Text> : null} */}
       </> : null}
     </Animated.View> : null}
     {resumeVisible ? <View style={[styles.fill, { zIndex: 45, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <VisionResumeCard session={session} anchorArt={anchorArt} onContinue={() => continueSession()} onKeep={continueSession} onStartDifferent={() => { void startDifferent(); }} />
       <Pressable accessibilityRole="button" accessibilityLabel={copy.back} onPress={onBack} style={[styles.back, { top: insets.top + 10 }]}><ArrowLeft size={20} color="#F4EDE0" /></Pressable>
     </View> : null}
-    {beat === 'choose' && displayedRound && !refineCandidate ? <Animated.View key={`round-${displayedRound.id}`} entering={reduced ? undefined : FadeIn.duration(fade)} style={[styles.fill, { zIndex: 45 }]}>
+    {conversationChoose && displayedRound && !refineCandidate ? <Animated.View key={`round-${displayedRound.id}`} entering={reduced ? undefined : FadeIn.duration(fade)} style={[styles.fill, { zIndex: 45 }]}>
       <VisionConversationSelection anchorArt={anchorArt} round={displayedRound} rounds={rounds.length ? rounds : [displayedRound]} selectedCandidateId={session?.selectedCandidateId ?? null}
         inspectCandidateId={inspectCandidateId} onInspectClosed={() => setInspectCandidateId(null)}
-        onSelect={(item, index) => choose(index, item)} onRefine={item => openRefine(item)} onSelectRound={showRound} onViewCandidate={viewExactCandidate}
+        onSelect={(item, index) => choose(index, item, true)} onRefine={item => openRefine(item)} onSelectRound={showRound} onViewCandidate={viewExactCandidate}
         onBack={back} onAnother={() => {
           if (displayedRound.roundNumber === 0 && rounds.length <= 1) {
             void generate(session?.description || descriptionRef.current, null, null, references, { operation: references.length > 1 ? 'COMPOSE' : 'CREATE', sessionId: displayedRound.sessionId });
@@ -858,8 +1007,35 @@ const styles = StyleSheet.create({
   link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' }, linkText: { fontFamily: 'Inter-Medium', fontSize: 13, color: '#C4BDCF', textDecorationLine: 'underline', textAlign: 'center' },
   note: { fontFamily: 'Inter-Regular', fontSize: 12, lineHeight: 18, color: '#ADAABC', textAlign: 'center' },
   error: { fontFamily: 'Inter-Regular', fontSize: 13, color: '#F4EDE0', textAlign: 'center', lineHeight: 18 },
-  words: { position: 'absolute', left: 30, right: 30 }, wordText: { fontFamily: VISION_SERIF_ITALIC, fontSize: 25, lineHeight: 33, color: '#F4EDE0', textAlign: 'center' },
   status: { fontFamily: VISION_SERIF_ITALIC, fontSize: 21, color: '#F4EDE0', textAlign: 'center' },
+  leave: { position: 'absolute', right: 18, minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+  leaveText: { fontFamily: 'Inter-Medium', fontSize: 13, color: '#ADAABC' },
+  rail: { position: 'absolute', left: 22, right: 22 },
+  railLabel: { fontFamily: VISION_SERIF_ITALIC, fontSize: 19, lineHeight: 26, color: '#F4EDE0', textAlign: 'center' },
+  segments: { flexDirection: 'row', gap: 6, marginTop: 10 },
+  segment: { flex: 1, height: 2, backgroundColor: '#ffffff22', overflow: 'hidden' },
+  segmentFill: { ...StyleSheet.absoluteFill, backgroundColor: '#F4EDE0' },
+  slipBlock: { position: 'absolute', left: 22, right: 22 },
+  slipLabel: { fontFamily: 'Inter-Medium', fontSize: 13, color: '#ADAABC', marginBottom: 10 },
+  slip: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 3, backgroundColor: '#F7F1E6',
+    transform: [{ rotate: '-0.6deg' }], shadowColor: '#000', shadowOpacity: .45, shadowRadius: 10, shadowOffset: { width: 0, height: 10 }, elevation: 6 },
+  slipInput: { flex: 1, minWidth: 0, padding: 0, fontFamily: 'Caveat-SemiBold', fontSize: 25, color: '#2A1E10' },
+  where: { marginTop: 20, paddingTop: 16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#ffffff1a', gap: 12 },
+  whereRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 54 },
+  whereText: { flex: 1, fontFamily: 'Inter-Regular', fontSize: 13.5, lineHeight: 19, color: '#ADAABC' },
+  wherePicker: { alignItems: 'center' },
+  waitNote: { position: 'absolute', left: 22, right: 22, color: '#8F8CA3' },
+  chooseBody: { fontFamily: 'Inter-Regular', fontSize: 14, lineHeight: 20, color: '#ADAABC', textAlign: 'center' },
+  pill: { minHeight: 44, marginTop: 12, paddingHorizontal: 18, borderRadius: 99, borderWidth: 1, borderColor: '#ffffff2e', alignItems: 'center', justifyContent: 'center' },
+  pillText: { fontFamily: 'Inter-Medium', fontSize: 14, color: '#F4EDE0' },
+  holdWrap: { position: 'absolute', left: 22, right: 22 },
+  holdButton: { flex: 1, borderRadius: 99, backgroundColor: '#F4EDE0', overflow: 'hidden' },
+  holdText: { fontFamily: VISION_SERIF, fontSize: 20, color: '#14162B' },
+  keepRow: { position: 'absolute', left: 22 + 58 + 12, right: 22, minHeight: 44, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 18 },
+  outline: { position: 'absolute', zIndex: 31, overflow: 'hidden' },
+  outlineBox: { borderWidth: 2, borderColor: '#B08A4A' },
+  twoUpCaption: { fontFamily: 'Caveat-SemiBold', fontSize: 17, lineHeight: 20, color: '#2A1E10' },
+  handCaption: { fontFamily: 'Caveat-SemiBold', fontSize: 25, lineHeight: 29, color: '#2A1E10' },
   // The anchor art carries its own disc; no extra border or backing (it read as a stray ring on device).
   mark: { flex: 1, borderRadius: 100 },
   ripple: { ...StyleSheet.absoluteFill, borderRadius: 100, borderWidth: 1, borderColor: '#F4EDE0' },

@@ -9,6 +9,7 @@ import { categoryLabelOnPaper, type PanelAccent } from './chartPanelColors';
 type Props = {
   /** Category label, e.g. DESIRE. */
   categoryLabel: string;
+  intention?: string;
   /** Category key, for the AA-contrast label colour on paper. */
   category?: string | null;
   accent: PanelAccent;
@@ -30,7 +31,7 @@ const CONTROL = 44;
  * menu, the category label and the polaroid Vision card. The map underneath
  * stays tappable outside these controls.
  */
-export function ChartMapHeader({ categoryLabel, category, accent, visionImageUrl, hasVision, onBack, onMenu, onBackgroundPress, onOpenVision, inline = false, tone = 'paper' }: Props) {
+export function ChartMapHeader({ categoryLabel, intention, category, accent, visionImageUrl, hasVision, onBack, onMenu, onBackgroundPress, onOpenVision, inline = false, tone = 'paper' }: Props) {
   const insets = useSafeAreaInsets();
   const ink = tone === 'ink' ? T.light : T.ink;
   return (
@@ -61,6 +62,7 @@ export function ChartMapHeader({ categoryLabel, category, accent, visionImageUrl
       <View style={styles.cat} pointerEvents="none">
         <View style={[styles.dot, { backgroundColor: accent.fill }]} />
         <Text style={[styles.catText, { color: tone === 'ink' ? accent.text : categoryLabelOnPaper(category) }]} testID="chart-category-label">{categoryLabel}</Text>
+        {intention ? <Text numberOfLines={1} style={{ flex: 1, marginRight: 16, color: ink, fontFamily: T.serif, fontSize: 16 }}>{intention}</Text> : null}
       </View>
       {hasVision ? (
         <Pressable

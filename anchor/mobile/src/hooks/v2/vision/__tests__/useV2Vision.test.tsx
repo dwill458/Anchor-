@@ -132,6 +132,75 @@ describe('useV2Vision', () => {
     expect(created).toMatchObject({ id: initial.id });
   });
 
+  it('retries note movement without expectedUpdatedAt when older backend rejects with unrecognized key', async () => {
+    const initial = { ...vision('vision-anchor-a'), anchorId: 'anchor-a', notes: [{
+      id: 'note-1',
+      visionId: 'vision-anchor-a',
+      content: { text: 'Move me' },
+      presentation: { styleId: 'sticky_blush_pink', x: .5, y: .5, width: .34, height: .34, rotation: 0, scale: 1, layerOrder: 0 },
+      createdAt: '2026-10-25T00:00:00.000Z',
+      updatedAt: '2026-10-25T01:00:00.000Z',
+    }] };
+    const moved = {
+      ...initial,
+      notes: [{
+        ...initial.notes[0],
+        presentation: { ...initial.notes[0].presentation, x: .6, y: .7 },
+        updatedAt: '2026-10-25T02:00:00.000Z',
+      }],
+    };
+    mockGet.mockResolvedValue(envelope(initial));
+    const { result } = renderHook(() => useV2Vision('anchor-a'));
+    await waitFor(() => expect(result.current.vision?.id).toBe(initial.id));
+
+    mockPatch
+      .mockRejectedValueOnce(new Error("Validation error: : Unrecognized key(s) in object: 'expectedUpdatedAt'"))
+      .mockResolvedValueOnce(envelope(moved));
+
+    await act(async () => {
+      await result.current.updateNote('note-1', {
+        presentation: moved.notes[0].presentation as never,
+      });
+    });
+
+    expect(mockPatch).toHaveBeenCalledTimes(2);
+    expect(mockPatch).toHaveBeenNthCalledWith(1, '/api/v2/visions/vision-anchor-a/notes/note-1', {
+      presentation: moved.notes[0].presentation,
+      expectedUpdatedAt: '2026-10-25T01:00:00.000Z',
+    });
+    expect(mockPatch).toHaveBeenNthCalledWith(2, '/api/v2/visions/vision-anchor-a/notes/note-1', {
+      presentation: moved.notes[0].presentation,
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.vision?.notes?.[0].presentation.x).toBe(0.6);
+  });
+
+  it('clamps note presentation coordinates to valid server bounds when moving note', async () => {
+    const initial = { ...vision('vision-anchor-a'), anchorId: 'anchor-a', notes: [{
+      id: 'note-1',
+      visionId: 'vision-anchor-a',
+      content: { text: 'Move me' },
+      presentation: { styleId: 'sticky_blush_pink', x: .5, y: .5, width: .34, height: .34, rotation: 0, scale: 1, layerOrder: 0 },
+      createdAt: '2026-10-25T00:00:00.000Z',
+      updatedAt: '2026-10-25T01:00:00.000Z',
+    }] };
+    mockGet.mockResolvedValue(envelope(initial));
+    const { result } = renderHook(() => useV2Vision('anchor-a'));
+    await waitFor(() => expect(result.current.vision?.id).toBe(initial.id));
+
+    mockPatch.mockResolvedValueOnce(envelope(initial));
+
+    await act(async () => {
+      await result.current.updateNote('note-1', {
+        presentation: { ...initial.notes[0].presentation, y: 1.15 } as never,
+      });
+    });
+
+    const sentPresentation = mockPatch.mock.calls[0][1].presentation;
+    expect(sentPresentation.y).toBeLessThan(1);
+    expect(sentPresentation.y).toBeGreaterThan(0);
+  });
+
   it('does not let an older GET erase a confirmed note on either mounted surface', async () => {
     const initial = { ...vision('vision-anchor-a'), anchorId: 'anchor-a', notes: [] };
     mockGet.mockResolvedValue(envelope(initial));
@@ -190,7 +259,7 @@ describe('useV2Vision', () => {
     const { result } = renderHook(() => useV2Vision('anchor-a'));
     await waitFor(() => expect(result.current.vision?.id).toBe(initial.id));
     await act(async () => { await result.current.updateSceneCaption('scene-vision-anchor-a', '   '); });
-    expect(mockPatch).toHaveBeenCalledWith('/api/v2/visions/vision-anchor-a/scenes/scene-vision-anchor-a', { caption: null });
+    expect(mockPatch).toHaveBeenCalledWith('/api/v2/visions/vision-anchor-a/scenes/scene-vision-anchor-a', { caption: null, expectedUpdatedAt: initial.scenes[0].updatedAt });
     expect(result.current.vision?.scenes[0].caption).toBeNull();
   });
 
@@ -350,6 +419,34 @@ describe('useV2Vision across screens', () => {
     const scene = (id: string, sortOrder: number) => ({ ...base.scenes[0], id, assetId: `asset-${id}`, resolvedImageUrl: `https://cdn.example.com/${id}.jpg`, sortOrder });
     return { ...base, scenes: [scene('dashboard', order[0]), scene('app-store', order[1])] };
   };
+
+  it('keeps a shared read alive when the screen that started it unmounts', async () => {
+    const pending = deferred<ReturnType<typeof envelope>>();
+    mockGet.mockImplementation((_url: string, config: { signal?: AbortSignal }) => new Promise((resolve, reject) => {
+      config.signal?.addEventListener('abort', () => reject(new Error('Network error. Please check your connection.')));
+      pending.promise.then(resolve);
+    }));
+    const first = renderHook(() => useV2Vision('anchor-a'));
+    const second = renderHook(() => useV2Vision('anchor-a'));
+    first.unmount();
+    await act(async () => { pending.resolve(envelope(vision('vision-anchor-a'))); await pending.promise; });
+    await waitFor(() => expect(second.result.current.vision?.id).toBe('vision-anchor-a'));
+    expect(second.result.current.error).toBeNull();
+  });
+
+  it('starts a fresh read when retry cancels its only in-flight request', async () => {
+    const secondRead = deferred<ReturnType<typeof envelope>>();
+    mockGet.mockImplementationOnce((_url: string, config: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      config.signal.addEventListener('abort', () => reject(new Error('Network error. Please check your connection.')));
+    })).mockImplementationOnce(() => secondRead.promise);
+    const screen = renderHook(() => useV2Vision('anchor-a'));
+    let retry!: Promise<void>;
+    act(() => { retry = screen.result.current.refresh(); });
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    await act(async () => { secondRead.resolve(envelope(vision('vision-anchor-a'))); await retry; });
+    expect(screen.result.current.vision?.id).toBe('vision-anchor-a');
+    expect(screen.result.current.error).toBeNull();
+  });
 
   it('shows a reorder made on one screen on every other screen for that Anchor', async () => {
     mockGet.mockResolvedValueOnce(envelope(twoScenes([0, 1])));

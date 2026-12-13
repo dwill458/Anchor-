@@ -8,6 +8,8 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { PracticeCompletionService } from '@/services/PracticeCompletionService';
 import { makeAnchor } from '@/adapters/v2/home/__tests__/fixtures';
 
+let mockAudioEpoch = 0;
+
 jest.mock('@/services/PracticeCompletionService', () => ({
   PracticeCompletionService: {
     completePracticeSession: jest.fn().mockResolvedValue(undefined),
@@ -24,7 +26,9 @@ jest.mock('@/hooks/useSessionAudio', () => ({
       seekTo: jest.fn().mockResolvedValue(undefined),
       setVolume: jest.fn(),
       isLoaded: jest.fn().mockReturnValue(true),
-      getCurrentTime: jest.fn().mockReturnValue(0),
+      // These integration tests drive completion with the shared virtual clock.
+      // Buffering and paused native positions have dedicated component regressions.
+      getCurrentTime: () => Math.max(0, (performance.now() - mockAudioEpoch) / 1000),
     })),
     cleanupAllPlayers: jest.fn(),
   }),
@@ -73,6 +77,7 @@ function emitAppState(nextState: 'active' | 'background') {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockAudioEpoch = performance.now();
 
     useAuthStore.setState({
       user: { id: accountId, email: 'test@example.com' } as any,
@@ -331,6 +336,48 @@ function emitAppState(nextState: 'active' | 'background') {
     expect(screen.getByText(/outcome is still being confirmed/i)).toBeTruthy();
 
     await act(async () => { resolveReceipt(); await Promise.resolve(); });
+    expect(screen.queryByText(/outcome is still being confirmed/i)).toBeNull();
+    expect(screen.queryByTestId('focus-complete-retry-save')).toBeNull();
+  });
+
+  it('immediately reconciles when session record is already in store during unknown state', async () => {
+    const { useSessionStore } = require('@/stores/sessionStore');
+    (PracticeCompletionService.completePracticeSession as jest.Mock).mockImplementationOnce(
+      () => new Promise(() => {})
+    );
+    render(
+      <V2PracticeSessionScreen
+        anchorId="a1" mode="focus" durationSeconds={10} source="practice_hub"
+        onBack={jest.fn()} onCompleted={jest.fn()} onFocusAgain={jest.fn()}
+      />
+    );
+    emitAppState('active');
+    await act(async () => { jest.advanceTimersByTime(800); });
+    await act(async () => { jest.advanceTimersByTime(10_000); });
+    await act(async () => { jest.advanceTimersByTime(2_300); });
+    await act(async () => { jest.advanceTimersByTime(5_000); });
+    expect(screen.getByText(/outcome is still being confirmed/i)).toBeTruthy();
+
+    const sessionId = (PracticeCompletionService.completePracticeSession as jest.Mock).mock.calls[0][0].sessionId;
+    await act(async () => {
+      useSessionStore.getState().appendCanonicalPracticeSession({
+        id: sessionId,
+        accountId: 'acc-1',
+        anchorId: 'a1',
+        practiceMode: 'focus',
+        plannedDurationSeconds: 10,
+        completedDurationSeconds: 10,
+        completionStatus: 'completed',
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        completionSource: 'practice_screen',
+        schemaVersion: 1,
+        syncState: 'synced',
+        threadStrengthBefore: 20,
+        threadStrengthAfter: 25,
+      });
+    });
+
     expect(screen.queryByText(/outcome is still being confirmed/i)).toBeNull();
     expect(screen.queryByTestId('focus-complete-retry-save')).toBeNull();
   });

@@ -1,8 +1,9 @@
-import { renderHook } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
 import { useV2HomeModel } from '../useV2HomeModel';
 import { useAnchorStore } from '@/stores/anchorStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useCourseStore } from '@/stores/courseStore';
+import { useProfileStore } from '@/stores/profileStore';
 import { makeAnchor } from './fixtures';
 
 jest.mock('@/hooks/v2/vision', () => ({
@@ -24,7 +25,7 @@ jest.mock('@/services/AuthHydrationService', () => ({
  */
 describe('useV2HomeModel selection identity', () => {
   beforeEach(() => {
-    useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'D' } as never });
+    useAuthStore.setState({ user: { id: 'user-1', email: 'e', displayName: 'D' } as never, isGuest: false });
     useCourseStore.setState({ accountId: 'user-1', activeCourse: null, courses: [], initializationStatus: 'ready' });
     useAnchorStore.setState({
       anchors: [
@@ -45,6 +46,21 @@ describe('useV2HomeModel selection identity', () => {
     expect(result.current.selectedIndex).toBe(0);
   });
 
+  it('shows the current account’s locally saved avatar and ignores it after an account switch', () => {
+    const localPhoto = 'file:///documents/profile-media/user-1.jpg';
+    const remotePhoto = 'https://example.test/avatar.jpg';
+    useProfileStore.setState({ ownerUserId: 'user-1', photo: localPhoto });
+    try {
+      const { result } = renderHook(() => useV2HomeModel());
+      expect(result.current.profilePictureUrl).toBe(localPhoto);
+
+      act(() => useAuthStore.setState({ user: { id: 'user-2', profilePictureUrl: remotePhoto } as never }));
+      expect(result.current.profilePictureUrl).toBe(remotePhoto);
+    } finally {
+      act(() => useProfileStore.getState().resetProfile());
+    }
+  });
+
   it('tracks the shared store selection instead of freezing on the first Anchor', () => {
     useAnchorStore.setState({ currentAnchorId: 'c' });
     const { result } = renderHook(() => useV2HomeModel());
@@ -52,6 +68,23 @@ describe('useV2HomeModel selection identity', () => {
     expect(result.current.selectedAnchor?.id).toBe('c');
     expect(result.current.anchorList[2].isSelected).toBe(true);
     expect(result.current.anchorList[0].isSelected).toBe(false);
+  });
+
+  it('updates the mounted Home avatar when a guest replaces or removes their photo', () => {
+    useAuthStore.setState({ user: null, isGuest: true });
+    useProfileStore.setState({ ownerUserId: null, photo: 'file:///old.jpg' });
+    try {
+      const { result } = renderHook(() => useV2HomeModel());
+      expect(result.current.profilePictureUrl).toBe('file:///old.jpg');
+
+      act(() => useProfileStore.getState().updateProfile({ photo: 'file:///new.jpg' }));
+      expect(result.current.profilePictureUrl).toBe('file:///new.jpg');
+
+      act(() => useProfileStore.getState().updateProfile({ photo: null }));
+      expect(result.current.profilePictureUrl).toBeNull();
+    } finally {
+      act(() => useProfileStore.getState().resetProfile());
+    }
   });
 
   it('keeps the hero Anchor and the dependent context on the same Anchor', () => {

@@ -2,6 +2,7 @@ import type { ScrollViewInstance } from 'react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import Animated, { useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { ArrowLeft, X } from 'lucide-react-native';
@@ -15,7 +16,7 @@ import {
 import { useV2SelectedAnchor } from '@/hooks/v2/home/useV2SelectedAnchor';
 import { useV2Vision } from '@/hooks/v2/vision';
 import { useV2ReduceMotion } from '@/hooks/v2';
-import { annualSavingsVsWeeklyPercent, planForId } from '@/adapters/v2/paywall';
+import { annualSavingsVsWeeklyPercent, planForId, planPerWeekLabel, zeroPriceLabel } from '@/adapters/v2/paywall';
 import { resolveVisionHeroImage, toV2HomeVisionState } from '@/adapters/v2/home';
 import { anchorRenderProps } from '@/components/v2/anchors/anchorPresentation';
 // DEFERRED: the single-sheet body below is replaced by the two-step flow; V2PaywallSheet stays exported.
@@ -36,7 +37,6 @@ import {
   PaywallRise,
   PaywallVisionTile,
   PlanCard,
-  TrialTimeline,
   paywallType,
   type PaywallVisionPreview,
 } from '@/components/v2/paywall/twoStep';
@@ -44,6 +44,8 @@ import { V2_PAYWALL_PRICING_FALLBACK, type V2PaywallContext, type V2PaywallPlanI
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import revenueCatService from '@/services/RevenueCatService';
 import { useTrialStatus } from '@/hooks/useTrialStatus';
+import { useAuthStore } from '@/stores/authStore';
+import { V2ProBackupScreen } from './V2ProBackupScreen';
 import { logger } from '@/utils/logger';
 import { safeHaptics } from '@/utils/haptics';
 
@@ -52,33 +54,30 @@ const COPY = {
   wordmark: 'ANCHOR',
   step1: {
     headline: 'Don’t let this become another goal you forget',
-    sub: 'You’ve already turned this intention into something real. Anchor Pro helps you keep it visible and moving forward.',
+    sub: 'You’ve made your intention visible. Anchor Pro helps you return to it and take the next step.',
     rows: {
       vision: { title: 'Vision', body: 'See what you’re building toward.' },
       practice: { title: 'Practice', body: 'Use short guided sessions to keep your Anchor active.' },
       chart: { title: 'Chart', body: 'Turn intention into your next move.' },
     },
+    trialCta: 'Try 7 days free →',
     cta: 'Continue',
+    noChargeToday: 'No charge today · Cancel anytime',
     later: 'Maybe later',
   },
   step2: {
     headline: 'Choose your plan',
     sub: 'Unlock Vision, Deep Focus, your Chart, unlimited Anchors, and more ways to practice.',
     bestValue: 'BEST VALUE',
+    bestValueTrial: 'BEST VALUE · 7 DAYS FREE',
     annual: 'Annual',
     weekly: 'Weekly',
     trialLine: '7 days free',
-    weeklyDetail: 'Shortest commitment. Billed weekly.',
+    weeklyDetail: 'Flexible, billed weekly',
     otherPlans: 'Other plans',
-    trialCta: 'Start my free trial',
+    trialCta: 'Start 7-day free trial',
     paidCta: 'Continue',
-    noChargeToday: 'No charge today',
-    timeline: (price: string) =>
-      [
-        { title: 'Today', sub: 'Start free trial' },
-        { title: 'Day 5', sub: 'We’ll remind you' },
-        { title: 'Day 7', sub: `Billed ${price}` },
-      ] as const,
+    noChargeToday: 'No charge today · Cancel anytime',
     loadingPrice: 'Loading price…',
     unavailablePrice: 'Unavailable right now',
     retry: 'Pricing is temporarily unavailable. Tap to retry.',
@@ -95,27 +94,30 @@ const PERIOD: Record<V2PaywallPlanId, { unit: string; adverb: string; every: str
 /** "Other plans" lists what the two cards do not. */
 const OTHER_PLAN_IDS: readonly V2PaywallPlanId[] = ['monthly', 'lifetime'];
 
-/** CTA label, the line under it, and the note that stands in for the timeline. */
+/** CTA label and the single reassuring line below it. */
 function selectionCopy(controller: V2PaywallController) {
-  const { selectedPlan, offersTrial, pricing, pricingStatus } = controller;
-  const price = planForId(pricing, selectedPlan).priceLabel;
-  if (selectedPlan === 'annual' && offersTrial) {
-    return { cta: COPY.step2.trialCta, below: COPY.step2.noChargeToday, note: null };
-  }
+  const { selectedPlan, offersTrialFor, pricing, pricingStatus } = controller;
+  const plan = planForId(pricing, selectedPlan);
+  const price = plan.priceLabel;
   const period = PERIOD[selectedPlan];
+  if (offersTrialFor(selectedPlan)) {
+    const zero = zeroPriceLabel(plan.currencyCode);
+    const below = price
+      ? `${zero} due today · Then ${price}/${period.unit}. Cancel anytime.`
+      : COPY.step2.noChargeToday;
+    return { cta: COPY.step2.trialCta, below, note: null };
+  }
   if (!price) {
     const pending = pricingStatus === 'loading' ? V2_PAYWALL_PRICING_FALLBACK.loading : V2_PAYWALL_PRICING_FALLBACK.unavailable;
     return { cta: COPY.step2.paidCta, below: pending, note: null };
   }
   if (selectedPlan === 'lifetime') {
-    return { cta: COPY.step2.paidCta, below: `${price} billed today, one time`, note: `Lifetime is a single payment of ${price}. No subscription.` };
+    return { cta: COPY.step2.paidCta, below: `${price} due today · One-time purchase.`, note: null };
   }
-  // Only a trial-eligible user is told a plan has no free trial; otherwise no trial language at all.
-  const noTrial = offersTrial ? `${period.name} has no free trial. ` : '';
   return {
     cta: COPY.step2.paidCta,
-    below: `${price} billed today, then ${period.adverb}`,
-    note: `${noTrial}You’re billed ${price} today, then ${period.every}.`,
+    below: `${price} due today · Renews ${period.adverb}. Cancel anytime.`,
+    note: null,
   };
 }
 
@@ -125,10 +127,9 @@ function priceLine(controller: V2PaywallController, planId: V2PaywallPlanId): st
   return controller.pricingStatus === 'loading' ? COPY.step2.loadingPrice : COPY.step2.unavailablePrice;
 }
 
-function annualDetail(controller: V2PaywallController, savings: number | null): string {
-  const price = controller.pricing.annual.priceLabel;
+/** Annual's secondary line. The trial itself is shown on the trial line, so this stays about savings and billing. */
+function annualDetail(savings: number | null): string {
   const save = savings ? `Save ${savings}% vs weekly` : null;
-  if (controller.offersTrial && price) return save ? `${save}, then ${price}/year.` : `Then ${price}/year.`;
   return save ? `${save}. Billed yearly.` : 'Billed yearly.';
 }
 
@@ -154,7 +155,25 @@ export type V2PaywallScreenProps = {
  */
 export function V2PaywallScreen({ context, onDismiss, onEntitled, onSignIn }: V2PaywallScreenProps) {
   const [planPickerOpen, setPlanPickerOpen] = React.useState(false);
-  const controller = useV2Paywall({ context, onEntitled });
+  const [pendingBackupResult, setPendingBackupResult] = React.useState<V2PaywallEntitlementResult | null>(null);
+
+  // Never gate purchasing behind sign-in. Once RevenueCat confirms entitlement,
+  // signed-in users continue immediately while guest/anonymous users are offered
+  // the optional post-purchase backup screen (`12-pro-backup`).
+  const handleEntitled = useCallback(
+    (result: V2PaywallEntitlementResult) => {
+      const auth = useAuthStore.getState();
+      const isSignedIn = Boolean(auth.user?.id) && !auth.isGuest;
+      if (isSignedIn) {
+        onEntitled(result);
+        return;
+      }
+      setPendingBackupResult(result);
+    },
+    [onEntitled],
+  );
+
+  const controller = useV2Paywall({ context, onEntitled: handleEntitled });
   const recap = useV2PaywallRecap();
 
   const openPlanPicker = useCallback(() => setPlanPickerOpen(true), []);
@@ -175,6 +194,19 @@ export function V2PaywallScreen({ context, onDismiss, onEntitled, onSignIn }: V2
       trial_days_remaining: daysRemaining,
       trial_status: subscriptionStatus,
     });
+    AnalyticsService.track(AnalyticsEvents.PAYWALL_PAGE_VIEWED, {
+      source: context,
+      context,
+      page: context === 'TRIAL_ENDED' ? 'trial_ended' : 'offer_step_1',
+      step: 1,
+    });
+    if (context !== 'GENERAL_UPGRADE' && context !== 'TRIAL_ENDED') {
+      AnalyticsService.track(AnalyticsEvents.PREMIUM_FEATURE_ATTEMPTED, {
+        feature: context,
+        entry_point: context,
+        context,
+      });
+    }
     if (typeof revenueCatService.trackCustomPaywallImpression === 'function') {
       void revenueCatService.trackCustomPaywallImpression(pricing.offeringId).catch((error) => {
         logger.warn('[v2/paywall] RevenueCat custom impression tracking failed', error);
@@ -190,9 +222,22 @@ export function V2PaywallScreen({ context, onDismiss, onEntitled, onSignIn }: V2
     [context, onDismiss],
   );
 
+  if (pendingBackupResult) {
+    return (
+      <V2ProBackupScreen
+        onDone={() => {
+          const resolved = pendingBackupResult;
+          setPendingBackupResult(null);
+          onEntitled(resolved);
+        }}
+      />
+    );
+  }
+
   if (context === 'TRIAL_ENDED') {
     return (
       <SafeAreaView edges={['top', 'bottom']} style={styles.safe} testID="v2-paywall-screen">
+        <StatusBar style="dark" />
         <V2TrialEndedPanel controller={controller} recap={recap} onSignIn={onSignIn} />
       </SafeAreaView>
     );
@@ -222,11 +267,12 @@ export function V2PaywallScreen({ context, onDismiss, onEntitled, onSignIn }: V2
 
   return (
     <View style={styles.root} testID="v2-paywall-screen">
+      <StatusBar style="dark" />
       <TwoStepPaywall controller={controller} onDismiss={handleDismiss} onViewOtherPlans={openPlanPicker} />
       <V2PlanPickerSheet
         visible={planPickerOpen}
         pricing={controller.pricing}
-        offersTrial={controller.offersTrial}
+        offersTrialFor={controller.offersTrialFor}
         selected={controller.selectedPlan}
         onSelect={controller.setSelectedPlan}
         onClose={closePlanPicker}
@@ -279,7 +325,8 @@ function TwoStepPaywall({
     };
     return [pick(0), pick(1)] as const;
   }, [W, copyBottom, offset]);
-  const contentHeight = Math.max(screenH, lowerBottom[step - 1] + insets.bottom + 0.04 * W);
+  const bottomSafePad = Math.max(insets.bottom, 20) + 18;
+  const contentHeight = Math.max(screenH, lowerBottom[step - 1] + bottomSafePad);
 
   const measureInto = (setter: React.Dispatch<React.SetStateAction<[number, number]>>, index: 0 | 1) => (event: LayoutChangeEvent) => {
     const { y, height } = event.nativeEvent.layout;
@@ -364,10 +411,21 @@ function TwoStepPaywall({
   const selectedPurchasable = planForId(controller.pricing, controller.selectedPlan).purchasable;
   const purchasing = controller.purchaseState === 'submitting';
   const otherPlansAvailable = OTHER_PLAN_IDS.some((id) => planForId(controller.pricing, id).purchasable);
-  const annualPrice = controller.pricing.annual.priceLabel;
-  const trialOnOffer = controller.offersTrial && Boolean(annualPrice);
-  const showTimeline = step === 2 && controller.selectedPlan === 'annual' && trialOnOffer;
-  const annualDetailLine = annualDetail(controller, savings);
+  const anyTrialOnOffer = controller.offersTrialFor('annual') || controller.offersTrialFor('monthly');
+  const annualOffersTrial = controller.offersTrialFor('annual');
+  const annualPriceLabel = controller.pricing.annual.priceLabel;
+  const annualWeeklyEquiv = planPerWeekLabel(controller.pricing.annual);
+  const weeklyPriceLabel = controller.pricing.weekly.priceLabel;
+  // App Review 3.1.2: the amount billed is the most prominent price, so the
+  // card's large figure is the yearly price and the weekly equivalent is secondary.
+  const annualWeeklyNote = annualWeeklyEquiv ? `just ${annualWeeklyEquiv}/week` : null;
+  const annualSubtitle = annualOffersTrial && annualPriceLabel
+    ? `7-day free trial, then billed yearly${annualWeeklyNote ? ` · ${annualWeeklyNote}` : ''}`
+    : annualPriceLabel
+      ? `Billed yearly${annualWeeklyNote ? ` · ${annualWeeklyNote}` : ''}`
+      : annualDetail(savings);
+  const annualBadge = annualOffersTrial ? COPY.step2.bestValueTrial : COPY.step2.bestValue;
+  const annualSavingsLabel = savings ? `Save ${savings}%` : null;
   const step1 = step === 1;
   const step2 = step === 2;
 
@@ -390,17 +448,6 @@ function TwoStepPaywall({
     </View>
   );
 
-  const dots = (current: Step) => (
-    <View style={[styles.dots, { gap: W * 0.022, marginTop: W * 0.035 }]} accessible accessibilityLabel={`Step ${current} of 2`}>
-      {[1, 2].map((n) => (
-        <View
-          key={n}
-          style={{ width: W * 0.022, height: W * 0.022, borderRadius: W * 0.011, backgroundColor: n === current ? colors.paywall.gold : colors.paywall.hairlineStrong }}
-        />
-      ))}
-    </View>
-  );
-
   return (
     <ScrollView
       ref={scrollRef}
@@ -416,7 +463,7 @@ function TwoStepPaywall({
         {header(0, step1, COPY.step1.headline, COPY.step1.sub)}
         <View style={{ height: frames[0].lowerTop }} />
         <View onLayout={measureInto(setLowerBottom, 0)} style={{ paddingHorizontal: gutter }}>
-          <View style={{ gap: W * 0.04 }}>
+          <View style={{ gap: W * 0.032 }}>
             <PaywallRise active={step1} order={2} distance={rise} reduceMotion={reduceMotion}>
               <PaywallFeatureRow
                 W={W}
@@ -452,16 +499,25 @@ function TwoStepPaywall({
               />
             </PaywallRise>
           </View>
-          <PaywallRise active={step1} order={5} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.07 }}>
-            <PaywallCta W={W} label={COPY.step1.cta} onPress={handleContinue} visible={step1} reduceMotion={reduceMotion} testID="v2-paywall-continue" />
+          <PaywallRise active={step1} order={5} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.045 }}>
+            <PaywallCta
+              W={W}
+              label={anyTrialOnOffer ? COPY.step1.trialCta : COPY.step1.cta}
+              onPress={handleContinue}
+              visible={step1}
+              reduceMotion={reduceMotion}
+              testID="v2-paywall-continue"
+            />
+            {anyTrialOnOffer ? (
+              <Text style={[paywallType.ctaSub(W), { marginTop: W * 0.02 }]} testID="v2-paywall-step1-sub">
+                {COPY.step1.noChargeToday}
+              </Text>
+            ) : null}
           </PaywallRise>
-          <PaywallRise active={step1} order={6} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.015 }}>
+          <PaywallRise active={step1} order={6} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.01, paddingBottom: Math.max(insets.bottom, 16) + 12 }}>
             <Pressable accessibilityRole="button" accessibilityLabel={COPY.step1.later} onPress={() => onDismiss(1)} style={styles.textButton} testID="v2-paywall-maybe-later">
               <Text style={paywallType.quiet(W)}>{COPY.step1.later}</Text>
             </Pressable>
-          </PaywallRise>
-          <PaywallRise active={step1} order={7} distance={rise} reduceMotion={reduceMotion}>
-            {dots(1)}
           </PaywallRise>
         </View>
       </View>
@@ -470,20 +526,22 @@ function TwoStepPaywall({
       <View {...layerProps(1, step2)}>
         {header(1, step2, COPY.step2.headline, COPY.step2.sub)}
         <View style={{ height: frames[1].lowerTop }} />
-        <View onLayout={measureInto(setLowerBottom, 1)} style={{ paddingHorizontal: gutter }}>
-          <View accessibilityRole="radiogroup" style={{ gap: W * 0.03 }}>
+        <View onLayout={measureInto(setLowerBottom, 1)} style={{ paddingHorizontal: gutter, paddingBottom: Math.max(insets.bottom, 16) }}>
+          <View accessibilityRole="radiogroup" style={{ gap: W * 0.036 }}>
             <PaywallRise active={step2} order={2} distance={rise} reduceMotion={reduceMotion}>
               <PlanCard
                 W={W}
                 title={COPY.step2.annual}
+                subtitle={annualSubtitle}
+                priceAmount={annualPriceLabel}
+                priceSuffix={annualPriceLabel ? '/ year' : null}
+                savingsLabel={annualSavingsLabel}
                 priceLine={priceLine(controller, 'annual')}
-                trialLine={trialOnOffer ? COPY.step2.trialLine : null}
-                detailLines={[annualDetailLine]}
-                badge={COPY.step2.bestValue}
+                badge={annualBadge}
                 badgeDimmed={controller.selectedPlan !== 'annual'}
                 selected={controller.selectedPlan === 'annual'}
                 disabled={controller.pricingStatus === 'ready' && !controller.pricing.annual.purchasable}
-                accessibilityLabel={`Annual plan, ${priceLine(controller, 'annual')}.${trialOnOffer ? ` ${COPY.step2.trialLine}.` : ''} ${annualDetailLine} Best value.`}
+                accessibilityLabel={`Annual plan, ${annualPriceLabel ? `${annualPriceLabel} per year, ` : ''}${annualSubtitle}.${annualSavingsLabel ? ` ${annualSavingsLabel}.` : ''} Best value.`}
                 onPress={() => selectPlan('annual')}
                 reduceMotion={reduceMotion}
                 testID="v2-paywall-plan-annual"
@@ -493,8 +551,10 @@ function TwoStepPaywall({
               <PlanCard
                 W={W}
                 title={COPY.step2.weekly}
+                subtitle={COPY.step2.weeklyDetail}
+                priceAmount={weeklyPriceLabel}
+                priceSuffix={weeklyPriceLabel ? '/ week' : null}
                 priceLine={priceLine(controller, 'weekly')}
-                detailLines={[COPY.step2.weeklyDetail]}
                 selected={controller.selectedPlan === 'weekly'}
                 disabled={controller.pricingStatus === 'ready' && !controller.pricing.weekly.purchasable}
                 accessibilityLabel={`Weekly plan, ${priceLine(controller, 'weekly')}. ${COPY.step2.weeklyDetail}`}
@@ -506,18 +566,14 @@ function TwoStepPaywall({
           </View>
 
           {otherPlansAvailable ? (
-            <PaywallRise active={step2} order={4} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.015 }}>
+            <PaywallRise active={step2} order={4} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.02 }}>
               <Pressable accessibilityRole="button" accessibilityLabel={COPY.step2.otherPlans} onPress={onViewOtherPlans} style={styles.textButton} testID="v2-paywall-view-plans">
                 <Text style={paywallType.link(W)}>{COPY.step2.otherPlans}</Text>
               </Pressable>
             </PaywallRise>
           ) : null}
 
-          <PaywallRise active={step2} order={5} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.035 }}>
-            <TimelineSlot W={W} showTimeline={showTimeline} offersTrial={trialOnOffer} timelinePrice={annualPrice ?? ''} note={selection.note} reduceMotion={reduceMotion} />
-          </PaywallRise>
-
-          <PaywallRise active={step2} order={6} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.06 }}>
+          <PaywallRise active={step2} order={5} distance={rise} reduceMotion={reduceMotion} style={{ marginTop: W * 0.06 }}>
             <PaywallCta
               W={W}
               label={selection.cta}
@@ -542,9 +598,8 @@ function TwoStepPaywall({
             ) : null}
           </PaywallRise>
 
-          <PaywallRise active={step2} order={7} distance={rise} reduceMotion={reduceMotion}>
-            {dots(2)}
-            <View style={{ marginTop: W * 0.02 }}>
+          <PaywallRise active={step2} order={6} distance={rise} reduceMotion={reduceMotion}>
+            <View style={{ marginTop: W * 0.045 }}>
               <PaywallLegalFooter W={W} restoreState={controller.restoreState} onRestore={handleRestore} disabled={controller.busy} />
             </View>
           </PaywallRise>
@@ -595,57 +650,6 @@ function TwoStepPaywall({
         </View>
       </View>
     </ScrollView>
-  );
-}
-
-/** Trial timeline (Annual, trial-eligible) cross-faded with the plain billing note for every other choice. */
-function TimelineSlot({
-  W,
-  showTimeline,
-  offersTrial,
-  timelinePrice,
-  note,
-  reduceMotion,
-}: {
-  W: number;
-  showTimeline: boolean;
-  offersTrial: boolean;
-  timelinePrice: string;
-  note: string | null;
-  reduceMotion: boolean;
-}) {
-  // Hold the last note while it fades out behind the timeline.
-  const lastNote = useRef(note);
-  if (note) lastNote.current = note;
-  const shown = useSharedValue(showTimeline ? 1 : 0);
-  useEffect(() => {
-    shown.value = withTiming(showTimeline ? 1 : 0, { duration: reduceMotion ? 0 : PAYWALL_TIMING.planSelectMs, easing: PAYWALL_EASE_OUT });
-  }, [reduceMotion, showTimeline, shown]);
-  const timelineStyle = useAnimatedStyle(() => ({ opacity: shown.value }));
-  const noteStyle = useAnimatedStyle(() => ({ opacity: 1 - shown.value }));
-
-  return (
-    <View>
-      {offersTrial ? (
-        <Animated.View
-          style={[!showTimeline && styles.overlay, timelineStyle]}
-          pointerEvents="none"
-          accessibilityElementsHidden={!showTimeline}
-          importantForAccessibility={showTimeline ? 'auto' : 'no-hide-descendants'}
-        >
-          <TrialTimeline W={W} stops={COPY.step2.timeline(timelinePrice)} play={showTimeline} reduceMotion={reduceMotion} />
-        </Animated.View>
-      ) : null}
-      {lastNote.current ? (
-        <Animated.View
-          style={[showTimeline && styles.overlay, noteStyle]}
-          accessibilityElementsHidden={showTimeline}
-          importantForAccessibility={showTimeline ? 'no-hide-descendants' : 'auto'}
-        >
-          <Text style={paywallType.note(W)} testID="v2-paywall-billing-note">{lastNote.current}</Text>
-        </Animated.View>
-      ) : null}
-    </View>
   );
 }
 

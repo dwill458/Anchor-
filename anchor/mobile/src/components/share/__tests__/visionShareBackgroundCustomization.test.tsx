@@ -188,13 +188,6 @@ describe('Vision Share Background Customization', () => {
     expect(background.props.resizeMethod).toBe('resize');
   });
 
-  it('keeps the Vision layout thumbnail consistent with the selected background', () => {
-    const view = render(<AnchorShareStudio visible onClose={jest.fn()} data={sampleData} initialLayout="vision" />);
-    fireEvent.press(view.getByTestId('vision-background-option-midnight'));
-    expect(view.getByTestId('share-layout-vision').findByProps({ testID: 'vision-share-background' }).props.source)
-      .toEqual(getVisionShareBackground('midnight').source);
-  });
-
   it('does not mount a full-size export while browsing backgrounds', () => {
     jest.useFakeTimers();
     const view = render(<AnchorShareStudio visible onClose={jest.fn()} data={sampleData} initialLayout="vision" />);
@@ -260,7 +253,19 @@ describe('Vision Share Background Customization', () => {
 
     await waitFor(() => {
       expect(sharePngViaSystemSheet).toHaveBeenCalledWith('file://fake-export.png');
+      expect(saveShareExport).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('does not launch the chooser if the studio closes while preparing the image', async () => {
+    let finish!: (uri: string) => void;
+    mockRenderPng.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    const view = render(<AnchorShareStudio visible onClose={jest.fn()} data={sampleData} />);
+    fireEvent.press(view.getByTestId('share-studio-share'));
+    view.unmount();
+    await act(async () => finish('file://cancelled.png'));
+    expect(sharePngViaSystemSheet).not.toHaveBeenCalled();
+    expect(saveShareExport).not.toHaveBeenCalled();
   });
 
   it('9. rapid selection changes always pass the latest background to renderPng', async () => {

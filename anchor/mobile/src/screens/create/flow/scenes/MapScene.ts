@@ -1,5 +1,5 @@
 import { colors } from '@/theme/colors';
-import { SANS, W, distinctSegments, type MapLayout, type Pt } from '../geometry';
+import { SANS, SERIF, W, distinctSegments, type MapLayout, type Pt } from '../geometry';
 import { clamp, ease, easeOut, lerp, segmentU, smooth } from '../motion';
 import type { Painter } from '../painter';
 import { CAPTION_Y, drawCaption } from './DistillScene';
@@ -58,28 +58,36 @@ export function drawCellNumber(
 }
 
 /** The ritual line under the grid: the whole lesson of this beat. */
-export const MAP_RITUAL_CAPTION = 'Letters become numbers. Numbers become the path.';
-/** The field line sits just above it. */
-const FIELD_CAPTION_Y = CAPTION_Y - 26;
+export const MAP_RITUAL_CAPTION = 'Your words become coordinates.';
+const MAP_RITUAL_SUB_LINE_1 = 'Each unique consonant plots the next point';
+const MAP_RITUAL_SUB_LINE_2 = 'on your path.';
 
 /**
- * The two captions of the Map beat: the field the intention takes shape on (one line, by function)
- * and the ritual line. `tt` is seconds into the beat; both are gone before Forget begins.
+ * The two captions of the Map beat: headline + subcopy explaining consonant coordinate mapping.
+ * `tt` is seconds into the beat; both are gone before Forget begins.
  */
 function drawMapCaptions(p: Painter, pal: Palette, ctx: SceneContext, tt: number, duration: number): void {
   const out = 1 - smooth(duration - 0.4, duration - 0.05, tt);
-  if (ctx.fieldLine) {
-    const a = ctx.reduceMotion ? 1 : smooth(0.15, 0.65, tt);
-    if (a * out > 0.003) {
-      p.text(ctx.fieldLine, W / 2, FIELD_CAPTION_Y, {
-        font: SANS(14),
-        color: pal.fg,
-        alpha: 0.78 * a * out,
-        align: 'center',
-      });
-    }
-  }
-  drawCaption(p, pal, MAP_RITUAL_CAPTION, (ctx.reduceMotion ? 1 : smooth(0.8, 1.4, tt)) * out, { time: tt, reduceMotion: ctx.reduceMotion });
+  const a = (ctx.reduceMotion ? 1 : smooth(0.4, 1.0, tt)) * out;
+  if (a <= 0.003) return;
+  p.text(MAP_RITUAL_CAPTION, W / 2, CAPTION_Y - 34, {
+    font: SERIF(24),
+    color: pal.fg,
+    alpha: 0.96 * a,
+    align: 'center',
+  });
+  p.text(MAP_RITUAL_SUB_LINE_1, W / 2, CAPTION_Y - 6, {
+    font: SANS(13.5),
+    color: '#C9CBD6',
+    alpha: 0.9 * a,
+    align: 'center',
+  });
+  p.text(MAP_RITUAL_SUB_LINE_2, W / 2, CAPTION_Y + 13, {
+    font: SANS(13.5),
+    color: '#C9CBD6',
+    alpha: 0.9 * a,
+    align: 'center',
+  });
 }
 
 /**

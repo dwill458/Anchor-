@@ -1,8 +1,8 @@
 import { apiClient, ApiClientError } from '@/services/ApiClient';
-import type { CourseDetail, CourseSummary, WaypointKind, WaypointProgressMode } from '@/types/chart';
+import type { MoveGuidance, CompleteWaypointRequest, CompleteWaypointResponse, CourseDetail, CourseSummary, MovePlanInput, WaypointKind, WaypointProgressMode } from '@/types/chart';
 
 /**
- * Anchor 2.0 Chart endpoints (/api/v2). Waypoint completion, edits, reorder
+ * Anchor 2.0 Chart endpoints (/api/v2). Waypoint edits, reorder
  * and removal stay on the canonical /api/courses client (ChartApiClient).
  */
 
@@ -34,7 +34,7 @@ export type ChartProposalWaypoint = {
   metricLabel: string | null;
   metricTarget: number | null;
   metricBaseline: number | null;
-  moves?: Array<{ title: string; rationale: string | null }>;
+  moves?: Array<MoveGuidance & { title: string; rationale: string | null; cue?: string | null }>;
 };
 
 export type ChartProposal = {
@@ -47,7 +47,7 @@ export type ChartProposal = {
   routeScope?: 'DESTINATION' | 'NEXT_STRETCH';
   complexity: ChartComplexity;
   waypoints: ChartProposalWaypoint[];
-  suggestedOneMove: { title: string; rationale: string | null } | null;
+  suggestedOneMove: MoveGuidance & { title: string; rationale: string | null; cue?: string | null } | null;
   guidance: string | null;
   generation: { source: 'ai' | 'template'; fallbackUsed: boolean; needsNaming: boolean };
   createdAt: string;
@@ -86,7 +86,7 @@ export type RouteWaypointInput = {
   metricLabel?: string | null;
   metricBaseline?: number | null;
   metricTarget?: number | null;
-  suggestedMoves?: Array<{ title: string; rationale?: string | null }>;
+  suggestedMoves?: Array<MoveGuidance & { title: string; rationale?: string | null; cue?: string | null }>;
 };
 
 export type MoveCompletionResult = {
@@ -128,7 +128,8 @@ export function classifyChartError(error: unknown): ChartRequestError {
     const code = error.code;
     const details = error.details;
     if (code === 'FEATURE_DISABLED') return new ChartRequestError('disabled', code, details);
-    if (code === 'CHART_PREMIUM_REQUIRED') return new ChartRequestError('premium_required', code, details);
+    // The free daily Route Preview cap is an upgrade moment, not a generic rate limit.
+    if (code === 'CHART_PREMIUM_REQUIRED' || code === 'CHART_FREE_DAILY_LIMIT') return new ChartRequestError('premium_required', code, details);
     if (code === 'ROUTE_REWRITE_CONFIRMATION_REQUIRED') return new ChartRequestError('confirmation_required', code, details);
     if (code === 'ANCHOR_UNAVAILABLE') return new ChartRequestError('anchor_released', code, details);
     if (code === 'CHART_PLAN_RATE_LIMITED' || error.status === 429) return new ChartRequestError('rate_limited', code, details);
@@ -221,7 +222,7 @@ export const chartV2Api = {
       routeScope?: 'DESTINATION' | 'NEXT_STRETCH';
       complexity?: ChartComplexity | null;
       waypoints: Omit<RouteWaypointInput, 'id'>[];
-      oneMove?: { title: string; rationale?: string | null } | null;
+      oneMove?: MoveGuidance & { title: string; rationale?: string | null; cue?: string | null } | null;
     }
   ): Promise<CourseDetail> {
     return call(() => apiClient.post(`/api/v2/anchors/${enc(anchorId)}/chart`, body));
@@ -238,7 +239,7 @@ export const chartV2Api = {
       adjustmentReason?: string | null;
       confirmRewrite?: boolean;
       routeScope?: 'DESTINATION' | 'NEXT_STRETCH';
-      oneMove?: { title: string; rationale?: string | null } | null;
+      oneMove?: MoveGuidance & { title: string; rationale?: string | null; cue?: string | null } | null;
     }
   ): Promise<CourseDetail> {
     return call(() => apiClient.put(`/api/v2/charts/${enc(courseId)}/route`, body));
@@ -246,7 +247,7 @@ export const chartV2Api = {
 
   addMove(
     courseId: string,
-    body: { idempotencyKey: string; waypointId: string; title: string; rationale?: string | null; makeCurrent?: boolean }
+    body: { idempotencyKey: string; waypointId: string; title: string; rationale?: string | null; makeCurrent?: boolean; plan?: MovePlanInput | null }
   ): Promise<CourseDetail> {
     return call(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/moves`, body));
   },
@@ -254,13 +255,17 @@ export const chartV2Api = {
   updateMove(
     courseId: string,
     moveId: string,
-    body: { title?: string; rationale?: string | null; accept?: boolean; makeCurrent?: boolean }
+    body: { title?: string; rationale?: string | null; accept?: boolean; makeCurrent?: boolean; plan?: MovePlanInput | null }
   ): Promise<CourseDetail> {
     return call(() => apiClient.patch(`/api/v2/charts/${enc(courseId)}/moves/${enc(moveId)}`, body));
   },
 
   completeMove(courseId: string, moveId: string): Promise<MoveCompletionResult> {
     return call(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/moves/${enc(moveId)}/complete`));
+  },
+
+  completeWaypoint(courseId: string, waypointId: string, input: Pick<CompleteWaypointRequest, 'idempotencyKey' | 'expectedCourseVersion'>): Promise<CompleteWaypointResponse & { chart: CourseDetail }> {
+    return call(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/waypoints/${enc(waypointId)}/complete`, input));
   },
 
   dismissMove(courseId: string, moveId: string): Promise<CourseDetail> {

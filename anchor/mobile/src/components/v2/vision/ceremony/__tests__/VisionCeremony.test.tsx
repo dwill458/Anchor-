@@ -27,14 +27,19 @@ jest.mock('@/hooks/v2/vision/visionPhotoFitProcessing', () => ({
 jest.mock('@/hooks/useAppPerformanceTier', () => ({ useAppPerformanceTier: () => 'high' }));
 
 let mockJob: any = null;
+let mockConversation: any = undefined;
 let mockReduced = false;
 let mockError: string | null = null, mockErrorCode: string | null = null;
 const mockStart = jest.fn(async () => true), mockRetry = jest.fn(async () => true), mockRefresh = jest.fn(async () => undefined);
 let mockCeremonyRenders = 0;
 const mockPicker = jest.fn(), mockSinglePick = jest.fn(), mockSourceUpload = jest.fn();
 jest.mock('@/hooks/v2/vision', () => ({
-  useV2VisionSceneGeneration: () => { mockCeremonyRenders += 1; return { job: mockJob, error: mockError, errorCode: mockErrorCode, lastErrorCode: () => mockErrorCode, start: mockStart, retry: mockRetry, refresh: mockRefresh }; },
+  useV2VisionSceneGeneration: () => { mockCeremonyRenders += 1; return { job: mockJob, error: mockError, errorCode: mockErrorCode, lastErrorCode: () => mockErrorCode, start: mockStart, retry: mockRetry, refresh: mockRefresh, conversation: mockConversation }; },
   pickVisionPhoto: (...args: unknown[]) => mockSinglePick(...args),
+  pickVisionReferences: async (_limit: number, quality: number) => {
+    const result = await mockSinglePick('library', quality);
+    return result?.status === 'picked' ? { status: 'picked', photos: [result.photo] } : result;
+  },
   uploadVisionPhoto: (...args: unknown[]) => mockSourceUpload(...args),
   useVisionAppearanceReference: () => ({ profilePhoto: null, enabledByPreference: false, reference: null, loading: false, saving: false, upload: jest.fn(), remove: jest.fn(), setProfilePreference: jest.fn() }),
 }));
@@ -61,7 +66,9 @@ function setup(overrides: Partial<VisionCeremonyProps> = {}, settle = true) {
 /** The own-photo path starts from the composer: the CTA opens it, then its own-photo link (each tap in its own act, so the composer has rendered). */
 async function pressOwnPhotos(view: ReturnType<typeof setup>) {
   await act(async () => { fireEvent.press(view.getByLabelText(copy.createVision)); });
+  await act(async () => { fireEvent.press(view.getByTestId('vision-own-photo-link')); });
   await act(async () => { fireEvent.press(view.getByTestId('vision-add-photos')); });
+  await act(async () => { jest.advanceTimersByTime(400); });
 }
 async function advance(ms: number) { await act(async () => { jest.advanceTimersByTime(ms); }); }
 async function develop(view: ReturnType<typeof setup>, count: number) {
@@ -75,7 +82,8 @@ async function choose(view: ReturnType<typeof setup>, index = 0) {
   fireEvent.press(view.getByTestId(`scene-candidate-c${index}`));
 }
 async function seal(view: ReturnType<typeof setup>) {
-  fireEvent.press(view.queryByTestId('vision-complete-vision') ?? view.getByTestId('vision-ceremony-keep'));
+  const complete = view.queryByTestId('vision-complete-vision');
+  if (complete) fireEvent.press(complete); else fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
   await advance(200);
   await advance(CEREMONY.printMoveMs + CEREMONY.stampMs + CEREMONY.sealHoldMs + CEREMONY.boardRiseMs + 1);
 }
@@ -114,13 +122,20 @@ describe('Vision ceremony', () => {
     await act(async () => { fireEvent.press(view.getByTestId('vision-generate')); });
     expect(mockStart).toHaveBeenCalledWith(longDraft.trim(), null);
   });
+  it('lets taps reach the description field through invisible ceremony slots', () => {
+    const view = setup({ startAt: 'describe' });
+    expect(view.getByTestId('vision-ceremony-slot-0').props.pointerEvents).toBe('none');
+    expect(view.getByTestId('vision-ceremony-slot-1').props.pointerEvents).toBe('none');
+    expect(view.getByTestId('vision-ceremony-anchor').props.pointerEvents).toBe('none');
+    expect(view.getByTestId('vision-prompt-input')).toBeTruthy();
+  });
   it('opens and applies the developer model selector from the active describe screen', () => {
     const view = setup(); fireEvent.press(view.getByLabelText(copy.createVision));
     fireEvent(view.getByTestId('vision-prompt-input'), 'focus');
     fireEvent.press(view.getByTestId('dev-image-model-vision'));
-    fireEvent.press(view.getByLabelText('OpenAI Flare'));
-    expect(useDevImageModelStore.getState().vision).toBe('gpt-image-2.5-flare');
-    expect(view.getByTestId('dev-image-model-vision').props.accessibilityLabel).toBe('Dev model: OpenAI Flare');
+    fireEvent.press(view.getByLabelText('GPT-Image 2.6 Flare'));
+    expect(useDevImageModelStore.getState().vision).toBe('gpt-image-2.6-flare');
+    expect(view.getByTestId('dev-image-model-vision').props.accessibilityLabel).toBe('Dev model: GPT-Image 2.6 Flare');
   });
   it('a PARTIAL job develops only its real image and never reveals a missing slot', async () => {
     mockJob = job('PARTIAL', candidates.slice(0, 1));
@@ -130,6 +145,20 @@ describe('Vision ceremony', () => {
     await develop(view, 1);
     expect(view.getByText(copy.second)).toBeTruthy(); expect(view.queryByTestId('scene-candidate-c0')).toBeNull();
     expect(view.onAssemble).not.toHaveBeenCalled();
+  });
+  it('a conversation first round chooses from the ceremony two-up: no inspect screen, no per-print buttons', async () => {
+    mockJob = { ...job(), sessionId: 'conversation-session', roundNumber: 0, operation: 'CREATE' };
+    const view = setup();
+    fireEvent.press(view.getByLabelText(copy.createVision));
+    await act(async () => { fireEvent.press(view.getByTestId('vision-generate')); });
+    await develop(view, 2);
+    expect(view.queryByTestId('vision-conversation-selection')).toBeNull();
+    expect(view.queryByText('Use This One')).toBeNull();
+    expect(view.queryByText('Refine')).toBeNull();
+    expect(view.getByText(copy.chooseBody)).toBeTruthy();
+
+    fireEvent.press(view.getByTestId('scene-candidate-c1'));
+    expect(view.getByTestId('vision-ceremony-print-1-caption')).toBeTruthy();
   });
   it('Choose is one tap, Keep edits the caption, and Seal saves once with that caption', async () => {
     mockJob = job(); const view = setup(); await choose(view, 1);
@@ -160,7 +189,7 @@ describe('Vision ceremony', () => {
     await act(async () => { fireEvent.press(view.getByTestId('vision-generate')); });
     await develop(view, 1);
     fireEvent.press(view.getByTestId('scene-candidate-c0'));
-    expect(view.getByLabelText(copy.completeVision)).toBeTruthy();
+    expect(view.getByLabelText(copy.keep)).toBeTruthy();
     expect(view.queryByText(copy.both)).toBeNull();
   });
   it.each([1, 2, 4, 7, 8])('retains and develops every selected personal photo (%i)', async count => {
@@ -231,7 +260,7 @@ describe('Vision ceremony', () => {
     expect(mockRetry).toHaveBeenCalledTimes(1);
     await advance(2800);
     fireEvent.press(view.getByTestId('scene-candidate-c0'));
-    expect(view.getByText(copy.caption)).toBeTruthy();
+    expect(view.getByText(copy.thisOne)).toBeTruthy();
     expect(view.onAssemble).not.toHaveBeenCalled();
   });
   it('own-photo multi-select uploads while settling and saves the set only at Seal in picker order', async () => {
@@ -253,7 +282,7 @@ describe('Vision ceremony', () => {
   it('regenerate enters Describe, then follows Develop, Choose, Keep and Seal', async () => {
     mockJob = job(); const onAdd = jest.fn(async () => true);
     const view = setup({ mode: 'add', startAt: 'describe', regenerating: true, onAdd });
-    expect(view.getAllByText('What Else Do You See?').length).toBeGreaterThan(0);
+    expect(view.getAllByText('What else do you see?').length).toBeGreaterThan(0);
     await act(async () => { fireEvent.press(view.getByTestId('vision-scene-generate')); }); await develop(view, 2);
     fireEvent.press(view.getByTestId('scene-candidate-c0')); await seal(view);
     expect(onAdd).toHaveBeenCalledWith({ assetId: 'asset-0', prompt: 'Moment 0', caption: base.anchorIntention });
@@ -311,7 +340,7 @@ describe('Vision ceremony', () => {
     fireEvent(view.getByTestId('vision-ceremony-print-1-sharp'), 'error'); await develop(view, 1);
     expect(view.getByTestId('scene-candidate-c0').props.accessibilityState.disabled).toBeFalsy();
     expect(view.getByTestId('scene-candidate-c1').props.accessibilityState.disabled).toBe(true);
-    fireEvent.press(view.getByTestId('scene-candidate-c0')); expect(view.getByTestId('vision-complete-vision')).toBeTruthy();
+    fireEvent.press(view.getByTestId('scene-candidate-c0')); expect(view.getByTestId('vision-ceremony-keep')).toBeTruthy();
   });
   it('retry retains development readiness for a partial image reused by the server', async () => {
     mockJob = job('FAILED', candidates.slice(0, 1)); const view = setup();
@@ -319,7 +348,7 @@ describe('Vision ceremony', () => {
     mockRetry.mockImplementationOnce(async () => { mockJob = job('COMPLETE', candidates.slice(0, 1)); return true; });
     await act(async () => { fireEvent.press(view.getByText(copy.retry)); }); await advance(3600);
     expect(view.getByText(copy.choose)).toBeTruthy(); fireEvent.press(view.getByTestId('scene-candidate-c0'));
-    expect(view.getByTestId('vision-complete-vision')).toBeTruthy();
+    expect(view.getByTestId('vision-ceremony-keep')).toBeTruthy();
   });
   it('retries a failed generated image URL and lets the user choose it after reload', async () => {
     mockJob = job(); const view = setup(); await choose(view, 0);
@@ -343,7 +372,8 @@ describe('Vision ceremony', () => {
     const add = setup({ mode: 'add' });
     expect(AnalyticsService.track).not.toHaveBeenCalledWith('vision_image_add_started', expect.anything());
     mockSinglePick.mockResolvedValue({ status: 'cancelled' });
-    fireEvent.press(add.getByLabelText(copy.addScene)); await act(async () => { fireEvent.press(add.getByTestId('vision-add-camera')); });
+    fireEvent.press(add.getByLabelText(copy.addScene)); await act(async () => { fireEvent.press(add.getByTestId('vision-own-photo-link')); });
+    await act(async () => { fireEvent.press(add.getByTestId('vision-add-camera')); }); await act(async () => { jest.advanceTimersByTime(400); });
     expect(AnalyticsService.track).toHaveBeenCalledWith('vision_image_add_started', { anchor_id: 'anchor', source_type: 'camera' });
   });
   const bedCalls = () => (playCreationSound as jest.Mock).mock.calls.filter(([id]) => id === 'formBed').length;
@@ -373,7 +403,7 @@ describe('Vision ceremony', () => {
     mockJob = job(); const view = setup(); await choose(view);
     const taps = () => (playCreationSound as jest.Mock).mock.calls.filter(([id]) => id === 'uiTap').length;
     expect(taps()).toBe(1);
-    fireEvent.press(view.getByTestId('vision-ceremony-keep')); expect(taps()).toBe(2);
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } }); expect(taps()).toBe(2);
   });
   const anchorOpacity = (view: ReturnType<typeof setup>) => { const node = view.getByTestId('vision-ceremony-anchor'); return node.props.jestAnimatedStyle?.value?.opacity ?? StyleSheet.flatten(node.props.style).opacity; };
   const soundCalls = (id: string) => (playCreationSound as jest.Mock).mock.calls.filter(([name]) => name === id);
@@ -583,9 +613,9 @@ describe('Unified composer and prepared requests', () => {
 
   it('is one composer: reference photo, description and microphone together, with no mode toggle', () => {
     const view = setup(); fireEvent.press(view.getByLabelText(copy.createVision));
-    expect(view.getByText('Imagine Your First Scene')).toBeTruthy();
+    expect(view.getByText("When it's true, what do you see?")).toBeTruthy();
     expect(view.getByTestId('v2-vision-creation-flow-prompt-references-add')).toBeTruthy();
-    expect(view.getByTestId('vision-prompt-input').props.placeholder).toBe('Describe the moment you want to see...');
+    expect(view.getByTestId('vision-prompt-input').props.placeholder).toBe('');
     expect(view.getByLabelText('Describe it with your voice')).toBeTruthy();
     expect(view.queryByTestId('vision-path-photo')).toBeNull(); expect(view.queryByTestId('vision-path-words')).toBeNull();
   });
@@ -644,6 +674,31 @@ describe('Unified composer and prepared requests', () => {
     expect(mockStart).toHaveBeenCalledWith(expect.stringContaining('Inside the home.'), null, 'sheet-photo');
   });
 
+  it('shows actual reference upload steps and preparation until the job is accepted', async () => {
+    mockConversation = { loaded: true, session: null, draft: { current: null }, saveDraft: jest.fn() };
+    let finishFirst!: (value: { ok: true; assetId: string }) => void;
+    let finishSecond!: (value: { ok: true; assetId: string }) => void;
+    let acceptJob!: (value: boolean) => void;
+    mockSourceUpload.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
+    mockStart.mockImplementationOnce(() => new Promise(resolve => { acceptJob = resolve; }));
+    const view = setup({ mode: 'add', startAt: 'develop', autoStart: true, initialDescription: 'Inside the home.', initialReferences: [
+      { id: 'one', uri: 'file:///one.jpg', mimeType: 'image/jpeg', role: 'inspiration' },
+      { id: 'two', uri: 'file:///two.jpg', mimeType: 'image/jpeg', role: 'inspiration' },
+    ] });
+    await advance(0);
+    expect(view.getByText('Uploading photo 1 of 2')).toBeTruthy();
+    expect(view.getByLabelText('Uploading photo 1 of 2').props.accessibilityRole).toBe('progressbar');
+    expect(view.queryByText(copy.waitNote)).toBeNull();
+    await act(async () => { finishFirst({ ok: true, assetId: 'one' }); });
+    expect(view.getByText('Uploading photo 2 of 2')).toBeTruthy();
+    await act(async () => { finishSecond({ ok: true, assetId: 'two' }); });
+    expect(view.getByText('Preparing your scene')).toBeTruthy();
+    await act(async () => { acceptJob(true); });
+    expect(view.queryByTestId('vision-preparation-progress')).toBeNull();
+    mockConversation = undefined;
+  });
+
   it('a failed prepared request returns to the composer with the description and photo kept', async () => {
     mockStart.mockResolvedValue(false);
     const view = setup({ mode: 'add', startAt: 'develop', autoStart: true, initialDescription: 'The kitchen with a big island.', initialStartPhoto: { uri: 'file:///house.jpg', mimeType: 'image/jpeg' } });
@@ -665,20 +720,20 @@ describe('Vision celebration scene', () => {
   const scene = () => useCelebrationStore.getState().active;
   const impacts = () => (safeHaptics.impact as jest.Mock).mock.calls.map(call => call[0]);
   async function sealNow(view: ReturnType<typeof setup>, _holdMs: number) {
-    fireEvent.press(view.getByTestId('vision-ceremony-keep'));
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
     await advance(200);
   }
 
   it('the first-image completion tap starts the L4 scene on the shortened timeline', async () => {
     const view = setup(); await choose(view);
-    fireEvent.press(view.getByTestId('vision-ceremony-keep'));
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
     await advance(200);
     expect(view.onAssemble).toHaveBeenCalledTimes(1);
     expect(scene()).toEqual({ id: expect.stringMatching(/^vision-ceremony:/), level: 4, skippable: false });
   });
   it('a later image completion tap starts the L2 scene immediately', async () => {
     const view = setup({ firstImage: false }); await choose(view);
-    fireEvent.press(view.getByTestId('vision-ceremony-keep'));
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
     await advance(200);
     expect(view.onAssemble).toHaveBeenCalledTimes(1);
     expect(scene()).toEqual({ id: expect.stringMatching(/^vision-ceremony:/), level: 2, skippable: false });
@@ -686,7 +741,7 @@ describe('Vision celebration scene', () => {
   it('completion fires one Heavy haptic after the print movement and no Medium haptic', async () => {
     const view = setup(); await choose(view);
     (safeHaptics.impact as jest.Mock).mockClear();
-    fireEvent.press(view.getByTestId('vision-ceremony-keep'));
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
     await advance(CEREMONY.printMoveMs + CEREMONY.stampMs);
     expect(impacts()).not.toContain(ImpactFeedbackStyle.Medium);
     expect(impacts().filter(style => style === ImpactFeedbackStyle.Heavy)).toHaveLength(1);
@@ -753,7 +808,7 @@ describe('Vision celebration scene', () => {
     const onBack = jest.fn();
     const view = setup({ onBack }); await choose(view);
     const add = AppState.addEventListener as unknown as jest.Mock;
-    fireEvent.press(view.getByTestId('vision-ceremony-keep'));
+    fireEvent(view.getByTestId('vision-ceremony-keep'), 'accessibilityAction', { nativeEvent: { actionName: 'activate' } });
     await advance(200);
     const emit = (value: string) => act(() => { add.mock.calls.forEach(([, handler]) => handler(value)); });
     emit('background'); await advance(3000);

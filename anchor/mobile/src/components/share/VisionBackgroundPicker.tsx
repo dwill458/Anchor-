@@ -6,10 +6,9 @@ import {
   type VisionShareBackgroundId,
   type VisionShareBackgroundOption,
 } from './visionShareBackgrounds';
-import { SHARE_ASPECT } from './shareTypes';
 
 const THUMB_WIDTH = 48;
-const THUMB_HEIGHT = Math.round(THUMB_WIDTH * SHARE_ASPECT);
+const THUMB_HEIGHT = THUMB_WIDTH;
 
 type Props = {
   selected: VisionShareBackgroundId;

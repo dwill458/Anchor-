@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { ArrowLeft } from 'lucide-react-native';
 import Animated from 'react-native-reanimated';
 import type { AnimatedStyle } from 'react-native-reanimated';
@@ -56,6 +57,7 @@ export function V2PracticeSetupLayout({ testID, onBack, backTestID, children, si
   const footerReveal = useAnchorTransitionReveal('practiceSetup', 3);
   return (
     <SafeAreaView ref={rootRef} collapsable={false} style={[styles.safe, backdrop ? styles.transparent : null]} edges={SAFE_EDGES} testID={testID}>
+      <StatusBar style="dark" />
       {backdrop ? <Animated.View pointerEvents="none" style={StyleSheet.absoluteFill}>{backdrop}</Animated.View> : null}
       <Animated.View style={[styles.header, headerReveal, chromeStyle]}>
         <Pressable

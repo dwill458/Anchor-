@@ -68,48 +68,20 @@ export const FORM_TIMING = {
   breathPeriod: 1.8,
 } as const;
 
-const glowCache = new Map<StrokeTreatment, string>();
-
 /**
- * The hue the motion is drawn in: the style's most saturated layer colour, so Prism glows cyan-violet
- * and Joybrush amber instead of everything going white; a neutral style (Alloy, Flash) falls back to
- * its bloom. Cached per treatment — this runs every frame.
+ * The wait's motion (pen trail, lit heads, halo) glows in the app's warm gold with a parchment
+ * highlight, whatever the style. It used to take the style's most saturated hue, which read as a
+ * neon red/pink on several styles and broke from the rest of the app. The style's own material
+ * still blooms along the line underneath.
  */
-function glowColorFor(t: StrokeTreatment): string {
-  const hit = glowCache.get(t);
-  if (hit) return hit;
-  let best: [number, number, number] | null = null;
-  let bestSat = 0.18;
-  t.layers.forEach((layer) => {
-    const m = /^#([0-9a-f]{6})$/i.exec(layer.color);
-    if (!m || layer.alpha < 0.3) return;
-    const n = parseInt(m[1], 16);
-    const rgb: [number, number, number] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    const mx = Math.max(...rgb);
-    const sat = mx === 0 ? 0 : (mx - Math.min(...rgb)) / mx;
-    if (sat > bestSat && mx > 90) {
-      best = rgb;
-      bestSat = sat;
-    }
-  });
-  let out = t.bloom;
-  if (best) {
-    // The field is dark: lift a deep hue (Porcelain's underglaze blue) toward white until it glows.
-    const [r, g, b] = best as [number, number, number];
-    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    const mix = Math.min(0.7, Math.max(0.15, (0.78 - lum) * 1.5));
-    const c = (v: number) => Math.round(v + (255 - v) * mix).toString(16).padStart(2, '0');
-    out = `#${c(r)}${c(g)}${c(b)}`;
-  }
-  glowCache.set(t, out);
-  return out;
-}
+export const FORM_GLOW = '#D4AF37';
+export const FORM_HIGHLIGHT = '#F6EBCF';
 
 /** When the material has fully arrived (seconds into Form). */
 export const FORM_REVEAL_SECONDS = FORM_TIMING.redrawStart + FORM_TIMING.materialLag + FORM_TIMING.redraw;
 
 const RAW_ONLY: StrokeTreatment = {
-  bloom: '#FFFFFF',
+  bloom: FORM_HIGHLIGHT,
   layers: [{ width: RAW_STROKE_WIDTH, color: '', alpha: 0.95 }],
 };
 
@@ -171,16 +143,16 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
     drawTreatedRange(p, placed, measured, penLayer, 0, head, 1, 1, fade);
     if (head > 0.003 && head < 0.999) {
       // A short tail follows the real centreline, including separate pen strokes.
-      const trail: StrokeTreatment = { bloom: treatment.bloom, layers: [
-        { width: 8, color: treatment.bloom, alpha: 0.12 },
-        { width: 3.6, color: treatment.bloom, alpha: 0.6 },
+      const trail: StrokeTreatment = { bloom: FORM_GLOW, layers: [
+        { width: 8, color: FORM_GLOW, alpha: 0.12 },
+        { width: 3.6, color: FORM_GLOW, alpha: 0.6 },
       ] };
       drawTreatedRange(p, placed, measured, trail, Math.max(0, head - 0.055), head, 1, 1, fade);
       const tip = pointAlong(placed, measured, head);
       if (tip) {
-        p.circle(tip.x, tip.y, 9, { fill: { color: treatment.bloom, alpha: 0.12 * fade } });
-        p.circle(tip.x, tip.y, 5.2, { fill: { color: treatment.bloom, alpha: 0.5 * fade } });
-        p.circle(tip.x, tip.y, 3.6, { fill: { color: '#FFFFFF', alpha: fade } });
+        p.circle(tip.x, tip.y, 9, { fill: { color: FORM_GLOW, alpha: 0.12 * fade } });
+        p.circle(tip.x, tip.y, 5.2, { fill: { color: FORM_GLOW, alpha: 0.5 * fade } });
+        p.circle(tip.x, tip.y, 3.6, { fill: { color: FORM_HIGHLIGHT, alpha: fade } });
       }
     }
   }
@@ -189,7 +161,7 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
   // line that is already finished is visibly alive (a thin white sheen vanishes on a pale line).
   if (!rm && material > 0.003) {
     const breathe = 0.5 + 0.5 * Math.sin((tf / T.breathPeriod) * Math.PI * 2);
-    const halo: StrokeTreatment = { bloom: treatment.bloom, layers: [{ width: 12, color: glowColorFor(treatment), alpha: 0.06 + 0.12 * breathe }] };
+    const halo: StrokeTreatment = { bloom: FORM_GLOW, layers: [{ width: 12, color: FORM_GLOW, alpha: 0.06 + 0.12 * breathe }] };
     drawTreatedRange(p, placed, measured, halo, 0, material, 1, 1, fade);
   }
 
@@ -207,16 +179,16 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
       drawTreatedRange(p, placed, measured, treatment, from, to, unit, 0.3 + 0.7 * (i / steps), fade);
     }
     if (material > 0.003 && material < 0.999) {
-      const sweep: StrokeTreatment = { bloom: treatment.bloom, layers: [
-        { width: 7, color: treatment.bloom, alpha: 0.22 },
-        { width: 3.2, color: treatment.bloom, alpha: 0.9 },
-        { width: 1.2, color: '#FFFFFF', alpha: 0.95 },
+      const sweep: StrokeTreatment = { bloom: FORM_GLOW, layers: [
+        { width: 7, color: FORM_GLOW, alpha: 0.22 },
+        { width: 3.2, color: FORM_GLOW, alpha: 0.9 },
+        { width: 1.2, color: FORM_HIGHLIGHT, alpha: 0.95 },
       ] };
       drawTreatedRange(p, placed, measured, sweep, Math.max(0, material - 0.07), material, unit, 1, fade);
       const tip = pointAlong(placed, measured, material);
       if (tip) {
-        p.circle(tip.x, tip.y, 6, { fill: { color: treatment.bloom, alpha: 0.28 * fade } });
-        p.circle(tip.x, tip.y, 2.6, { fill: { color: treatment.bloom, alpha: 0.95 * fade } });
+        p.circle(tip.x, tip.y, 6, { fill: { color: FORM_GLOW, alpha: 0.28 * fade } });
+        p.circle(tip.x, tip.y, 2.6, { fill: { color: FORM_GLOW, alpha: 0.95 * fade } });
       }
     }
   }
@@ -227,7 +199,7 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
   if (!rm && tf > FORM_REVEAL_SECONDS - 0.6) {
     const since = tf - FORM_REVEAL_SECONDS;
     const ramp = smooth(-0.6, -0.1, since);
-    const glow = glowColorFor(treatment);
+    const glow = FORM_GLOW;
     [0, 0.5].forEach((offset) => {
       const h = (((since / T.sheenPeriod + offset) % 1) + 1) % 1;
       if (h < 0.004) return;
@@ -236,27 +208,42 @@ export function drawForm(p: Painter, pal: Palette, ctx: SceneContext, f: FormFra
       const comet: StrokeTreatment = { bloom: glow, layers: [
         { width: 11, color: glow, alpha: 0.2 * ramp },
         { width: 4.4, color: glow, alpha: 0.7 * ramp },
-        { width: 1.6, color: '#FFFFFF', alpha: 0.95 * ramp },
+        { width: 1.6, color: FORM_HIGHLIGHT, alpha: 0.95 * ramp },
       ] };
       drawTreatedRange(p, placed, measured, comet, Math.max(0, h - T.cometTail), h, 1, 1, fade);
       const tip = pointAlong(placed, measured, h);
       if (tip) {
         p.circle(tip.x, tip.y, 8, { fill: { color: glow, alpha: 0.22 * ramp * fade } });
-        p.circle(tip.x, tip.y, 3.8, { fill: { color: '#FFFFFF', alpha: ramp * fade } });
+        p.circle(tip.x, tip.y, 3.8, { fill: { color: FORM_HIGHLIGHT, alpha: ramp * fade } });
       }
     });
   }
 
-  const applying = rm || tf >= T.redrawStart + T.materialLag;
-  drawCaption(p, pal, applying ? 'Applying your style…' : 'Drawing your line…', fade, { time: tf, reduceMotion: rm });
-  // Keep the stage visible throughout the wait. Alloy needs this expectation even if recommended.
-  const longerWait = f.longerWait || f.styleId === 'alloy';
-  if (applying && ((longerWait && f.styleName) || f.slow)) {
-    const expectation = longerWait && f.styleName
-      ? 'Forging your Anchor — this one takes a moment.'
-      : 'Still working on your anchor…';
-    p.text(expectation, W / 2, CAPTION_Y + 24, {
-      font: SANS(12), color: pal.fg, alpha: 0.84 * fade, align: 'center',
-    });
+  // Bottom progress tracker & recall tip are rendered in React (FormProgressOverlay)
+  // while this canvas preserves the line-tracing wait animation untouched.
+}
+
+/** Seconds the warm-gold dissolve takes when the Forms are ready as the ritual ends. */
+export const DISSOLVE_SECONDS = 1.35;
+
+/**
+ * The Forms were ready before the ritual finished, so there is no wait to dramatise: the settled
+ * line warms through gold and dissolves while the ink recedes and Choose rises (no Form beat).
+ */
+export function drawDissolve(p: Painter, pal: Palette, ctx: SceneContext, u: number): void {
+  drawProofLine(p, pal, ctx, 1 - smooth(0, 0.35, u));
+  if (!ctx.reduceMotion) {
+    const glow = Math.sin(Math.PI * smooth(0, 0.8, u));
+    if (glow > 0.003) {
+      const placed: PlacedStrokes = { strokes: ctx.hero.strokes, cx: HERO.x, cy: HERO.y, k: 1 };
+      const warm: StrokeTreatment = { bloom: FORM_GLOW, layers: [
+        { width: 16, color: FORM_GLOW, alpha: 0.14 * glow },
+        { width: 6, color: FORM_GLOW, alpha: 0.5 * glow },
+        { width: 2, color: FORM_HIGHLIGHT, alpha: 0.85 * glow },
+      ] };
+      drawTreatedRange(p, placed, measureStrokes(ctx.hero.strokes), warm, 0, 1, 1, 1, 1 - smooth(0.7, 1, u));
+    }
   }
+  const lineAlpha = ctx.reduceMotion ? (u < 0.5 ? 1 : 0) : 1 - smooth(0.35, 0.85, u);
+  drawAnchorLine(p, ctx.hero, pal.fg, HERO.x, HERO.y, 1, RAW_STROKE_WIDTH, lineAlpha);
 }

@@ -1,5 +1,8 @@
+// Guidance lifecycle has its own real-store integration tests. This suite tests route wiring.
+jest.mock('@/hooks/v2/guidance/useGuidanceLifecycle', () => ({ useGuidanceLifecycle: jest.fn() }));
+import { useTeachingStore } from '@/stores/teachingStore';
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 // This suite drives AnchorV2Navigator's route-wrapper wiring directly (which
 // route a callback navigates to, with what params) without depending on the
@@ -56,7 +59,7 @@ jest.mock('@react-navigation/native', () => ({
 
 jest.mock('@/components/v2/milestones/MilestoneCelebrationHost', () => ({ MilestoneCelebrationHost: () => null }));
 jest.mock('@/screens/v2/home', () => { const { Text: RNText } = require('react-native'); return { V2DevelopmentHome: () => <RNText>home-screen</RNText> }; });
-jest.mock('@/screens/v2/system', () => { const { Text: RNText } = require('react-native'); return { V2SystemGallery: () => <RNText>system-gallery</RNText>, V2EvolvingAnchorPrototype: () => <RNText>evolving-anchor</RNText> }; });
+jest.mock('@/screens/v2/system', () => { const { Text: RNText } = require('react-native'); return { V2SystemGallery: () => <RNText>system-gallery</RNText> }; });
 jest.mock('@/screens/v2/onboarding', () => { const { Text: RNText } = require('react-native'); return { V2FirstRunFlow: () => <RNText>first-run</RNText> }; });
 jest.mock('@/screens/v2/paywall', () => {
   const { Pressable: RNPressable, Text: RNText } = require('react-native');
@@ -85,7 +88,10 @@ jest.mock('@/screens/v2/anchors', () => { const { Text: RNText } = require('reac
 jest.mock('@/screens/v2/release', () => { const { Text: RNText } = require('react-native'); return { V2ReleaseScreen: () => <RNText>release</RNText> }; });
 jest.mock('@/screens/v2/weeklyInsight', () => { const { Text: RNText } = require('react-native'); return { V2WeeklyInsightScreen: () => <RNText>weekly-insight</RNText> }; });
 const mockStoreAnchors: any[] = [];
-jest.mock('@/stores/anchorStore', () => ({ useAnchorStore: { getState: () => ({ addAnchor: jest.fn(), getAnchorById: jest.fn(), anchors: mockStoreAnchors }) } }));
+jest.mock('@/stores/anchorStore', () => {
+  const getState = () => ({ addAnchor: jest.fn(), getAnchorById: jest.fn(), anchors: mockStoreAnchors });
+  return { useAnchorStore: Object.assign((select: (s: ReturnType<typeof getState>) => unknown) => select(getState()), { getState }) };
+});
 const mockHandOffPracticeToHome = jest.fn(() => Promise.resolve('started'));
 jest.mock('../practiceHandoff', () => ({ handOffPracticeToHome: (...args: any[]) => (mockHandOffPracticeToHome as any)(...args) }));
 const mockHandOffPracticeToInvitation = jest.fn(() => Promise.resolve('started'));
@@ -665,5 +671,34 @@ describe('AnchorV2Navigator invitation route options', () => {
     const options = optionsFor({ anchorId: 'a', anchorTransition: false });
     expect(options.animation).toBe('fade');
     expect(options.gestureEnabled).toBe(false);
+  });
+});
+
+describe('V2 legacy teaching backlog cleanup', () => {
+  afterEach(() => jest.restoreAllMocks());
+  it('clears hydrated backlog once on mount', () => {
+    jest.spyOn(useTeachingStore.persist, 'hasHydrated').mockReturnValue(true);
+    useTeachingStore.setState({ pendingMilestones: ['old'] });
+    const tree = render(<AnchorV2Navigator />);
+    expect(useTeachingStore.getState().pendingMilestones).toEqual([]);
+    act(() => useTeachingStore.setState({ pendingMilestones: ['later'] }));
+    tree.rerender(<AnchorV2Navigator />);
+    expect(useTeachingStore.getState().pendingMilestones).toEqual(['later']);
+  });
+  it('waits for persisted backlog hydration and unsubscribes on unmount', () => {
+    jest.spyOn(useTeachingStore.persist, 'hasHydrated').mockReturnValue(false);
+    let hydrated!: () => void;
+    const unsubscribe = jest.fn();
+    jest.spyOn(useTeachingStore.persist, 'onFinishHydration').mockImplementation(callback => {
+      hydrated = () => callback(useTeachingStore.getState());
+      return unsubscribe;
+    });
+    useTeachingStore.setState({ pendingMilestones: ['old'] });
+    const tree = render(<AnchorV2Navigator />);
+    expect(useTeachingStore.getState().pendingMilestones).toEqual(['old']);
+    act(hydrated);
+    expect(useTeachingStore.getState().pendingMilestones).toEqual([]);
+    tree.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });

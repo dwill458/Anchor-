@@ -27,13 +27,17 @@ export function defaultVisionNoteOccupancy(photoCount: number): VisionNoteOccupi
 /**
  * Suggests a normalized placement away from existing note centers. Repeated
  * notes cycle through a loose grid; board users can still reposition them.
+ * With `wholePrints` (the rects are the board's real prints, e.g. `classicVisionNoteOccupancy`) a note keeps off every
+ * print, not just its subject, and searches a finer grid for the paper between them.
  */
 export function nextVisionNotePresentation(
   styleId: VisionNotePresentation['styleId'],
   notes: readonly VisionNote[] = [],
   occupiedRects: readonly VisionNoteOccupiedRect[] = [],
   boardAspectRatio = 1,
+  options: { wholePrints?: boolean } = {},
 ): VisionNotePresentation {
+  const wholePrints = options.wholePrints === true;
   const shortSideWidth = Math.max(0.12, 0.26 * Math.min(1, boardAspectRatio));
   const noteHeight = Math.max(0.12, shortSideWidth / boardAspectRatio);
   const edgeSpots = occupiedRects.slice(0, -1).flatMap(rect => [
@@ -43,7 +47,7 @@ export function nextVisionNotePresentation(
   const spots = [...edgeSpots, ...Array.from({ length: 25 }, (_, index) => ({
     x: 0.12 + (index % 5) * 0.19,
     y: 0.12 + Math.floor(index / 5) * 0.19,
-  }))];
+  })), ...(wholePrints ? Array.from({ length: 21 * 21 }, (_, index) => ({ x: (index % 21) / 20, y: Math.floor(index / 21) / 20 })) : [])];
   const active = notes.filter(note => !note.isArchived);
   const score = (spot: { x: number; y: number }) => {
     const overlap = (rect: VisionNoteOccupiedRect) => {
@@ -55,9 +59,13 @@ export function nextVisionNotePresentation(
     // the hero, and the Anchor card. Light overlap at photo corners is welcome.
     const noteArea = shortSideWidth * noteHeight;
     const cardIndex = occupiedRects.length - 1;
-    let result = occupiedRects.reduce((sum, rect, index) => sum +
-      overlap(index === cardIndex ? rect : { ...rect, width: rect.width * 0.58, height: rect.height * 0.60 }) / noteArea *
-      (index === cardIndex ? 12 : index === 0 ? 7 : 4), 0);
+    // Real prints: on a small Classic board the note's envelope (y <= 1) can be all print, so overlap is graded. Paper and
+    // open slots first; then a smaller print's corner; never the hero's face. The middle of a print costs far more than its edge.
+    let result = occupiedRects.reduce((sum, rect, index) => sum + (wholePrints
+      ? index === cardIndex ? overlap(rect) / noteArea * 12
+        : (overlap(rect) * (index === 0 ? 8 : 3) + overlap({ ...rect, width: rect.width * 0.6, height: rect.height * 0.6 }) * (index === 0 ? 30 : 10)) / noteArea
+      : overlap(index === cardIndex ? rect : { ...rect, width: rect.width * 0.58, height: rect.height * 0.60 }) / noteArea *
+        (index === cardIndex ? 12 : index === 0 ? 7 : 4)), 0);
     if (occupiedRects.length) {
       const distance = Math.min(...occupiedRects.slice(0, -1).map(rect => Math.hypot(
         Math.max(0, Math.abs(spot.x - rect.x) - rect.width / 2),
@@ -66,7 +74,8 @@ export function nextVisionNotePresentation(
     }
     // Prefer the visible upper composition for a new note. Empty space below
     // the collage is not a better placement merely because it has no photos.
-    result += Math.max(0, spot.y - 0.38) * 8;
+    // With the real prints known, open paper lower on the board is a real place for a note, not empty space under the collage.
+    result += Math.max(0, spot.y - 0.38) * (wholePrints ? 2 : 8);
     result += Math.hypot(spot.x - 0.5, (spot.y - 0.38) * 0.5) * 0.25;
     for (const note of active) result += overlap({ x: note.presentation.x, y: note.presentation.y, width: note.presentation.width * note.presentation.scale, height: note.presentation.height * note.presentation.scale }) / noteArea * 12;
     return result;
@@ -102,18 +111,34 @@ export function nextVisionNotePresentation(
   };
 }
 
-export function clampVisionNotePresentationForAspect(p: VisionNotePresentation, _boardAspectRatio: number): VisionNotePresentation {
+export function clampVisionNotePresentationForAspect(p: VisionNotePresentation, boardAspectRatio = 1): VisionNotePresentation {
   const angle = p.rotation * Math.PI / 180;
-  // Mirror the API's conservative limits so saved geometry remains valid when
-  // adding/removing photos changes the board aspect ratio.
-  const halfWidth = (Math.abs(p.width * p.scale * Math.cos(angle)) + Math.abs(p.height * 2.65 * p.scale * Math.sin(angle))) / 2;
-  const halfHeight = (Math.abs(p.height * p.scale * Math.cos(angle)) + Math.abs(p.width / 0.45 * p.scale * Math.sin(angle))) / 2;
-  return { ...p, x: Math.min(1 - halfWidth, Math.max(halfWidth, p.x)), y: Math.min(1 - halfHeight, Math.max(halfHeight, p.y)) };
+  // Retain the existing API envelope, and extend it to the actual measured canvas.
+  // Caption growth and the new layouts may be taller than the legacy compositions.
+  const aspect = Number.isFinite(boardAspectRatio) && boardAspectRatio > 0 ? boardAspectRatio : 1;
+  const scale = Math.min(Math.max(0.5, p.scale), maximumVisionNoteScale(p, aspect));
+  const width = Math.min(0.65, Math.max(0.12, p.width));
+  const height = Math.min(0.65, Math.max(0.12, p.height));
+  const halfWidth = (Math.abs(width * scale * Math.cos(angle)) + Math.abs(height * Math.max(2.65, aspect) * scale * Math.sin(angle))) / 2;
+  const halfHeight = (Math.abs(height * scale * Math.cos(angle)) + Math.abs(width / Math.min(0.45, aspect) * scale * Math.sin(angle))) / 2;
+  const eps = 1e-5;
+  const minX = Math.min(0.5, halfWidth + eps);
+  const maxX = Math.max(0.5, 1 - halfWidth - eps);
+  const minY = Math.min(0.5, halfHeight + eps);
+  const maxY = Math.max(0.5, 1 - halfHeight - eps);
+  return {
+    ...p,
+    width,
+    height,
+    scale,
+    x: Math.min(maxX, Math.max(minX, p.x)),
+    y: Math.min(maxY, Math.max(minY, p.y)),
+  };
 }
 
 /** Conservative scale cap matching the server's supported board-aspect range. */
-export function maximumVisionNoteScale(p: VisionNotePresentation): number {
+export function maximumVisionNoteScale(p: VisionNotePresentation, boardAspectRatio=1): number {
   const angle = p.rotation * Math.PI / 180;
   const c = Math.abs(Math.cos(angle)); const s = Math.abs(Math.sin(angle));
-  return Math.max(0.5, Math.min(2, 1 / (p.width * c + p.height * 2.65 * s), 1 / (p.height * c + p.width / 0.45 * s)));
+  return Math.max(0.5, Math.min(2, 1 / (p.width * c + p.height * Math.max(2.65,boardAspectRatio) * s), 1 / (p.height * c + p.width / Math.min(0.45,boardAspectRatio) * s)));
 }

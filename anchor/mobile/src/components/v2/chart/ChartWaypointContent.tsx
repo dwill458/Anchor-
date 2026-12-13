@@ -1,3 +1,4 @@
+import { primaryMove } from '@/adapters/v2/chart/chartV2Model';
 import type { ViewInstance } from 'react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -22,6 +23,8 @@ import { isWaypointReady, PROGRESS_COPY, progressModeOf, progressSteps, progress
 import { CHART_PANEL_COPY as COPY, daysOnCourse, isDayClosed, practicedToday } from './map/chartRhythm';
 import { ChartBrushBar } from './panel/ChartBrushBar';
 import { ChartOneMoveRow } from './ChartOneMoveRow';
+import { useChatAppliedBatch } from '@/hooks/v2/chart/chatAppliedBatch';
+import { ChartAllMovesDone } from './sheet/ChartAllMovesDone';
 import { ChartConfirmSheet } from './panel/ChartConfirmSheet';
 import { ChartMovesManager } from './panel/ChartMovesManager';
 import {
@@ -53,7 +56,7 @@ type ChartActions = Pick<
   | 'editWaypoint'
   | 'removeWaypoint'
 > &
-  Partial<Pick<UseAnchorChartResult, 'setCurrentMove' | 'updateRequirement'>>;
+  Partial<Pick<UseAnchorChartResult, 'setCurrentMove' | 'updateRequirement' | 'setMovePlan'>>;
 
 type VisionLike = { imageUrl: string | null; description: string | null } | null;
 
@@ -79,7 +82,7 @@ export type ChartWaypointContentProps = {
   onOpenVision?: () => void;
   onOpenLog?: () => void;
   onRelease?: () => void;
-  onOpenPractice?: (mode: 'focus' | 'deep_prime') => void;
+  onOpenPractice?: (mode: 'focus' | 'deep_prime' | 'visualize') => void;
   /** Completes a move through the orchestrator (so the route can extend). Defaults to chart.completeMove. */
   onCompleteMove?: (moveId: string) => Promise<boolean>;
   /** Shows the "Look how far you've come." commit card for this waypoint number. */
@@ -98,13 +101,22 @@ export type ChartWaypointContentProps = {
   oneMoveRowRef?: React.RefObject<ViewInstance | null>;
   oneMoveCircleRef?: React.RefObject<ViewInstance | null>;
   oneMoveBodyRef?: React.RefObject<ViewInstance | null>;
+  /** The sheet shows the Anchor card (real Anchor, Thread Strength, Focus), so the generic Practice row is not repeated. */
+  hidePracticeRow?: boolean;
 };
 
 export type ChartWaypointTiers = {
   waypoint: NonNullable<ChartViewModel['current']>;
   value: string | null; isCurrent: boolean; peek: React.ReactNode;
+  completionNotice: React.ReactNode;
   oneMove?: React.ReactNode;
   half: React.ReactNode; full: React.ReactNode; edit: React.ReactNode;
+  /** Practiced today, from the same source the Practice row uses. */
+  practiced: boolean;
+  /** Opens the existing reach confirmation for the shown waypoint. Only set on the current waypoint. */
+  requestReach?: () => void;
+  reachBusy: boolean;
+  reachError: string | null;
 };
 export { OneMoveCard, DayClosedCard, CommitCard, MoveListRow, PanelButton, DestinationCard, CourseLogCard } from './panel/ChartPanelCards';
 
@@ -155,7 +167,7 @@ export function ChartWaypointContent({
   dayClosedHold = false,
   arrived = false,
   entrance = 'open',
-  testID, renderTiers, onExpandSheet, oneMoveRowRef, oneMoveCircleRef, oneMoveBodyRef,
+  testID, renderTiers, onExpandSheet, oneMoveRowRef, oneMoveCircleRef, oneMoveBodyRef, hidePracticeRow = false,
 }: ChartWaypointContentProps) {
   const waypoint = view.waypoints.find((item) => item.id === waypointId) ?? null;
   const accent = useMemo(() => panelAccent(category), [category]);
@@ -234,6 +246,7 @@ export function ChartWaypointContent({
     setDayClosedDismissed(false);
   }, [completedCount, waypointId, dateKey]);
 
+  const chatBatch = useChatAppliedBatch();
   if (!waypoint || !input) return null;
 
   const isCurrent = waypoint.state === 'current';
@@ -374,7 +387,8 @@ export function ChartWaypointContent({
   const showProgress = mode === 'checklist' || mode === 'numeric' || (mode === 'moves' && (input.movesTotal > 0 || isReached));
   const canUpdateProgress = isCurrent && showProgress;
 
-  const progressBlock = mode === 'completion' ? <Text style={styles.requirementText}>{isReached ? 'Reached' : 'Not reached'}{waypoint.completionCriteria ? ` · ${waypoint.completionCriteria}` : ''}</Text> : showProgress ? <WaypointProgressBlock p={p} accent={accent} reducedMotion={reducedMotion} barLabel={barLabel} valueRow={valueRow} valueText={valueText} canUpdateProgress={canUpdateProgress} openProgressSheet={openProgressSheet} /> : null;
+  // DEFERRED: the sheet no longer prints "Not reached · {criteria}"; the route list and the One Move card carry the reached-when line.
+  const progressBlock = mode === 'completion' ? (renderTiers && !isReached ? null : <Text style={styles.requirementText}>{isReached ? 'Reached' : 'Not reached'}{waypoint.completionCriteria ? ` · ${waypoint.completionCriteria}` : ''}</Text>) : showProgress ? <WaypointProgressBlock p={p} accent={accent} reducedMotion={reducedMotion} barLabel={barLabel} valueRow={valueRow} valueText={valueText} canUpdateProgress={canUpdateProgress} openProgressSheet={openProgressSheet} /> : null;
 
   const moveRows = (moves: typeof waypoint.moves, current: boolean) => moves.map(move => <MoveListRow key={move.id} move={move} accent={accent} isOneMove={current && move.id === oneMoveId} canComplete={current && move.status === 'ACTIVE'} canPromote={current && move.status === 'ACTIVE'} busy={chart.busy === `move:${move.id}` || chart.busy === `move-current:${move.id}`} onComplete={() => void completeMove(move.id)} onPromote={() => promote(move.id)} onRemove={current ? () => void chart.dismissMove(move.id) : noop} />);
   const serverCompletedForWaypoint = waypoint.moves
@@ -393,17 +407,40 @@ export function ChartWaypointContent({
   const moveWaypointTitle = rowMove
     ? view.waypoints.find((item) => item.id === rowMove.waypointId)?.title ?? waypoint.title
     : waypoint.title;
-  const oneMove = isCurrent && !arrived && !commit && rowMove
+  // Some waypoints can never become "ready" on their own: completion criteria the person judges,
+  // no progress mode, or nothing to count yet. Offer the reach action for those straight away,
+  // otherwise the sheet would leave the person with no way to move past the waypoint.
+  const selfReported = mode === 'completion' || mode === 'none'
+    || (mode === 'moves' && input.movesTotal === 0)
+    || (mode === 'checklist' && !((input.requirementsTotal ?? 0) > 0));
+  const canReach = ready || (isCurrent && selfReported);
+  const allMovesDone = Boolean(renderTiers) && isCurrent && !arrived && !commit && canReach && !rowMove;
+  const requestReach = isCurrent && !arrived ? () => { setReachError(null); setConfirmOpen(true); } : undefined;
+  const advanceLabel = waypoint.isDestination ? 'Finish route' : 'Mark waypoint reached';
+  const advanceCta = isCurrent && !arrived && !commit && canReach && requestReach
+    ? { label: `${advanceLabel} →`, busy: chart.busy === `reach:${waypoint.id}`, onPress: requestReach }
+    : null;
+  const firstBatchMove = view.waypoints.flatMap(item => item.moves).find(move => move.id === chatBatch?.firstMoveId);
+  const oneMove = allMovesDone
+    ? <ChartAllMovesDone accent={accent} busy={chart.busy === `reach:${waypoint.id}`} label={advanceLabel} onReach={requestReach!} />
+    : isCurrent && !arrived && !commit && rowMove
     ? <ChartOneMoveRow
         key={rowMove.id}
         accent={accent}
         move={rowMove}
+        firstBatchMoveCompleted={firstBatchMove?.status === 'COMPLETED'}
         waypointTitle={moveWaypointTitle}
+        waypointCriteria={view.waypoints.find((item) => item.id === rowMove.waypointId)?.completionCriteria ?? null}
         checked={Boolean(retainedCompletedMove) || rowMove.status === 'COMPLETED'}
         busy={Boolean(checkingMove === rowMove.id || chart.busy === `move:${rowMove.id}`)}
         reducedMotion={reducedMotion}
         onCheck={() => completeMove(rowMove.id)}
         onExpandSheet={onExpandSheet}
+        onSavePlan={chart.setMovePlan ? (plan) => chart.setMovePlan!(rowMove.id, plan) : undefined}
+        planBusy={chart.busy === `move-plan:${rowMove.id}`}
+        chartMoves={allMoves}
+        now={now}
+        advanceCta={advanceCta}
         rowRef={oneMoveRowRef}
         circleRef={oneMoveCircleRef}
         bodyRef={oneMoveBodyRef}
@@ -413,16 +450,17 @@ export function ChartWaypointContent({
     setLocallyCompletedMove(null);
     setDayClosedDismissed(true);
   };
-  const peek = arrived ? <Text style={styles.why} numberOfLines={2}>{view.destination}</Text> : isCurrent && commit ? <CommitCard accent={accent} number={commit.number} onCommit={onCommitDismiss ?? noop} /> : isCurrent && dayClosed ? <DayClosedCard accent={accent} practiced={practiced} hasNext={hasNextMove} onFocus={() => onOpenPractice?.('focus')} onDeepFocus={() => onOpenPractice?.('deep_prime')} onAnother={showNextMove} /> : isCurrent && !rowMove ? <OneMoveCard accent={accent} variant={waypoint.moves.some(move => move.status === 'COMPLETED') && incompleteMoves.length === 0 ? 'allDone' : 'empty'} title={null} emptyLabel={CHART_COPY.active.noMove} checked={false} busy={false} expanded={false} reducedMotion={reducedMotion} otherMovesCount={otherMoves.length} onCheck={noop} onToggle={onExpandSheet ?? (() => setExpanded(value => !value))} /> : isCurrent ? null : <View style={styles.viewingPeek}><Text style={[styles.why, styles.flex]} numberOfLines={2}>{waypoint.rationale}</Text><PanelButton label={CHART_COPY.sheet.backTo.replace('{n}', String(view.currentIndex + 1))} accent={accent} onPress={onBack} testID="chart-back-to-current" /></View>;
+  const peek = arrived ? <Text style={styles.why} numberOfLines={2}>{view.destination}</Text> : isCurrent && commit ? <CommitCard accent={accent} number={commit.number} onCommit={onCommitDismiss ?? noop} /> : isCurrent && !rowMove && allMovesDone ? null : isCurrent && !rowMove ? null : isCurrent ? null : <View style={styles.viewingPeek}><Text style={[styles.why, styles.flex]} numberOfLines={2}>{waypoint.rationale}</Text><PanelButton label={CHART_COPY.sheet.backTo.replace('{n}', String(view.currentIndex + 1))} accent={accent} onPress={onBack} testID="chart-back-to-current" /></View>;
+  // Removed stacked duplicate DayClosedCard ("Today's move is done [Focus]"); single practice bar lives below the hero card.
+  const completionNotice = null;
   const half = isCurrent && !arrived ? <>
     {progressBlock}
-    <PracticeRow accent={accent} practiced={practiced} onOpenPractice={onOpenPractice} />
-    <PanelButton label={waypoint.isDestination ? COPY.ctaMarkDestination : COPY.ctaMark} variant={ready ? 'primary' : 'outline'} accent={accent} loading={chart.busy === `reach:${waypoint.id}`} onPress={() => { setReachError(null); setConfirmOpen(true); }} testID="chart-mark-waypoint-cta" style={styles.reachCta} />
-    {reachError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-reach-error">{reachError}</Text> : null}
-    {actionError && !reachError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-action-error">{actionError}</Text> : null}
-  </> : <>{progressBlock}{moveRows(waypoint.moves, false)}{editable ? <ChartMovesManager waypoint={waypoint} isCurrent={false} oneMoveId={oneMoveId} accent={accent} chart={chart} /> : null}{actionError ? <Text style={styles.error} testID="chart-action-error">{actionError}</Text> : null}</>;
+    {hidePracticeRow ? null : <PracticeRow accent={accent} practiced={practiced} onOpenPractice={onOpenPractice} />}
+    {/* Route rows start collapsed, so a failed reach must also be reported here, where the person tapped. */}
+    {reachError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-sheet-reach-error">{reachError}</Text> : actionError ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="chart-action-error">{actionError}</Text> : null}
+  </> : <>{progressBlock}{actionError ? <Text style={styles.error} testID="chart-action-error">{actionError}</Text> : null}</>;
+  // All moves and ChartMovesManager now render strictly inside each expanded waypoint in ChartRouteList (fixing the orphaned moves under Waypoint 4 bug) and orphaned Deep Focus button is removed.
   const full = <>
-    {isCurrent && !arrived ? <>{moveRows(otherMoves, true)}<ChartMovesManager waypoint={waypoint} isCurrent oneMoveId={oneMoveId} accent={accent} chart={chart} />{dayClosed && !practiced ? <><PanelButton label={COPY.deepFocus} accent={accent} onPress={() => onOpenPractice?.('deep_prime')} testID="chart-practice-deep-focus" />{hasNextMove && !practiced ? <PanelButton label={COPY.another} accent={accent} onPress={showNextMove} testID="chart-do-another" /> : null}</> : null}</> : null}
     {arrived ? <ArrivalCard accent={accent} vision={vision} onOpenVision={onOpenVision ?? noop} onRelease={onRelease ?? noop} /> : <DestinationCard accent={accent} destination={view.destination} vision={vision} onOpenVision={onOpenVision ?? noop} />}
     <CourseLogCard accent={accent} days={daysOnCourse(view.plottedAt, now)} rows={buildChartLogRows(view, now)} expanded={logOpen} onToggle={() => setLogOpen(value => !value)} onOpenLog={onOpenLog ?? noop} />
   </>;
@@ -505,6 +543,7 @@ export function ChartWaypointContent({
                   onFocus={() => onOpenPractice?.('focus')}
                   onDeepFocus={() => onOpenPractice?.('deep_prime')}
                   onAnother={showNextMove}
+                  onDismiss={() => setDayClosedDismissed(true)}
                 />
               ) : null}
               {!dayClosed ? (
@@ -598,7 +637,7 @@ export function ChartWaypointContent({
 
   return (
     <View testID={testID ?? 'chart-waypoint-content'} style={renderTiers ? styles.sheetRoot : [styles.root, { paddingBottom: bottomInset + 24 }]}>
-      {renderTiers ? renderTiers({ waypoint, value: valueText, isCurrent, peek, oneMove, half, full, edit }) : <Animated.View style={[styles.stack, fade]} testID={isCurrent && !arrived ? 'chart-current-waypoint' : 'chart-panel-body'}>
+      {renderTiers ? renderTiers({ waypoint, value: valueText, isCurrent, peek, completionNotice, oneMove, half, full, edit, practiced, requestReach, reachBusy: chart.busy === `reach:${waypoint.id}`, reachError }) : <Animated.View style={[styles.stack, fade]} testID={isCurrent && !arrived ? 'chart-current-waypoint' : 'chart-panel-body'}>
         {body}
       </Animated.View>}
       <V2SheetModal
@@ -692,47 +731,139 @@ export function ChartWaypointContent({
         visible={editWaypointModalOpen}
         onClose={() => setEditWaypointModalOpen(false)}
         reduceMotion={reducedMotion}
+        scrimColor="rgba(4, 7, 14, 0.72)"
         testID="chart-edit-waypoint-modal"
       >
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetAvoidance}>
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.editScroll} contentContainerStyle={[styles.sheetSurface, styles.editorSurface, { paddingBottom: Math.max(bottomInset, 20) + 20 }]}>
-          <Text style={[styles.sheetTitle, styles.editorText]}>Edit Waypoint</Text>
-          <Text style={[styles.sheetSubtitle, styles.editorMuted]}>Title</Text>
-          <TextInput
-            value={titleDraft}
-            onChangeText={setTitleDraft}
-            maxLength={60}
-            accessibilityLabel="Waypoint title"
-            placeholderTextColor={T.muted}
-            style={[styles.editTitle, styles.editorField]}
-          />
-          <TextInput
-            value={rationaleDraft}
-            onChangeText={setRationaleDraft}
-            maxLength={400}
-            multiline
-            placeholder="Why this matters"
-            placeholderTextColor={T.muted}
-            accessibilityLabel="Why this waypoint matters"
-            style={[styles.editRationale, styles.editorField]}
-          />
-          <Text style={[styles.sheetSubtitle, styles.editorMuted]}>Track progress</Text>
-          <View style={styles.chipsRow}>
-            {(['numeric', 'checklist', 'completion'] as const).map(type => <Pressable key={type} accessibilityRole="radio" accessibilityState={{ selected: (trackingDraft ?? waypoint.progress) === type }} onPress={() => { setTrackingDraft(type); setUnitDraft(waypoint.metric?.label ?? ''); setBaselineDraft(String(input.metric?.baseline ?? '')); setTargetDraft(String(waypoint.metric?.target ?? '')); setRequirementsDraft((waypoint.requirements ?? []).map(r => r.title).join('\n')); }} style={[styles.sheetChip, styles.editorField]} testID={`chart-tracking-${type}`}><Text style={[styles.sheetChipText, styles.editorText]}>{type === 'numeric' ? 'Number' : type === 'checklist' ? 'Checklist' : 'Reached'}</Text></Pressable>)}
+          <View style={styles.editModalSheet}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.editModalHeader}>
+              <Text style={styles.editModalTitle}>Edit Waypoint</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                onPress={() => { setEditWaypointModalOpen(false); setTrackingDraft(null); setEditError(null); }}
+                hitSlop={10}
+                style={styles.editCloseBtn}
+                testID="chart-edit-waypoint-cancel"
+              >
+                <Text style={styles.editCloseText}>Cancel</Text>
+              </Pressable>
+            </View>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              style={styles.editScroll}
+              contentContainerStyle={styles.editScrollContent}
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.editFieldLabel}>Waypoint title</Text>
+              <TextInput
+                value={titleDraft}
+                onChangeText={setTitleDraft}
+                maxLength={120}
+                multiline
+                scrollEnabled={false}
+                textAlignVertical="top"
+                accessibilityLabel="Waypoint title"
+                placeholder="Waypoint title"
+                placeholderTextColor="#9AA1AE"
+                style={styles.editDarkTitleInput}
+                testID="chart-edit-waypoint-title"
+              />
+              <Text style={styles.editFieldLabel}>Reached when</Text>
+              <TextInput
+                value={rationaleDraft}
+                onChangeText={setRationaleDraft}
+                maxLength={400}
+                multiline
+                scrollEnabled={false}
+                textAlignVertical="top"
+                placeholder="Why this matters"
+                placeholderTextColor="#9AA1AE"
+                accessibilityLabel="Why this waypoint matters"
+                style={styles.editDarkRationaleInput}
+                testID="chart-edit-waypoint-rationale"
+              />
+              <Text style={styles.editFieldLabel}>Track progress</Text>
+              <View style={styles.chipsRow}>
+                {(['numeric', 'checklist', 'completion'] as const).map(type => {
+                  const selected = (trackingDraft ?? waypoint.progress) === type;
+                  return (
+                    <Pressable
+                      key={type}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                      onPress={() => {
+                        setTrackingDraft(type);
+                        setUnitDraft(waypoint.metric?.label ?? '');
+                        setBaselineDraft(String(input.metric?.baseline ?? ''));
+                        setTargetDraft(String(waypoint.metric?.target ?? ''));
+                        setRequirementsDraft((waypoint.requirements ?? []).map(r => r.title).join('\n'));
+                      }}
+                      style={[styles.editModeChip, selected && styles.editModeChipSelected]}
+                      testID={`chart-tracking-${type}`}
+                    >
+                      <Text style={[styles.editModeChipText, selected && styles.editModeChipTextSelected]}>
+                        {type === 'numeric' ? 'Number' : type === 'checklist' ? 'Checklist' : 'Reached'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {trackingDraft === 'numeric' ? <>
+                <TextInput style={styles.editDarkInput} value={unitDraft} onChangeText={setUnitDraft} placeholder="Unit (e.g. active users)" placeholderTextColor="#9AA1AE" accessibilityLabel="Metric unit" maxLength={40} />
+                <TextInput style={styles.editDarkInput} value={baselineDraft} onChangeText={setBaselineDraft} placeholder="Baseline" placeholderTextColor="#9AA1AE" accessibilityLabel="Metric baseline" keyboardType="numbers-and-punctuation" />
+                <TextInput style={styles.editDarkInput} value={targetDraft} onChangeText={setTargetDraft} placeholder="Target" placeholderTextColor="#9AA1AE" accessibilityLabel="Metric target" keyboardType="numbers-and-punctuation" />
+              </> : null}
+              {trackingDraft === 'checklist' ? (
+                <TextInput
+                  style={styles.editDarkRationaleInput}
+                  multiline
+                  scrollEnabled={false}
+                  textAlignVertical="top"
+                  value={requirementsDraft}
+                  onChangeText={setRequirementsDraft}
+                  placeholder="One observable requirement per line"
+                  placeholderTextColor="#9AA1AE"
+                  accessibilityLabel="Checklist requirements"
+                  maxLength={1600}
+                />
+              ) : null}
+              {editError ? <Text style={styles.error} accessibilityLiveRegion="polite">{editError}</Text> : null}
+              {!isCurrent && view.total > 1 ? (
+                <PanelButton
+                  label={CHART_COPY.waypoint.remove}
+                  variant="link"
+                  accent={accent}
+                  onPress={async () => {
+                    if (await chart.removeWaypoint(waypoint.id)) {
+                      setEditWaypointModalOpen(false);
+                      onBack();
+                    }
+                  }}
+                  testID="chart-edit-waypoint-remove"
+                />
+              ) : null}
+            </ScrollView>
+            <View style={[styles.editModalFooter, { paddingBottom: Math.max(bottomInset, 16) + 12 + V2_SHEET_SKIRT, marginBottom: -V2_SHEET_SKIRT }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Save changes"
+                accessibilityState={{ disabled: !!chart.busy }}
+                disabled={!!chart.busy}
+                onPress={async () => {
+                  if (await saveEdit()) {
+                    setEditWaypointModalOpen(false);
+                    setTrackingDraft(null);
+                  }
+                }}
+                style={({ pressed }) => [styles.editSaveCta, !!chart.busy && { opacity: 0.5 }, pressed && { opacity: 0.85 }]}
+                testID="chart-edit-waypoint-save"
+              >
+                <Text style={styles.editSaveCtaText}>{chart.busy === `wp-edit:${waypoint.id}` ? 'Saving…' : 'Save changes'}</Text>
+              </Pressable>
+            </View>
           </View>
-          {trackingDraft === 'numeric' ? <>
-            <TextInput style={[styles.sheetInput, styles.editorField]} value={unitDraft} onChangeText={setUnitDraft} placeholder="Unit (e.g. active users)" accessibilityLabel="Metric unit" maxLength={40} />
-            <TextInput style={[styles.sheetInput, styles.editorField]} value={baselineDraft} onChangeText={setBaselineDraft} placeholder="Baseline" accessibilityLabel="Metric baseline" keyboardType="numbers-and-punctuation" />
-            <TextInput style={[styles.sheetInput, styles.editorField]} value={targetDraft} onChangeText={setTargetDraft} placeholder="Target" accessibilityLabel="Metric target" keyboardType="numbers-and-punctuation" />
-          </> : null}
-          {trackingDraft === 'checklist' ? <TextInput style={[styles.editRationale, styles.editorField]} multiline value={requirementsDraft} onChangeText={setRequirementsDraft} placeholder="One observable requirement per line" accessibilityLabel="Checklist requirements" maxLength={1600} /> : null}
-          {editError ? <Text style={[styles.requirementText, styles.editorText]} accessibilityLiveRegion="polite">{editError}</Text> : null}
-          {!isCurrent && view.total > 1 ? <PanelButton label={CHART_COPY.waypoint.remove} variant="link" accent={accent} onPress={async () => { if (await chart.removeWaypoint(waypoint.id)) { setEditWaypointModalOpen(false); onBack(); } }} testID="chart-edit-waypoint-remove" /> : null}
-          <V2Button size="large" disabled={!!chart.busy} onPress={async () => { if (await saveEdit()) { setEditWaypointModalOpen(false); setTrackingDraft(null); } }}>
-            Save
-          </V2Button>
-          <V2Button variant="tertiary" onPress={() => { setEditWaypointModalOpen(false); setTrackingDraft(null); setEditError(null); }}>Cancel</V2Button>
-        </ScrollView>
         </KeyboardAvoidingView>
       </V2SheetModal>
 
@@ -864,7 +995,24 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   reachCta: { minHeight: 48, alignSelf: 'stretch' },
   root: { backgroundColor: T.ink, paddingTop: 10, paddingHorizontal: 16 },
-  editScroll: { maxHeight: '85%', backgroundColor: T.panel },
+  editModalSheet: { backgroundColor: '#11151D', borderTopLeftRadius: 24, borderTopRightRadius: 24, borderTopWidth: 1, borderColor: 'rgba(255, 255, 255, 0.10)', maxHeight: '90%', paddingTop: 12 },
+  editModalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255, 255, 255, 0.08)' },
+  editModalTitle: { fontFamily: T.serif, fontSize: 22, lineHeight: 26, color: '#F5F3EE' },
+  editCloseBtn: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 4 },
+  editCloseText: { fontFamily: T.sansStrong, fontSize: 14, color: '#9AA1AE' },
+  editScroll: { flexGrow: 0 },
+  editScrollContent: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 20, gap: 12 },
+  editFieldLabel: { fontFamily: T.sansStrong, fontSize: 12, lineHeight: 16, color: '#9AA1AE', letterSpacing: 0.4 },
+  editDarkTitleInput: { fontFamily: T.serif, fontSize: 22, lineHeight: 28, color: '#F5F3EE', backgroundColor: '#191F2B', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.10)', borderRadius: 13, paddingHorizontal: 14, paddingVertical: 12, minHeight: 68 },
+  editDarkRationaleInput: { fontFamily: T.sans, fontSize: 15, lineHeight: 21, color: '#F5F3EE', backgroundColor: '#191F2B', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.10)', borderRadius: 13, paddingHorizontal: 14, paddingVertical: 12, minHeight: 84 },
+  editDarkInput: { fontFamily: T.sans, fontSize: 15, color: '#F5F3EE', backgroundColor: '#191F2B', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.10)', borderRadius: 13, paddingHorizontal: 14, minHeight: 46 },
+  editModeChip: { flex: 1, height: 42, borderRadius: 21, borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', backgroundColor: '#191F2B', alignItems: 'center', justifyContent: 'center' },
+  editModeChipSelected: { borderColor: '#C83E74', backgroundColor: 'rgba(200, 62, 116, 0.18)' },
+  editModeChipText: { fontFamily: T.sansStrong, fontSize: 13.5, color: '#9AA1AE' },
+  editModeChipTextSelected: { color: '#FFACCB' },
+  editModalFooter: { paddingHorizontal: 20, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255, 255, 255, 0.08)', backgroundColor: '#11151D' },
+  editSaveCta: { minHeight: 50, borderRadius: 25, backgroundColor: '#C83E74', alignItems: 'center', justifyContent: 'center' },
+  editSaveCtaText: { fontFamily: T.sansStrong, fontSize: 15.5, color: '#FFFFFF' },
   requirementRow: { minHeight: 48, paddingVertical: 12 },
   requirementText: { fontFamily: T.sans, fontSize: 16, lineHeight: 24, color: T.light },
   stack: { gap: 14 },

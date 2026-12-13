@@ -10,18 +10,13 @@ import {
 } from "react-native";
 import Animated, {
   Easing,
-  FadeInDown,
   ReduceMotion,
   cancelAnimation,
-  useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withDelay,
-  withRepeat,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { ArrowRight } from "lucide-react-native";
 import { useFirstRunStore } from "@/stores/v2/firstRunStore";
@@ -35,9 +30,9 @@ import type { AnchorCategory } from "@/types";
 import { V2OnboardingExplain } from "./V2OnboardingExplain";
 import { V2OnboardingFocusArea } from "./V2OnboardingFocusArea";
 import { OpeningProgressHeader } from "./OpeningProgressHeader";
+import { WelcomeShowcase } from "./WelcomeShowcase";
 import { easeInOutCubic, handoffTimeline, seg } from "./openingHandoff";
 import { categoryHandoffTimeline } from "./categoryHandoff";
-import { Screen2Backdrop } from "./screen2Backdrop";
 import { OnboardingAnalytics } from "@/services/v2/onboardingAnalytics";
 
 /** Screen 3 mounts beneath Screen 2 this long after Screen 2 starts, so it is decoded before Continue. */
@@ -47,20 +42,17 @@ const FOCUS_READY_FALLBACK_MS = 3000;
 /** Steps from the earlier eight-step onboarding; a draft saved on one resumes at the question. */
 const RETIRED_STEPS = new Set<string>(["outcome", "meaning", "friction", "system", "handoff", "life", "need", "summary"]);
 
-/**
- * Screen 1 hero: full-resolution master of the locked panorama (5760 × 1920, about 2.3 source
- * pixels per point at full screen height), rendered as-is with no blur or resize step.
- * welcome-panorama.png is the old 1024 × 341 preview of the same artwork, which is what made
- * the hero soft. Keep PANORAMA_SIZE in sync with the file.
- */
-const panorama = require("@/assets/onboarding/welcome-panorama-master.jpg");
-const PANORAMA_SIZE = { width: 5760, height: 1920 };
-/** One leg of the opening camera move. Long enough to read as a drift, not an animation. */
-const HERO_PAN_MS = 36000;
-/** The shot opens slightly pushed in, and keeps pushing in by a hair over each leg. */
-const HERO_SCALE_START = 1.06;
-const HERO_SCALE_DRIFT = 0.035;
-const lightMark = require("@/assets/home/anchor-brand-mark-light.png");
+function WelcomeAnchorLogo() {
+  return (
+    <Image
+      source={require("@/assets/images/anchor-brand-mark-cream.png")}
+      style={styles.logo}
+      resizeMode="contain"
+      fadeDuration={0}
+      accessibilityLabel="Anchor brand mark"
+    />
+  );
+}
 
 type Props = {
   onSignIn: () => void;
@@ -74,7 +66,6 @@ function Welcome({
   onStart,
   onSignIn,
   onCreate,
-  onRestore,
   onDevSkip,
   onDevSeed,
   reduceMotion,
@@ -89,235 +80,63 @@ function Welcome({
 }) {
   const windowDim = useWindowDimensions();
   const screenDim = Dimensions.get("window");
-  const width = windowDim.width || screenDim.width || 390;
   const height = windowDim.height || screenDim.height || 844;
   const insets = useSafeAreaInsets();
-
-  // The supplied locked panoramic artwork (3:1 aspect ratio) owns the entire screen.
-  // The device is a vertical camera window looking into a wider cinematic world.
-  const PANORAMA_ASPECT = PANORAMA_SIZE.width / PANORAMA_SIZE.height;
-  const panoramaHeight = height;
-  const panoramaWidth = panoramaHeight * PANORAMA_ASPECT;
-  const maxTravel = Math.max(0, panoramaWidth - width);
-  // Pan across the entire panoramic artwork from the opening room to the horizon and runner.
-  const panDistance = maxTravel;
-
-  const pan = useSharedValue(0);
-  const push = useSharedValue(0);
-  const dive = useSharedValue(0);
-  const wash = useSharedValue(0);
-  const uiOut = useSharedValue(0);
-  const travel = useSharedValue(panDistance);
-  useEffect(() => {
-    travel.value = panDistance;
-  }, [panDistance, travel]);
-  const transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [transitioning, setTransitioning] = useState(false);
-
-  // Opening shot: continuous sine drift back and forth across the full panorama.
-  // Using direct withRepeat with ReduceMotion.Never to ensure reliable playback on Android.
-  useEffect(() => {
-    if (reduceMotion) {
-      pan.value = 0;
-      push.value = 0;
-      return;
-    }
-    pan.value = withRepeat(
-      withTiming(1, {
-        duration: HERO_PAN_MS,
-        easing: Easing.inOut(Easing.sin),
-        reduceMotion: ReduceMotion.Never,
-      }),
-      -1,
-      true,
-      undefined,
-      ReduceMotion.Never,
-    );
-    push.value = withRepeat(
-      withTiming(1, {
-        duration: HERO_PAN_MS,
-        easing: Easing.inOut(Easing.sin),
-        reduceMotion: ReduceMotion.Never,
-      }),
-      -1,
-      true,
-      undefined,
-      ReduceMotion.Never,
-    );
-    return () => {
-      cancelAnimation(pan);
-      cancelAnimation(push);
-    };
-  }, [reduceMotion, pan, push]);
-
-  useEffect(() => () => {
-    if (transitionTimer.current) clearTimeout(transitionTimer.current);
-  }, []);
-
-  const panStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: -travel.value * pan.value }],
-  }));
-  // Scale is applied around the screen centre (not the far wider image's centre), so the
-  // push-in crops evenly and the pan range stays inside the artwork.
-  const pushStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: reduceMotion ? 0 : -12 * dive.value },
-      { scale: reduceMotion ? 1 : HERO_SCALE_START + HERO_SCALE_DRIFT * push.value + 0.085 * dive.value },
-    ],
-  }));
-
-  const washStyle = useAnimatedStyle(() => ({ opacity: wash.value }));
-  const uiOutStyle = useAnimatedStyle(() => ({
-    opacity: 1 - uiOut.value,
-    transform: [{ translateY: -6 * uiOut.value }],
-  }));
-
-  const start = () => {
-    if (transitioning) return;
-    setTransitioning(true);
-    // UI steps back first, the panorama keeps drifting left, and Screen 2's own
-    // environment dissolves in over it. Screen 2's first frame is that same backdrop.
-    // Reduce Motion still gets a crossfade, never a hard cut, so bypass Reanimated's system skip.
-    uiOut.value = withTiming(1, { duration: reduceMotion ? 160 : 320, reduceMotion: ReduceMotion.Never });
-    if (!reduceMotion) {
-      dive.value = withTiming(1, { duration: 680, easing: Easing.inOut(Easing.cubic), reduceMotion: ReduceMotion.Never });
-      const forwardDrift = panDistance > 0 ? Math.min(0.04, 28 / panDistance) : 0;
-      pan.value = withTiming(Math.min(1, pan.value + forwardDrift), {
-        duration: 900,
-        easing: Easing.out(Easing.cubic),
-        reduceMotion: ReduceMotion.Never,
-      });
-    }
-    wash.value = withDelay(
-      reduceMotion ? 0 : 120,
-      withTiming(1, { duration: reduceMotion ? 260 : 520, reduceMotion: ReduceMotion.Never }),
-    );
-    transitionTimer.current = setTimeout(onStart, reduceMotion ? 280 : 660);
-  };
+  const compact = height < 760;
 
   return (
     <View style={styles.fullBleed} testID="v2-onboarding-welcome">
       <StatusBar style="light" />
-      {/* 1. PANORAMIC ENVIRONMENTAL ARTWORK — full detail, never blurred; the only
-          readability treatment is the graded overlay below. */}
-      <Animated.View style={[StyleSheet.absoluteFill, pushStyle]} pointerEvents="none">
-        <Animated.Image
-          source={panorama}
-          resizeMode="cover"
-          resizeMethod="scale"
-          fadeDuration={0}
-          style={[
-            styles.panorama,
-            {
-              width: panoramaWidth,
-              height: panoramaHeight,
-            },
-            panStyle,
-          ]}
-          accessibilityIgnoresInvertColors
-        />
-      </Animated.View>
-
-      {/* Top subtle vignette to guarantee crisp contrast behind the white brand lockup */}
-      <LinearGradient
-        colors={[
-          "rgba(8, 11, 20, 0.62)",
-          "rgba(8, 11, 20, 0.28)",
-          "transparent",
-        ]}
-        locations={[0, 0.16, 0.34]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-
-      {/* 2. NATURAL DARK GRADIENT OVERLAY (Grounds lower copy & CTA without darkening the sky) */}
-      <LinearGradient
-        colors={[
-          "transparent",
-          "rgba(10, 15, 24, 0.0)",
-          "rgba(10, 15, 24, 0.38)",
-          "rgba(10, 15, 24, 0.74)",
-          "rgba(10, 15, 24, 0.94)",
-        ]}
-        locations={[0, 0.4, 0.62, 0.82, 1.0]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-
-      {/* 3. STATIC UI OVERLAY */}
-      <Animated.View
+      <View
         style={[
           styles.welcomeContentContainer,
           {
-            paddingTop: Math.max(insets.top, 16) + 14,
-            paddingBottom: Math.max(insets.bottom, 16) + 12,
+            paddingTop: Math.max(insets.top, 16) + (compact ? 10 : 18),
+            paddingBottom: Math.max(insets.bottom, 16) + 10,
           },
-          uiOutStyle,
         ]}
       >
-        {/* Confident, luminous Anchor 2.0 Brand Lockup */}
-        <Animated.View
-          entering={reduceMotion ? undefined : FadeInDown.delay(160).duration(600)}
-          style={styles.welcomeCenter}
-        >
-          <Image
-            source={lightMark}
-            resizeMode="contain"
-            style={styles.brandMark}
-            accessibilityLabel="Anchor brand mark"
-          />
+        {/* Top brand lockup */}
+        <View style={styles.welcomeCenter}>
+          <WelcomeAnchorLogo />
           <Text style={styles.wordmark}>ANCHOR</Text>
-          <Text style={styles.brandSub}>VISUAL GOAL SETTING</Text>
-        </Animated.View>
+        </View>
 
-        {/* Editorial Copy & Primary CTA */}
-        <Animated.View
-          entering={reduceMotion ? undefined : FadeInDown.delay(380).duration(700)}
-          style={styles.welcomeBottom}
-        >
-          <Text style={styles.welcomeTitle}>
-            Turn intention{"\n"}into movement.
+        <WelcomeShowcase compact={compact} reduceMotion={reduceMotion} />
+
+        {/* Editorial Copy & Immediately-Tappable Primary CTA */}
+        <View style={styles.welcomeBottom}>
+          <Text style={[styles.welcomeTitle, compact && styles.welcomeTitleCompact]}>
+            Turn one intention{"\n"}into a symbol.
           </Text>
           <Text style={styles.welcomeBody}>
-            A visual goal setting system to help you see it, reinforce it, and move toward what matters.
+            Write one clear goal. Anchor distills it into a geometric emblem you can focus on in 30 seconds a day.
           </Text>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Get started"
-            disabled={transitioning}
-            onPress={start}
-            style={[styles.welcomeCta, transitioning && styles.disabled]}
+            accessibilityLabel="Create my first Anchor"
+            onPress={onStart}
+            style={({ pressed }) => [styles.welcomeCta, pressed && { opacity: 0.9 }]}
           >
-            <Text style={styles.welcomeCtaText}>Get started</Text>
-            <ArrowRight size={20} color="#14162B" strokeWidth={2.2} />
+            <Text style={styles.welcomeCtaText}>Create my first Anchor</Text>
+            <ArrowRight size={19} color="#0F141D" strokeWidth={2.2} />
           </Pressable>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Already use Anchor? Sign in"
+            accessibilityLabel="Already have an Anchor? Sign in"
             onPress={() => { OnboardingAnalytics.cta("welcome", "sign_in"); onSignIn(); }}
             style={styles.signIn}
           >
             <Text style={styles.signInText}>
-              Already use Anchor?{" "}
+              Already have an Anchor?{" "}
               <Text style={styles.signInUnderline}>Sign in</Text>
             </Text>
           </Pressable>
 
-          {onRestore ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Restore from backup"
-              onPress={onRestore}
-              style={styles.signIn}
-            >
-              <Text style={styles.signInText}><Text style={styles.signInUnderline}>Restore from backup</Text></Text>
-            </Pressable>
-          ) : null}
-
           {__DEV__ ? (
-            <View style={{ flexDirection: "row", gap: 10, justifyContent: "center", marginTop: 14 }}>
+            <View style={{ flexDirection: "row", gap: 10, justifyContent: "center", marginTop: 10 }}>
               {onCreate ? (
                 <Pressable
                   accessibilityRole="button"
@@ -350,13 +169,8 @@ function Welcome({
               ) : null}
             </View>
           ) : null}
-        </Animated.View>
-      </Animated.View>
-
-      {/* Handoff: Screen 2's environment, mounted from the start so it is decoded before it shows */}
-      <Animated.View pointerEvents="none" style={[styles.transitionWash, washStyle]}>
-        <Screen2Backdrop width={width} height={height} />
-      </Animated.View>
+        </View>
+      </View>
     </View>
   );
 }
@@ -480,12 +294,9 @@ export function V2OnboardingJourney({ onSignIn, onCreate, onRestore, onDevSkip, 
   if (step === "welcome")
     return (
       <View style={styles.screen}>
-        <View key="prepared-bridge" style={StyleSheet.absoluteFill} pointerEvents="none">
-          <V2OnboardingExplain active={false} reduceMotion={reduceMotion} handoff={handoff} nextReady={false} onContinue={startHandoff} onSkipAnimation={(ms) => OnboardingAnalytics.bridgeSkipped(ms)} />
-        </View>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
         <Welcome
-          onStart={() => { OnboardingAnalytics.cta("welcome", "start"); setStep("bridge"); }}
+          onStart={() => { OnboardingAnalytics.cta("welcome", "start"); onCreate(); }}
           onSignIn={onSignIn}
           onCreate={onCreate}
           onRestore={onRestore}
@@ -544,99 +355,81 @@ const styles = StyleSheet.create({
   openingScreen: { backgroundColor: colors.ink.deep, overflow: "hidden" },
   paperScreen: { backgroundColor: colors.background },
   darkScreen: { backgroundColor: colors.ink.base },
-  fullBleed: { flex: 1, backgroundColor: "#0E151C", overflow: "hidden" },
-  panorama: { position: "absolute", top: 0, left: 0 },
-  transitionWash: { ...StyleSheet.absoluteFill, zIndex: 5 },
+  fullBleed: { flex: 1, backgroundColor: "#0F141D", overflow: "hidden" },
   welcomeContentContainer: {
     flex: 1,
     justifyContent: "space-between",
-    paddingHorizontal: 28,
+    paddingHorizontal: 25,
   },
   welcomeCenter: {
     alignItems: "center",
     alignSelf: "center",
   },
-  brandMark: {
-    // The opening brand moment of the entire experience: generous presence with breathing room
-    width: 60,
-    height: 78,
-    shadowColor: "#000000",
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-  },
+  // Matches the artwork's 400x495 ratio.
+  logo: { width: 34, height: 42 },
   wordmark: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    letterSpacing: 9,
-    fontFamily: "Inter-SemiBold",
-    marginTop: 14,
-    textShadowColor: "rgba(0, 0, 0, 0.45)",
-    textShadowRadius: 8,
-    textShadowOffset: { width: 0, height: 1 },
-  },
-  brandSub: {
-    color: "rgba(255, 255, 255, 0.85)",
-    fontSize: 10.5,
-    letterSpacing: 3.5,
+    color: "#DCC398",
+    fontSize: 11,
+    letterSpacing: 4.5,
     fontFamily: "Inter-SemiBold",
     marginTop: 7,
-    textShadowColor: "rgba(0, 0, 0, 0.45)",
-    textShadowRadius: 6,
-    textShadowOffset: { width: 0, height: 1 },
+    paddingLeft: 4,
   },
   welcomeBottom: {
     alignSelf: "stretch",
-    alignItems: "stretch",
+    alignItems: "center",
   },
   welcomeTitle: {
-    color: "#FFFFFF",
-    fontSize: 34,
-    lineHeight: 40,
-    fontFamily: "Inter-SemiBold",
-    letterSpacing: -0.6,
-    textAlign: "left",
+    color: "#F7F4EE",
+    fontSize: 42,
+    lineHeight: 44,
+    fontFamily: "EBGaramond-Regular",
+    textAlign: "center",
+  },
+  welcomeTitleCompact: {
+    fontSize: 36,
+    lineHeight: 38,
   },
   welcomeBody: {
-    color: "rgba(255, 255, 255, 0.82)",
+    color: "#CCCFD4",
     fontSize: 15,
     lineHeight: 22,
     fontFamily: "Inter-Regular",
-    textAlign: "left",
+    textAlign: "center",
     marginTop: 12,
-    marginBottom: 26,
-    maxWidth: 340,
+    marginBottom: 24,
+    maxWidth: 332,
   },
   welcomeCta: {
     height: 56,
-    borderRadius: 28,
-    backgroundColor: "#F4DDB8",
+    borderRadius: 40,
+    backgroundColor: "#E7CDA5",
     paddingHorizontal: 24,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
+    gap: 14,
     alignSelf: "stretch",
   },
   welcomeCtaText: {
-    color: "#14162B",
+    color: "#0F141D",
     fontFamily: "Inter-SemiBold",
-    fontSize: 16,
+    fontSize: 15.5,
   },
   signIn: {
     alignSelf: "center",
-    paddingTop: 16,
+    paddingTop: 18,
     paddingBottom: 4,
   },
   signInText: {
-    color: "rgba(255, 255, 255, 0.75)",
+    color: "#CCCFD4",
     fontSize: 13.5,
     fontFamily: "Inter-Regular",
     textAlign: "center",
   },
   signInUnderline: {
-    color: "#F4DDB8",
+    color: "#E7CDA5",
     fontFamily: "Inter-SemiBold",
-    textDecorationLine: "underline",
   },
   header: {
     height: 54,
@@ -749,7 +542,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   ctaTextLight: { color: colors.surface },
-  disabled: { opacity: 0.45 },
   summary: { borderTopWidth: 1, borderColor: "#CFC6B8", marginTop: 4 },
   summaryLine: {
     borderBottomWidth: 1,

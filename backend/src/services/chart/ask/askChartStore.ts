@@ -8,13 +8,32 @@ import { MEMORY_KEYS, type MemoryKey, type ReviseReason } from './askChartSchema
 
 export type AskActionStatus = 'PENDING' | 'APPLIED' | 'DISMISSED';
 
+/** A proposed plan: the person's local date (YYYY-MM-DD) and time (HH:MM). The model never sets a reminder. */
+export type AskPlanDTO = { cue: string | null; date: string | null; time: string | null };
+
 export type AskActionDTO = {
-  type: 'ADD_MOVES' | 'REVISE_ROUTE';
+  type: 'ADD_MOVES' | 'REVISE_ROUTE' | 'PLAN_MOVES';
+  /** The smallest level the change works at: MOVE, WAYPOINT or ROUTE. */
+  scope: 'MOVE' | 'WAYPOINT' | 'ROUTE';
+  /** One line on why a route change is needed. Always set for REVISE_ROUTE. */
+  routeReason: string | null;
   status: AskActionStatus;
   summary: string;
   waypointId: string | null;
   waypointTitle: string | null;
-  moves: Array<{ title: string; rationale: string | null }>;
+  moves: Array<
+    { title: string; rationale: string | null; detail?: string | null } & Partial<AskPlanDTO>
+  >;
+  /** PLAN_MOVES only: the new plan for each existing move. */
+  plans?: Array<{ moveId: string; title: string } & AskPlanDTO>;
+  /** PLAN_MOVES only, written when applied: each move's plan before, so undo restores it exactly. */
+  previous?: Array<{
+    moveId: string;
+    planCue: string | null;
+    planDate: string | null;
+    planTime: string | null;
+    planRemind: boolean;
+  }>;
   reason: ReviseReason | null;
   detail: string | null;
   /** REVISE_ROUTE only: the AIPlanProposal the person reviews and applies through the existing route flow. */
@@ -30,18 +49,44 @@ export type AskMessageDTO = {
   text: string;
   createdAt: string;
   attachments: Array<{ assetId: string }>;
+  question?: string;
+  chips?: string[];
+  multiSelect?: boolean;
+  readyToBuild?: boolean;
+  extractedContext?: {
+    startingPoint?: string;
+    targetOutcome?: string;
+    timeline?: string;
+    leverage?: string[];
+    bottleneck?: string;
+  };
+  assistMoveId?: string;
+  noteSaved?: boolean;
   suggestions: string[];
   requestPhoto: { reason: string } | null;
   readyToPlan: boolean;
   /** Present when `readyToPlan`: exactly what to send to POST /chart/plan. */
-  planInput: { actualStartingPoint: string; startingContext: string | null; photoAssetIds: string[] } | null;
+  planInput: {
+    actualStartingPoint: string;
+    startingContext: string | null;
+    photoAssetIds: string[];
+  } | null;
   action: AskActionDTO | null;
   /** The reply promised a change that could not be prepared. Shown honestly, never as success. */
   actionUnavailable: boolean;
   skill: string | null;
 };
 
-type Structured = {
+type Structured = Pick<
+  AskMessageDTO,
+  | 'question'
+  | 'chips'
+  | 'multiSelect'
+  | 'readyToBuild'
+  | 'extractedContext'
+  | 'assistMoveId'
+  | 'noteSaved'
+> & {
   suggestions?: string[];
   requestPhoto?: { reason: string } | null;
   readyToPlan?: boolean;
@@ -75,7 +120,14 @@ export function toMessageDTO(row: {
     text: row.text,
     createdAt: row.createdAt.toISOString(),
     attachments,
-    suggestions: structured.suggestions ?? [],
+    question: structured.question,
+    chips: structured.chips,
+    multiSelect: structured.multiSelect ?? false,
+    readyToBuild: structured.readyToBuild ?? structured.readyToPlan ?? false,
+    extractedContext: structured.extractedContext,
+    assistMoveId: structured.assistMoveId,
+    noteSaved: structured.noteSaved,
+    suggestions: structured.chips ?? structured.suggestions ?? [],
     requestPhoto: structured.requestPhoto ?? null,
     readyToPlan: Boolean(structured.readyToPlan),
     planInput: structured.planInput ?? null,
@@ -119,14 +171,29 @@ export const askChartStore = {
    * Deletes the conversation history for this Anchor's Chart, and any photos sent in it. Memories are separate and
    * untouched.
    */
-  async clearConversation(userId: string, anchorId: string, courseId: string | null): Promise<number> {
+  async clearConversation(
+    userId: string,
+    anchorId: string,
+    courseId: string | null
+  ): Promise<number> {
     const withPhotos = await prisma.chartMessage.findMany({
-      where: { userId, attachments: { not: Prisma.DbNull }, conversation: { userId, anchorId, courseId } },
+      where: {
+        userId,
+        attachments: { not: Prisma.DbNull },
+        conversation: { userId, anchorId, courseId },
+      },
       select: { attachments: true },
     });
-    const photoIds = withPhotos.flatMap(row => (Array.isArray(row.attachments) ? (row.attachments as Array<{ assetId?: unknown }>) : [])).map(item => item.assetId).filter((id): id is string => typeof id === 'string');
+    const photoIds = withPhotos
+      .flatMap(row =>
+        Array.isArray(row.attachments) ? (row.attachments as Array<{ assetId?: unknown }>) : []
+      )
+      .map(item => item.assetId)
+      .filter((id): id is string => typeof id === 'string');
     await deleteAskPhotos(userId, photoIds).catch(() => 0);
-    const result = await prisma.chartConversation.deleteMany({ where: { userId, anchorId, courseId } });
+    const result = await prisma.chartConversation.deleteMany({
+      where: { userId, anchorId, courseId },
+    });
     return result.count;
   },
 
@@ -161,7 +228,10 @@ export const askChartStore = {
 
   /** Verifies the Anchor is the caller's before any memory is written. */
   async assertOwnsAnchor(userId: string, anchorId: string): Promise<void> {
-    const anchor = await prisma.anchor.findFirst({ where: { id: anchorId, userId }, select: { id: true } });
+    const anchor = await prisma.anchor.findFirst({
+      where: { id: anchorId, userId },
+      select: { id: true },
+    });
     if (!anchor) throw new AppError('Anchor not found', 404, 'ANCHOR_NOT_FOUND');
   },
 
@@ -172,7 +242,8 @@ export const askChartStore = {
     value: string,
     source: 'USER_EDITED' | 'CONVERSATION'
   ) {
-    if (!MEMORY_KEYS.includes(key)) throw new AppError('Unknown memory key', 400, 'VALIDATION_ERROR');
+    if (!MEMORY_KEYS.includes(key))
+      throw new AppError('Unknown memory key', 400, 'VALIDATION_ERROR');
     const clean = value.replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!clean) throw new AppError('A memory needs a value', 400, 'VALIDATION_ERROR');
     await this.assertOwnsAnchor(userId, anchorId);
@@ -205,11 +276,20 @@ export const askChartStore = {
     return { id: row.id, structured, action: structured.action };
   },
 
-  async setActionStatus(messageId: string, structured: Structured, status: AskActionStatus): Promise<void> {
+  async setActionStatus(
+    messageId: string,
+    structured: Structured,
+    status: AskActionStatus
+  ): Promise<void> {
     if (!structured.action) return;
     await prisma.chartMessage.update({
       where: { id: messageId },
-      data: { structured: { ...structured, action: { ...structured.action, status } } as unknown as Prisma.InputJsonValue },
+      data: {
+        structured: {
+          ...structured,
+          action: { ...structured.action, status },
+        } as unknown as Prisma.InputJsonValue,
+      },
     });
   },
 };

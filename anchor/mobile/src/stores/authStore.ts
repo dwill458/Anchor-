@@ -164,7 +164,12 @@ function pendingAccountHandoff(state: AuthState, nextUserId: string | null): Par
     pendingFirstAnchorDraft: incoming?.draft ?? null, pendingFirstAnchorMutations: incoming?.mutations ?? [] };
 }
 
-function applyUserToSubscriptionStore(user: User | null): void {
+let lastAppliedAnalyticsUserId: string | null = null;
+
+function applyUserToSubscriptionStore(
+  user: User | null,
+  options?: { reason?: 'logout' | 'account_switch' | 'rehydrate' }
+): void {
   const subscription = useSubscriptionStore.getState();
   if (!user) {
     subscription.resetForAccount();
@@ -175,10 +180,19 @@ function applyUserToSubscriptionStore(user: User | null): void {
   // RevenueCat owns billing access. Profile updates only bind comped access and
   // report the server projection; legacy trial dates never grant client access.
   if (!user) {
-    AnalyticsService.reset();
+    const isExplicitReset =
+      options?.reason === 'logout' || options?.reason === 'account_switch';
+    if (lastAppliedAnalyticsUserId !== null || isExplicitReset) {
+      lastAppliedAnalyticsUserId = null;
+      AnalyticsService.reset({
+        forceReset: isExplicitReset,
+        reason: options?.reason ?? 'logout',
+      });
+    }
     return;
   }
 
+  lastAppliedAnalyticsUserId = user.id;
   AnalyticsService.identify(user.id, {
     subscriptionStatus: user.subscriptionStatus,
     is_comped: user.isComped === true,
@@ -330,6 +344,10 @@ function buildAnchorCreatePayload(anchor: Anchor) {
     reinforcementMetadata: anchor.reinforcementMetadata,
     enhancedImageUrl: anchor.enhancedImageUrl,
     enhancementMetadata: anchor.enhancementMetadata,
+    ...(anchor.enhancementMetadata?.creationSessionId && (!anchor.enhancedImageUrl || anchor.enhancementMetadata.selectedOptionId) ? {
+      creationSessionId: anchor.enhancementMetadata.creationSessionId,
+      ...(!anchor.enhancedImageUrl ? { keepOriginal: true } : { selectedOptionId: anchor.enhancementMetadata.selectedOptionId }),
+    } : {}),
     mantraText: anchor.mantraText,
     mantraPronunciation: anchor.mantraPronunciation,
     mantraAudioUrl: anchor.mantraAudioUrl,
@@ -474,6 +492,12 @@ export const useAuthStore = create<AuthState>()(
           useTeachingStore.getState().reset();
         }
         if (previousUserId !== nextUserId) {
+          if (previousUserId) {
+            // Move reminders belong to the account that planned them: sign-out or a switch cancels them.
+            void import('@/services/notifications/chartMoveReminders')
+              .then((module) => module.cancelAllMoveReminders(previousUserId))
+              .catch(() => undefined);
+          }
           if (sqlCipherEnabled()) useSessionStore.getState().reset();
           inFlightFinalizePendingFirstAnchor = null;
           useCourseStore.getState().bindAccount(nextUserId);
@@ -484,7 +508,13 @@ export const useAuthStore = create<AuthState>()(
         }
         useAnchorStore.getState().bindAccount(nextUserId,
           nextUserId ? (previousUserId === nextUserId ? get().pendingFirstAnchorDraft : pendingHandoff.pendingFirstAnchorDraft)?.tempAnchorId : undefined);
-        applyUserToSubscriptionStore(user);
+        applyUserToSubscriptionStore(user, {
+          reason: isSwitchingAuthenticatedAccounts
+            ? 'account_switch'
+            : previousUserId && !nextUserId
+              ? 'logout'
+              : undefined,
+        });
         useProfileStore.getState().syncFromUser(user);
         set((state) => {
           const isSameAccount = state.user?.id === user?.id;
@@ -492,14 +522,30 @@ export const useAuthStore = create<AuthState>()(
             ? Boolean(user.hasCompletedOnboarding)
             : false;
 
+          const nextUser = user
+            ? {
+              ...user,
+              hasCompletedOnboarding,
+              isComped: user.isComped === true,
+            }
+            : null;
+          const nextProfileData = isSameAccount && state.profileData && nextUser
+            ? {
+              ...state.profileData,
+              user: {
+                ...state.profileData.user,
+                displayName: nextUser.displayName,
+                profilePictureUrl: nextUser.profilePictureUrl ?? null,
+                ...(nextUser.settings ? { settings: nextUser.settings } : {}),
+              },
+            }
+            : isSameAccount
+              ? state.profileData
+              : null;
+
           return {
-            user: user
-              ? {
-                ...user,
-                hasCompletedOnboarding,
-                isComped: user.isComped === true,
-              }
-              : null,
+            user: nextUser,
+            profileData: nextProfileData,
             isAuthenticated: !!user,
             accountRevision: state.accountRevision + (previousUserId !== nextUserId ? 1 : 0),
             hasCompletedOnboarding,
@@ -536,7 +582,9 @@ export const useAuthStore = create<AuthState>()(
         }
         useAnchorStore.getState().bindAccount(user.id,
           (pendingHandoff.pendingFirstAnchorDraft ?? (previousUserId === user.id ? get().pendingFirstAnchorDraft : null))?.tempAnchorId);
-        applyUserToSubscriptionStore(user);
+        applyUserToSubscriptionStore(user, {
+          reason: isSwitchingAuthenticatedAccounts ? 'account_switch' : undefined,
+        });
         useProfileStore.getState().syncFromUser(user);
         set((state) => {
           const isSameAccount = state.user?.id === user.id;
@@ -549,7 +597,9 @@ export const useAuthStore = create<AuthState>()(
               isComped: user.isComped === true,
             },
             token,
-            accountRevision: state.accountRevision + (previousUserId !== user.id || state.token !== token ? 1 : 0),
+            // A token refresh for the same account is not an account change; in-flight work that
+            // cares about the token compares it explicitly.
+            accountRevision: state.accountRevision + (previousUserId !== user.id ? 1 : 0),
             isAuthenticated: true,
             hasCompletedOnboarding,
             isLoading: false,
@@ -769,8 +819,9 @@ export const useAuthStore = create<AuthState>()(
           });
 
           try {
+            AnalyticsService.markFirstAnchorAlreadyCreated?.();
             const anchorStore = useAnchorStore.getState();
-            const localAnchor =
+            let localAnchor =
               anchorStore.getAnchorById(pendingFirstAnchorDraft.tempAnchorId) ??
               (pendingFirstAnchorDraft.backendAnchorId
                 ? anchorStore.getAnchorById(pendingFirstAnchorDraft.backendAnchorId)
@@ -779,9 +830,22 @@ export const useAuthStore = create<AuthState>()(
               (mutation) => mutation.tempAnchorId === pendingFirstAnchorDraft.tempAnchorId
             );
 
-            if (!localAnchor) {
-              throw new Error('Your first anchor draft could not be found.');
+            if ((!localAnchor || localAnchor.userId !== initiatingUserId) && pendingFirstAnchorDraft.backendAnchorId) {
+              const token = initiatingToken ?? await AuthService.getIdToken();
+              if (!isCurrentOperation()) return false;
+              if (!token) throw new Error('Sign in again to restore your first Anchor.');
+              const ownershipConfig: AccountBoundRequestConfig = { ...requestConfig, anchorAuthToken: token };
+              const confirmed = await apiClient.get<ApiResponse<Anchor>>(
+                `/api/anchors/${encodeURIComponent(pendingFirstAnchorDraft.backendAnchorId)}`,
+                ownershipConfig
+              );
+              if (!isCurrentOperation()) return false;
+              const canonical = confirmed.data?.data;
+              if (confirmed.data?.success && canonical?.id === pendingFirstAnchorDraft.backendAnchorId && canonical.userId === initiatingUserId) {
+                localAnchor = localAnchor ? mergeServerAnchor(localAnchor, canonical) : normalizeAnchor({ ...canonical, localId: pendingFirstAnchorDraft.tempAnchorId });
+              }
             }
+            if (!localAnchor) throw new Error('Your first anchor draft could not be found.');
             if (localAnchor.userId !== initiatingUserId &&
                 !['guest', 'guest-user', 'user-local', 'local-user'].includes(localAnchor.userId)) {
               throw new Error('Your first anchor draft belongs to another account.');
@@ -859,6 +923,8 @@ export const useAuthStore = create<AuthState>()(
             };
 
             let backendAnchorId = pendingFirstAnchorDraft.backendAnchorId;
+            const createdInThisFinalization = !backendAnchorId;
+            let serverAnchorCount: number | undefined;
             let nextPendingMutationIndex = pendingFirstAnchorDraft.nextPendingMutationIndex ?? 0;
             let finalizedAnchor = normalizeAnchor(
               backendAnchorId
@@ -974,6 +1040,18 @@ export const useAuthStore = create<AuthState>()(
 
             if (!isCurrentOperation()) return false;
 
+            try {
+              const profile = await apiClient.get<ApiResponse<User>>('/api/auth/me', requestConfig);
+              if (!isCurrentOperation()) return false;
+              const confirmed = profile.data?.data;
+              if (profile.data?.success && confirmed?.id === initiatingUserId && Number.isInteger(confirmed.totalAnchorsCreated)) {
+                serverAnchorCount = confirmed.totalAnchorsCreated;
+              }
+            } catch (error) {
+              if (!isCurrentOperation()) return false;
+              logger.warn('Could not refresh the confirmed Anchor count after saving.', error);
+            }
+
             const latestAnchorStore = useAnchorStore.getState();
             const existingMatch = latestAnchorStore.anchors.some((anchor) =>
               matchesPendingDraftAnchor(anchor, pendingFirstAnchorDraft.tempAnchorId, finalizedAnchor.id)
@@ -1010,7 +1088,7 @@ export const useAuthStore = create<AuthState>()(
               user: state.user
                 ? {
                   ...state.user,
-                  totalAnchorsCreated: state.user.totalAnchorsCreated + 1,
+                  totalAnchorsCreated: serverAnchorCount ?? (state.user.totalAnchorsCreated + (createdInThisFinalization ? 1 : 0)),
                 }
                 : state.user,
               profileData: state.profileData
@@ -1018,7 +1096,7 @@ export const useAuthStore = create<AuthState>()(
                   ...state.profileData,
                   user: {
                     ...state.profileData.user,
-                    totalAnchorsCreated: state.profileData.user.totalAnchorsCreated + 1,
+                    totalAnchorsCreated: serverAnchorCount ?? (state.profileData.user.totalAnchorsCreated + (createdInThisFinalization ? 1 : 0)),
                   },
                 }
                 : state.profileData,
@@ -1223,7 +1301,7 @@ export const useAuthStore = create<AuthState>()(
           return;
         }
 
-        applyUserToSubscriptionStore(null);
+        applyUserToSubscriptionStore(null, { reason: 'logout' });
         useAnchorStore.getState().bindAccount(null);
         useAnchorStore.getState().hideActiveAnchors();
         useSessionStore.getState().reset();
@@ -1275,7 +1353,7 @@ export const useAuthStore = create<AuthState>()(
         perfLog('store-hydration-finished', { store: 'auth', ok: !error, hasState: Boolean(state) });
         if (state) {
           useAnchorStore.getState().bindAccount(state.user?.id ?? null, state.pendingFirstAnchorDraft?.tempAnchorId);
-          applyUserToSubscriptionStore(state.user);
+          applyUserToSubscriptionStore(state.user, { reason: 'rehydrate' });
           // One-shot navigation flags should never survive an app restart.
           state.setShouldRedirectToCreation(false);
           // Not logged in: restart onboarding, unless the person chose to keep their Anchor on this

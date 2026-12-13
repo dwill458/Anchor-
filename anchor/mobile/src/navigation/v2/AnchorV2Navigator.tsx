@@ -6,7 +6,7 @@ import { useIsFocused, useNavigation, useRoute, type RouteProp } from '@react-na
 import { ArrowLeft } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { V2DevelopmentHome } from '@/screens/v2/home';
-import { V2EvolvingAnchorPrototype, V2SystemGallery } from '@/screens/v2/system';
+import { V2SystemGallery } from '@/screens/v2/system';
 import { V2FirstRunFlow } from '@/screens/v2/onboarding';
 import { V2AuthScreen } from '@/screens/v2/auth';
 import {
@@ -28,13 +28,15 @@ import { MilestoneCelebrationHost } from '@/components/v2/milestones/MilestoneCe
 import { V2AnchorLibraryScreen, V2AnchorDetailsScreen } from '@/screens/v2/anchors';
 import { V2ReleaseScreen } from '@/screens/v2/release';
 import { createReleaseContinuations, releaseHomeScreenOptions } from './releaseNavigation';
-import { V2WeeklyInsightScreen } from '@/screens/v2/weeklyInsight';
+import { V2WeeklyInsightEntry } from '@/screens/v2/weeklyInsight/V2WeeklyInsightEntry';
 import { SettingsScreen } from '@/screens/settings';
 import { LoginScreen } from '@/screens/auth';
 import { useAnchorStore } from '@/stores/anchorStore';
+import { useGuidanceLifecycle } from '@/hooks/v2/guidance/useGuidanceLifecycle';
 import { useAuthStore } from '@/stores/authStore';
 import { useFirstRunStore } from '@/stores/v2/firstRunStore';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useTeachingStore } from '@/stores/teachingStore';
 import { generateExpressionCandidates, persistCreatedAnchor } from '@/services/v2/creationPersistence';
 import type { V2PracticeMode } from '@/constants/v2/practice';
 import type { Anchor } from '@/types';
@@ -53,6 +55,7 @@ import { V2ReminderTimeScreen } from '@/screens/v2/notifications/V2ReminderTimeS
 import { loadNotificationStateSnapshot, shouldShowReminderInvitation } from '@/screens/v2/notifications/invitationEligibility';
 import { markFirstPracticeCompletedInStorage } from '@/hooks/useNotificationController';
 import { useReminderInvitationStore } from '@/stores/v2/reminderInvitationStore';
+import { isProFeatureLocked } from '@/utils/premiumAccess';
 import type { NotificationState } from '@/services/NotificationState';
 
 const Stack = createNativeStackNavigator<AnchorV2StackParamList>();
@@ -289,9 +292,23 @@ function V2PracticeRouteScreen() {
         });
       }}
       onCreateVision={(id) => {
+        if (isProFeatureLocked()) {
+          navigation.navigate('V2Paywall', {
+            context: 'VISUALIZE',
+            resumeIntent: { type: 'vision_premium_action', anchorId: id, action: 'create' },
+          });
+          return;
+        }
         navigation.navigate('V2Vision', { anchorId: id });
       }}
       onOpenVision={(id) => {
+        if (isProFeatureLocked()) {
+          navigation.navigate('V2Paywall', {
+            context: 'VISUALIZE',
+            resumeIntent: { type: 'vision_premium_action', anchorId: id, action: 'create' },
+          });
+          return;
+        }
         navigation.navigate('V2Vision', { anchorId: id });
       }}
       onReleaseRequested={(id, reason) => {
@@ -404,7 +421,7 @@ function V2VisionRouteScreen() {
 function V2WeeklyInsightRouteScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteProp<AnchorV2StackParamList, 'V2WeeklyInsight'>>();
-  return <V2WeeklyInsightScreen route={route} navigation={navigation} onBack={() => navigation.goBack()} />;
+  return <V2WeeklyInsightEntry route={route} navigation={navigation} onBack={() => navigation.goBack()} />;
 }
 
 function V2MilestoneCollectionRouteScreen() {
@@ -504,8 +521,19 @@ function V2ProgressRouteScreen() {
       anchorId={route.params?.anchorId}
       onBack={handleBack}
       onAnchorResolved={handleShownAnchor}
-      onNavigateToChart={(id: string) => navigation.navigate('V2Chart', { anchorId: id })}
-      onNavigateToVision={(id: string) => navigation.navigate('V2Vision', { anchorId: id })}
+      onNavigateToChart={(id: string) => {
+        navigation.navigate('V2Chart', { anchorId: id });
+      }}
+      onNavigateToVision={(id: string) => {
+        if (isProFeatureLocked()) {
+          navigation.navigate('V2Paywall', {
+            context: 'VISUALIZE',
+            resumeIntent: { type: 'vision_premium_action', anchorId: id, action: 'create' },
+          });
+          return;
+        }
+        navigation.navigate('V2Vision', { anchorId: id });
+      }}
       onNavigateToMilestones={(id: string) => navigation.navigate('V2MilestoneCollection', { anchorId: id })}
       onNavigateToMilestone={(id: string, definitionId: string) =>
         navigation.navigate('V2MilestoneDetail', { anchorId: id, definitionId })}
@@ -566,13 +594,40 @@ function V2AuthRouteScreen() {
  * Anchor 2.0 central stack navigator.
  */
 export function AnchorV2Navigator() {
+  useGuidanceLifecycle();
+  useEffect(() => {
+    let cleared = false;
+    const clearLegacyBacklog = () => {
+      if (cleared) return;
+      cleared = true;
+      useTeachingStore.setState({ pendingMilestones: [] });
+    };
+    const unsubscribe = useTeachingStore.persist.onFinishHydration(clearLegacyBacklog);
+    if (useTeachingStore.persist.hasHydrated()) clearLegacyBacklog();
+    return unsubscribe;
+  }, []);
   const reduceMotion = useV2ReduceMotion();
   const user = useAuthStore((state) => state.user);
-  const hasCompletedOnboarding = useAuthStore((state) => state.hasCompletedOnboarding);
+  const completedInApp = useAuthStore((state) => state.hasCompletedOnboarding);
   const isGuest = useAuthStore((state) => state.isGuest);
   // A person who kept their Anchor on this device has finished onboarding without an account.
   const hasSession = Boolean(user?.id) || isGuest;
   const firstRunStep = useFirstRunStore((state) => state.draft.currentStep);
+  // A web save can arrive after sign-in, without the mobile onboarding answers.
+  // Only bypass Welcome for the current owner; preserve in-progress mobile drafts.
+  const hasSavedWebAnchor = useAnchorStore((state) =>
+    !completedInApp && !isGuest && !!user?.id && firstRunStep === 'welcome' &&
+    state.anchors.some((anchor) =>
+      anchor.userId === user.id && anchor.classifierMeta?.createdVia === 'web' &&
+      !anchor.archivedAt && !anchor.isReleased,
+    ),
+  );
+  const hasCompletedOnboarding = completedInApp || hasSavedWebAnchor;
+  // Record it in the auth store too: reminder eligibility and the notification
+  // deep-link gate read the stored flag, not this derived value.
+  useEffect(() => {
+    if (hasSavedWebAnchor) useAuthStore.getState().setHasCompletedOnboarding(true);
+  }, [hasSavedWebAnchor]);
   const developerSkipOnboardingEnabled = useSettingsStore((state) => state.developerSkipOnboardingEnabled);
   const developerMasterAccountEnabled = useSettingsStore((state) => state.developerMasterAccountEnabled);
   const screenOptions = useMemo(() => v2StackScreenOptions(reduceMotion), [reduceMotion]);
@@ -600,7 +655,6 @@ export function AnchorV2Navigator() {
           })} />
         <Stack.Screen name="V2FirstRun" component={V2FirstRunFlow} />
         <Stack.Screen name="V2SystemGallery" component={V2SystemGallery} />
-        {__DEV__ ? <Stack.Screen name="V2EvolvingAnchor" component={V2EvolvingAnchorPrototype} /> : null}
         {/* Tactile Creation Flow */}
         <Stack.Screen name="FirstAnchorCreation" component={IntentionInputScreen} options={{ headerShown: false, animation: 'fade_from_bottom' }} />
         <Stack.Screen name="AnchorCreationFlow" component={AnchorCreationFlowScreen} options={{ headerShown: false, gestureEnabled: false, animation: 'fade' }} />

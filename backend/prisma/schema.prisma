@@ -34,6 +34,10 @@ model User {
   hasCompletedOnboarding Boolean   @default(false)
   onboardingContext      Json?     @map("onboarding_context")
   chartSchemaVersion     Int       @default(0) @map("chart_schema_version")
+  // First-touch acquisition attribution for the web creator (create.anchorintentions.com).
+  // Set once, never overwritten. Free-form slug such as "homepage", "worksheet", "journal-<slug>".
+  acquisitionSource      String?   @map("acquisition_source") @db.VarChar(64)
+  acquisitionAt          DateTime? @map("acquisition_at")
 
   // Stats
   totalAnchorsCreated  Int       @default(0)
@@ -50,6 +54,8 @@ model User {
   notificationsEnabled Boolean   @default(true) @map("notifications_enabled")
 
   // Relations
+  creationQuotaOwner  AnchorCreationQuotaOwner?
+  creationReconciliations AnchorCreationReconciliation[]
   anchors             Anchor[]
   activations         Activation[]
   charges             Charge[]
@@ -276,10 +282,20 @@ model WeeklyInsightSnapshot {
   weekEnd     DateTime @map("week_end")
   snapshot    Json
   feedback    String?
+  // Weekly Insight 2.0. schemaVersion 1 = legacy client-authored row; 2 = server recap (see WeeklyRecapService).
+  // GLOBAL is a real scope key, because a NULL anchorId can never collide in a unique index.
+  scopeKey      String    @default("GLOBAL") @map("scope_key")
+  weekKey       String?   @map("week_key")
+  timeZone      String?   @map("time_zone")
+  schemaVersion Int       @default(1) @map("schema_version")
+  status        String    @default("FINAL")
+  finalizedAt   DateTime? @map("finalized_at")
+  provenance    String    @default("LIVE")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@unique([userId, anchorId, weekStart])
+  @@unique([userId, scopeKey, weekKey])
   @@index([userId, weekStart])
   @@map("weekly_insight_snapshots")
 }
@@ -338,7 +354,21 @@ model ThreadV2State {
   anchor          Anchor   @relation(fields: [anchorId], references: [id], onDelete: Cascade)
   strength        Float    @default(50)
   lastCompletedAt DateTime? @map("last_completed_at")
-  ruleVersion     String   @default("legacy-v1-defaults") @map("rule_version")
+  ruleVersion     String   @default("v2.1-authoritative") @map("rule_version")
+  // Thread Strength 2.1 one-time activation bonus. null = not yet decided;
+  // 'awarded' = bonus granted on activationSessionId; 'legacy_exempt' = anchor already
+  // had practice before 2.1 so it never receives the bonus. Never reset by decay.
+  activationStatus     String?   @map("activation_status")
+  activationSessionId  String?   @map("activation_session_id")
+  activationAwardedAt  DateTime? @map("activation_awarded_at")
+  // One-time protected legacy baseline (see scripts/restoreLegacyThreadStrength.ts).
+  // Sessions completed at or before legacyBaselineAt are represented by the baseline.
+  legacyBaselineStrength   Float?    @map("legacy_baseline_strength")
+  legacyBaselineAt         DateTime? @map("legacy_baseline_at")
+  legacyBaselineDateKey    String?   @map("legacy_baseline_date_key")
+  legacyBaselineSessionId  String?   @map("legacy_baseline_session_id")
+  legacyBaselineSource     String?   @map("legacy_baseline_source")
+  legacyBaselineAppliedAt  DateTime? @map("legacy_baseline_applied_at")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
@@ -357,6 +387,7 @@ model ThreadV2Movement {
   beforeStrength Float    @map("before_strength")
   afterStrength  Float    @map("after_strength")
   delta          Float
+  activationBonus Float   @default(0) @map("activation_bonus")
   reason         String
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -636,6 +667,12 @@ model Waypoint {
 // A Move is the next concrete action toward a waypoint. AI suggestions are
 // stored as SUGGESTED and only become commitments when the user accepts them.
 model Move {
+  isPrimary           Boolean? @map("is_primary")
+  doneWhen            String?  @map("done_when") @db.VarChar(280)
+  estimatedMinutes    Int?     @map("estimated_minutes")
+  assistMode          String?  @map("assist_mode") @db.VarChar(24)
+  assistStarterPrompt String?  @map("assist_starter_prompt") @db.VarChar(500)
+  savedNote           String?  @map("saved_note") @db.VarChar(500)
   id             String    @id @default(uuid())
   userId         String    @map("user_id")
   courseId       String    @map("course_id")
@@ -652,11 +689,20 @@ model Move {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
   idempotencyKey String?   @unique @map("idempotency_key")
+  batchId        String?   @map("batch_id")
+  // Optional plan for when the Move happens. planDate is the person's local calendar date (YYYY-MM-DD)
+  // and planTime their local wall clock (HH:MM, 24h). Strings on purpose: the server never converts
+  // time zones; the reminder is scheduled on the device in device local time.
+  planCue        String?   @map("plan_cue") @db.VarChar(60)
+  planDate       String?   @map("plan_date") @db.VarChar(10)
+  planTime       String?   @map("plan_time") @db.VarChar(5)
+  planRemind     Boolean   @default(false) @map("plan_remind")
 
   currentForCourse Course? @relation("CourseCurrentMove")
 
   @@index([courseId, status])
   @@index([waypointId, status])
+  @@index([batchId])
   @@index([userId, completedAt])
   @@map("moves")
 }
@@ -964,6 +1010,11 @@ model UserSettings {
   // unless this preference is true and the current generation opts in.
   useProfilePhotoForVision Boolean @default(false) @map("use_profile_photo_for_vision")
 
+  // Thread Strength 2.0
+  threadStrengthSensitivity String   @default("balanced") @map("thread_strength_sensitivity")
+  decayPreferencesHistory   Json?    @map("decay_preferences_history")
+  restDays                  Int[]    @default([]) @map("rest_days")
+
   updatedAt DateTime @updatedAt
 
   @@map("user_settings")
@@ -1021,6 +1072,12 @@ enum VisionSceneSource {
   USER_CAMERA
 }
 
+enum VisionBoardLayout {
+  CLASSIC
+  EDITORIAL
+  SCRAPBOOK
+}
+
 model Vision {
   id          String       @id @default(uuid())
   userId      String       @map("user_id")
@@ -1033,6 +1090,7 @@ model Vision {
   status      VisionStatus @default(ACTIVE)
   firstCommittedAt DateTime? @map("first_committed_at")
   boardCompletedAt DateTime? @map("board_completed_at")
+  boardLayout VisionBoardLayout @default(CLASSIC) @map("board_layout")
 
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
@@ -1084,6 +1142,7 @@ model VisionNote {
   userId          String   @map("user_id")
   user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   clientRequestId String   @map("client_request_id") @db.Uuid
+  layoutPositions Json? @map("layout_positions")
   text            String   @db.VarChar(200)
   styleId         String   @map("style_id") @db.VarChar(64)
   fontId          String?  @map("font_id") @db.VarChar(24)
@@ -1292,4 +1351,80 @@ model RecommendationSignalAck {
   @@unique([userId, signalKey])
   @@index([userId, acknowledgedAt])
   @@map("recommendation_signal_acks")
+}
+
+// Durable accounting for Anchor creation sessions. Guest credentials are stored
+// only as hashes; an owner may later be linked to an authenticated account.
+model AnchorCreationQuotaOwner {
+  id              String   @id @default(uuid())
+  userId          String?  @unique @map("user_id")
+  guestTokenHash  String?  @unique @map("guest_token_hash")
+  createdAt       DateTime @default(now()) @map("created_at")
+  user            User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  sessions        AnchorCreationSession[]
+
+  @@map("anchor_creation_quota_owners")
+}
+
+// Shared guest identity-cycling ceiling. Keys contain a hash of the normalized IP and UTC day.
+model AnchorCreationAbuseBudget {
+  key       String @id
+  attempts  Int @default(0)
+  expiresAt DateTime @map("expires_at")
+  @@map("anchor_creation_abuse_budgets")
+}
+
+model AnchorCreationSession {
+  id              String   @id @default(uuid())
+  ownerId         String   @map("owner_id")
+  idempotencyKey  String   @map("idempotency_key")
+  requestHash     String   @map("request_hash")
+  quotaScope      String   @map("quota_scope")
+  status          String   @default("reserved")
+  attempts        Int      @default(0)
+  expiresAt       DateTime @map("expires_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  completedAt     DateTime? @map("completed_at")
+  leaseToken      String?  @map("lease_token")
+  leaseUntil      DateTime? @map("lease_until")
+  savedAnchorId   String?  @map("saved_anchor_id")
+  owner           AnchorCreationQuotaOwner @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  options         AnchorCreationOption[]
+
+  @@unique([ownerId, idempotencyKey])
+  @@index([ownerId, quotaScope, status])
+  @@index([savedAnchorId])
+  @@map("anchor_creation_sessions")
+}
+
+model AnchorCreationOption {
+  id          String   @id @default(uuid())
+  sessionId   String   @map("session_id")
+  position    Int
+  payload     Json
+  createdAt   DateTime @default(now()) @map("created_at")
+  session     AnchorCreationSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, position])
+  @@map("anchor_creation_options")
+}
+
+// Records the legacy-account classification used by the pre-ledger reconciliation (policy version in code).
+// It is evidence only: it never creates generation sessions or grants/revokes access.
+model AnchorCreationReconciliation {
+  userId         String   @map("user_id")
+  policyVersion  Int      @map("policy_version")
+  classification String
+  uncertainties  String[] @default([])
+  evidence       Json
+  counterBefore  Int      @map("counter_before")
+  counterAfter   Int      @map("counter_after")
+  runId          String   @map("run_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @map("updated_at")
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, policyVersion])
+  @@index([policyVersion, classification])
+  @@map("anchor_creation_reconciliations")
 }

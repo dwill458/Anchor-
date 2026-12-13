@@ -53,6 +53,7 @@ import { ToastProvider } from './src/components/ToastProvider';
 import { V2DialogHost, V2DialogManager } from './src/components/v2';
 V2DialogManager.installAlertBridge();
 import { useAuthStore } from './src/stores/authStore';
+import { useSubscriptionStore } from './src/stores/subscriptionStore';
 import { useAnchorStore } from './src/stores/anchorStore';
 import { useFirstRunStore } from './src/stores/v2/firstRunStore';
 import { useSessionStore } from './src/stores/sessionStore';
@@ -92,14 +93,15 @@ import { useAppStartup } from './src/hooks/useAppStartup';
 import { ChartLabDevHost } from './src/screens/v2/system/ChartLabDevHost';
 import { VisionVisualQADevHost } from './src/screens/v2/system/VisionVisualQADevHost';
 import { CreationFlowQADevHost } from './src/screens/create/flow/dev/CreationFlowQADevHost';
+import { DevSettingsShakeHost } from './src/components/dev/DevSettingsShakeHost';
 import { SplashController } from './src/components/splash/SplashController';
 import { SPLASH_BACKGROUND_COLOR } from './src/components/splash/splashAnimation.constants';
 import { perfLog, startJsStallDetector, startPerfRenderReporter } from './src/utils/perfDiagnostics';
 import { initDevOrientation } from './src/utils/devOrientation';
 
 const isWeb = Platform.OS === 'web';
-// V2 remains opt-in. Staging preview APKs can exercise the release-mode V2 app,
-// while production builds remain on the legacy navigator until rollout.
+// V2 is enabled unless EXPO_PUBLIC_ANCHOR_V2_ENABLED is exactly 'false',
+// in both development and release builds. An unset flag also selects V2.
 const anchorV2Enabled = isAnchorV2Enabled(
   process.env.EXPO_PUBLIC_ANCHOR_V2_ENABLED,
   __DEV__,
@@ -552,6 +554,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    AnalyticsService.setContextProvider(() => {
+      const auth = useAuthStore.getState();
+      const sub = useSubscriptionStore.getState();
+      const anchors = useAnchorStore.getState().anchors;
+      const subscriptionTier = sub.isInTrial
+        ? "trial"
+        : sub.hasActiveEntitlement || sub.isSubscribed || sub.remoteCompedAccess
+          ? "pro"
+          : "free";
+      const accountState = auth.user?.id
+        ? "authenticated"
+        : auth.isGuest || anchors.length > 0 || Boolean(auth.pendingFirstAnchorDraft)
+          ? "guest_with_anchor"
+          : "anonymous";
+      return {
+        experience_version: anchorV2Enabled ? "2.0" : "1.5",
+        environment: (monitoringConfig.environment as "development" | "staging" | "production") ?? "development",
+        subscription_tier: subscriptionTier,
+        account_state: accountState,
+      };
+    });
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background") {
+        AnalyticsService.flush();
+      }
+    });
+    return () => {
+      AnalyticsService.setContextProvider(null);
+      appStateSub.remove();
+    };
+  }, [anchorV2Enabled]);
+
+  useEffect(() => {
     if (!analyticsPreferenceHydrated) {
       return;
     }
@@ -563,7 +598,7 @@ export default function App() {
     if (user?.id) {
       ErrorTrackingService.setUser(user.id);
       AnalyticsService.identify(user.id);
-      // Log in to RevenueCat with the Firebase UID so purchases are linked to this account.
+      // Mobile and web share the backend account ID in RevenueCat.
       revenueCatService.logIn(user.id).catch((error) => {
         logger.warn('[RevenueCat] logIn failed', error);
       });
@@ -571,8 +606,11 @@ export default function App() {
     }
 
     ErrorTrackingService.clearUser();
-    AnalyticsService.reset();
-    FrictionAnalytics.reset();
+    if (previousUserIdRef.current) {
+      AnalyticsService.reset({ forceReset: true, reason: 'logout' });
+      FrictionAnalytics.reset();
+      void revenueCatService.logOut();
+    }
   }, [user?.displayName, user?.email, user?.id]);
 
   useEffect(() => {
@@ -594,9 +632,24 @@ export default function App() {
     // refunds, billing retries) in real time. The service keeps the
     // subscription store in sync on every update, so the paywall gate reacts
     // without requiring a cold restart.
-    return revenueCatService.addCustomerInfoUpdateListener(() => {
+    const unsubscribe = revenueCatService.addCustomerInfoUpdateListener(() => {
       // No-op: applyTrialStatus runs inside the service listener.
     });
+    const userId = user.id;
+    let current = true;
+    let backgrounded = false;
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state === 'background') backgrounded = true;
+      if (state === 'active' && backgrounded) {
+        backgrounded = false;
+        void revenueCatService.refreshWebPurchase(userId, () => current);
+      }
+    });
+    return () => {
+      current = false;
+      listener.remove();
+      unsubscribe();
+    };
   }, [user?.id]);
 
   useEffect(() => {
@@ -981,6 +1034,7 @@ export default function App() {
                   >
                     <StatusBar style="light" />
                     {anchorV2Enabled ? <AnchorV2Navigator /> : <RootNavigator />}
+                    {__DEV__ ? <DevSettingsShakeHost /> : null}
                   </NavigationContainer>
                   {__DEV__ || isChartOpeningPreviewEnabled() ? <ChartLabDevHost /> : null}
                   {__DEV__ ? <VisionVisualQADevHost /> : null}

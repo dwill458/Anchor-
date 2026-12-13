@@ -170,9 +170,9 @@ export type AskAffordances = {
 export function affordances(state: AskState): AskAffordances {
   const last = state.turn === 'idle' ? latestAssistant(state) : null;
   return {
-    suggestions: last?.suggestions ?? [],
+    suggestions: last?.chips ?? last?.suggestions ?? [],
     requestPhoto: last?.requestPhoto ?? null,
-    planInput: last?.readyToPlan ? last.planInput : null,
+    planInput: last && (last.readyToBuild ?? last.readyToPlan) ? last.planInput : null,
   };
 }
 

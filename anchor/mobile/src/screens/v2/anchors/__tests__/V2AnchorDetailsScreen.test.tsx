@@ -19,6 +19,7 @@ import { useAnchorStore } from '@/stores/anchorStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useCourseStore } from '@/stores/courseStore';
+import { useTeachingStore } from '@/stores/teachingStore';
 import { resetV2VisionReadCache } from '@/hooks/v2/vision/useV2Vision';
 import { useAnchorChart } from '@/hooks/v2/chart/useAnchorChart';
 import { V2AnchorDetailsScreen } from '../V2AnchorDetailsScreen';
@@ -178,8 +179,8 @@ describe('V2AnchorDetailsScreen', () => {
     fireEvent.press(screen.getByLabelText('Vision'));
     expect(onOpenVision).toHaveBeenCalledWith('a');
 
-    expect(screen.getByLabelText('Create Chart. Map the path from here.')).toBeTruthy();
-    fireEvent.press(screen.getByLabelText('Create Chart. Map the path from here.'));
+    expect(screen.getByLabelText('Create Chart. Turn this into waypoints and a next move.')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Create Chart. Turn this into waypoints and a next move.'));
     expect(onOpenChart).toHaveBeenCalledWith('a', undefined);
   });
 
@@ -594,7 +595,7 @@ describe('V2AnchorDetailsScreen options menu', () => {
     fireEvent.press(screen.getByLabelText('More Anchor options'));
     fireEvent.press(screen.getByTestId('anchor-detail-share-button'));
     expect(screen.getByText('Share Your Anchor')).toBeTruthy();
-    expect(screen.getByText('Choose a style to share or save.')).toBeTruthy();
+    expect(screen.getByText('1080 × 1920 PNG')).toBeTruthy();
     expect(screen.getByTestId('share-layout-minimal').props.accessibilityState.selected).toBe(true);
     // No Vision on this Anchor: the Vision layout is omitted, not disabled.
     expect(screen.queryByTestId('share-layout-vision')).toBeNull();
@@ -695,7 +696,7 @@ describe('V2AnchorDetailsScreen options menu', () => {
               expect(screen.getByTestId('v2-details-vision')).toBeTruthy();
             } else {
               expect(screen.getByText('Add Vision')).toBeTruthy();
-              expect(screen.getByText('See where this leads.')).toBeTruthy();
+              expect(screen.getByText('Picture where this leads.')).toBeTruthy();
             }
 
             // 3. Chart section
@@ -703,7 +704,7 @@ describe('V2AnchorDetailsScreen options menu', () => {
               expect(screen.getByTestId('v2-details-chart')).toBeTruthy();
             } else {
               expect(screen.getByText('Create Chart')).toBeTruthy();
-              expect(screen.getByText('Map the path from here.')).toBeTruthy();
+              expect(screen.getByText('Turn this into waypoints and a next move.')).toBeTruthy();
             }
 
             // 4. Recent practice
@@ -734,7 +735,7 @@ describe('V2AnchorDetailsScreen options menu', () => {
       // Verify no cream background fill
       expect(visionStyle.backgroundColor).not.toBe('#F4EDE0');
 
-      const emptyChartBtn = screen.getByLabelText('Create Chart. Map the path from here.');
+      const emptyChartBtn = screen.getByLabelText('Create Chart. Turn this into waypoints and a next move.');
       const chartStyle = StyleSheet.flatten(emptyChartBtn.props.style);
       expect(chartStyle).toMatchObject({
         minHeight: 76,
@@ -753,6 +754,25 @@ describe('V2AnchorDetailsScreen options menu', () => {
       notEstablished.forEach((el) => {
         expect(el.props.numberOfLines).toBeUndefined();
       });
+    });
+  });
+
+  describe('Thread Strength explanation', () => {
+    const stubThread = () => (fetchV2RecommendationContext as jest.Mock).mockResolvedValue({
+      recommendation: { action: 'Focus', reason: 'steady' },
+      thread: { status: 'AVAILABLE', strength: 14, delta7d: null, delta7dStatus: 'FIRST_WEEK' },
+    });
+
+    it('opens the shared explanation sheet from the Thread Strength label without navigating to Progress', async () => {
+      stubThread();
+      const onOpenProgress = jest.fn();
+      useAnchorStore.setState({ anchors: [makeAnchor({ id: 'a' })] });
+      renderDetails({ onOpenProgress });
+      await waitFor(() => expect(screen.getByTestId('v2-anchor-today')).toBeTruthy());
+      expect(screen.queryByText('Your Thread Strength')).toBeNull();
+      fireEvent.press(screen.getByTestId('v2-anchor-thread-explain'));
+      await waitFor(() => expect(screen.getByText('Your Thread Strength')).toBeTruthy());
+      expect(onOpenProgress).not.toHaveBeenCalled();
     });
   });
 

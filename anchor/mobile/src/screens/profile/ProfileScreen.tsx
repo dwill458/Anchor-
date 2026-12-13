@@ -7,6 +7,8 @@ import { SettingsHeader, SettingsRow } from '@/components/settings/SettingsPrimi
 import { T, settingsTypography } from '@/components/settings/settingsTheme';
 import { useAuthStore } from '@/stores/authStore';
 import { useProfileStore } from '@/stores/profileStore';
+import { useProfilePhoto } from '@/hooks/useProfilePhoto';
+import { DEV_MOCK_IDENTITY } from '@/utils/devMockIdentity';
 import type { ProfileStackParamList } from '@/navigation/ProfileStackNavigator';
 
 // DEFERRED: import { SettingsScreen } from '@/screens/settings';
@@ -15,11 +17,9 @@ import type { ProfileStackParamList } from '@/navigation/ProfileStackNavigator';
 export const ProfileScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<ProfileStackParamList>>();
   const name = useProfileStore((state) => state.name);
-  const photo = useProfileStore((state) => state.photo);
   const authDisplayName = useAuthStore((state) => state.user?.displayName ?? null);
-  const profilePictureUrl = useAuthStore((state) => state.user?.profilePictureUrl ?? null);
-  const displayName = name || authDisplayName || 'Your profile';
-  const avatar = photo || profilePictureUrl;
+  const { avatar, mockIdentity } = useProfilePhoto();
+  const displayName = mockIdentity ? DEV_MOCK_IDENTITY.displayName : name || authDisplayName || 'Your profile';
 
   const handleBack = () => {
     if (navigation.canGoBack()) navigation.goBack();
@@ -32,7 +32,7 @@ export const ProfileScreen: React.FC = () => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.identity}>
           {avatar ? (
-            <Image source={{ uri: avatar }} style={styles.avatar} accessibilityLabel="Profile photo" />
+            <Image key={avatar} source={{ uri: avatar }} style={styles.avatar} accessibilityLabel="Profile photo" />
           ) : (
             <View style={styles.avatarFallback} accessibilityLabel="Profile photo">
               <Text style={styles.initial}>{displayName.trim().charAt(0).toUpperCase()}</Text>

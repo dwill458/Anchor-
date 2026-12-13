@@ -5,7 +5,7 @@ import type { AnimatedStyle } from 'react-native-reanimated';
 import Svg, { Path, Polygon } from 'react-native-svg';
 import { Check } from 'lucide-react-native';
 import type { V2HomeTodayState } from '@/adapters/v2/home';
-import { V2_PRACTICE_MODE_BY_ID, V2_RECOMMENDATION_WHY, v2PracticeModeTitle } from '@/constants/v2/practice';
+import { V2_RECOMMENDATION_WHY, v2PracticeModeTitle } from '@/constants/v2/practice';
 import { V2DissolvedArtwork } from '@/components/v2/primitives';
 import { VisualProfiler } from '@/utils/visualProfiler';
 import { colors, typography } from '@/theme/v2';
@@ -14,6 +14,10 @@ import { resolvePracticeArtwork } from '@/components/v2/practice';
 
 type Props = {
   today: V2HomeTodayState;
+  /** Day-1 cue: show subtle muted-gold STEP 1 pill when the user has 0 completed practices. */
+  showStep1?: boolean;
+  /** First arrival: the card keeps only the practice and Begin, so Getting started fits above the fold. */
+  compact?: boolean;
   /**
    * The image Today borrows to illustrate a Visualize recommendation. Used
    * ONLY when the recommended mode is Visualize — it never changes which
@@ -112,7 +116,7 @@ export function todayReasonCopy(reason: string, mode: keyof typeof V2_RECOMMENDA
  */
 type ReadyToday = Extract<V2HomeTodayState, { state: 'ready' }>;
 
-function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
+function V2HomeTodaySectionComponent({ today, showStep1 = false, compact = false, visionCoverUri, visionCoverIsReused, onBegin, onOpenAllPractices, onRetry, contentStyle, testID }: Props) {
   const lastReadyRef = useRef<ReadyToday | null>(today.state === 'ready' ? today : null);
   if (today.state === 'ready') {
     lastReadyRef.current = today;
@@ -173,7 +177,8 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
   const activeToday = today.state === 'ready' ? today : lastReadyRef.current;
   if (!activeToday) return null;
 
-  const doneToday = activeToday.doneToday;
+  // Keep the last recommendation during refresh, but only show completion from the current card.
+  const doneToday = today.state === 'ready' ? today.doneToday : undefined;
   const nextMode = doneToday?.nextMode;
   const displayMode = nextMode ?? activeToday.mode;
   const duration = durationLabel(doneToday ? doneToday.durationSeconds : activeToday.durationSeconds);
@@ -199,10 +204,10 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
       ? 'All Practices'
       : activeToday.mode === 'release'
         ? 'Open Release'
-        : `Begin ${V2_PRACTICE_MODE_BY_ID[activeToday.mode].title} practice`;
+        : `Begin ${v2PracticeModeTitle(activeToday.mode)} practice`;
 
   return (
-    <View testID={testID} style={styles.container}>
+    <View testID={testID} style={[styles.container, compact && !doneToday && styles.compactContainer]}>
       <Pressable
         testID="v2-home-today-artwork-launch"
         accessibilityRole="button"
@@ -242,14 +247,18 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
             <Polygon points="0,0 9,11 0,22" fill={doneToday ? completedTint : accent} />
           </Svg>
         </View>
-        {!doneToday && activeToday.completionSignal ? <Text style={styles.returned}>Returned today</Text> : null}
+        {showStep1 && !doneToday ? (
+          <View testID="v2-home-today-step1" style={styles.stepPill}>
+            <Text style={styles.stepPillText}>STEP 1</Text>
+          </View>
+        ) : null}
       </View>
 
       {/* // DEFERRED: The former completion headline showed the next mode instead of the mode just completed.
       {doneToday?.nextMode ? (
         <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(doneToday.nextMode)}</Text>
       ) : !doneToday ? (
-        <Text testID="v2-home-today-headline" style={styles.headline}>{V2_PRACTICE_MODE_BY_ID[activeToday.mode].title}</Text>
+        <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(activeToday.mode)}</Text>
       ) : null}
       */}
       {doneToday ? (
@@ -257,7 +266,7 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
           {v2PracticeModeTitle(doneToday.completedMode)}
         </Text>
       ) : (
-        <Text testID="v2-home-today-headline" style={styles.headline}>{V2_PRACTICE_MODE_BY_ID[activeToday.mode].title}</Text>
+        <Text testID="v2-home-today-headline" style={styles.headline}>{v2PracticeModeTitle(activeToday.mode)}</Text>
       )}
 
       {doneToday ? (
@@ -298,7 +307,7 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
         <Pressable
           testID="v2-home-today-begin"
           accessibilityRole="button"
-          accessibilityLabel={activeToday.mode === 'release' ? 'Open Release' : `Begin ${V2_PRACTICE_MODE_BY_ID[activeToday.mode].title} practice`}
+          accessibilityLabel={activeToday.mode === 'release' ? 'Open Release' : `Begin ${v2PracticeModeTitle(activeToday.mode)} practice`}
           onPress={onBegin}
           disabled={!onBegin}
           style={({ pressed }) => [styles.begin, pressed && styles.pressed]}
@@ -313,13 +322,13 @@ function V2HomeTodaySectionComponent({ today, visionCoverUri, visionCoverIsReuse
         {doneToday ? doneToday.completedMode === 'visualize' ? 'Seen today.' : 'Held today.' : todayReasonCopy(activeToday.reason, activeToday.mode)}
       </Text>
       */}
-      <Text testID="v2-home-today-reason" style={styles.reason}>
+      {compact && !doneToday ? null : <Text testID="v2-home-today-reason" style={styles.reason}>
         {doneToday
           ? `${completedVerb} today${completedDuration ? ` · ${completedDuration}` : ''}`
           : todayReasonCopy(activeToday.reason, activeToday.mode)}
-      </Text>
+      </Text>}
 
-      {!doneToday ? allPractices : null}
+      {!doneToday && !compact ? allPractices : null}
       </Animated.View>
     </View>
   );
@@ -332,6 +341,7 @@ const styles = StyleSheet.create({
     // now reads richer than Today, so Today gets a little more room to match.
     minHeight: 158,
   },
+  compactContainer: { minHeight: 0 },
   kickerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -344,6 +354,21 @@ const styles = StyleSheet.create({
     color: colors.graphite.text.tertiary,
   },
   ribbon: { alignSelf: 'flex-start', paddingHorizontal: 9, paddingVertical: 4 },
+  stepPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 24,
+    backgroundColor: 'rgba(17, 24, 34, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(201, 169, 120, 0.38)',
+  },
+  stepPillText: {
+    fontFamily: typography.bodySemiBold,
+    fontSize: 9,
+    letterSpacing: 1.4,
+    color: '#D0B48A',
+    textTransform: 'uppercase',
+  },
   // DEFERRED: The outlined done tag is retained here as history after switching to a mode-tinted pennant.
   // doneRibbon: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.graphite.hairlineStrong },
   // DEFERRED: The outlined tag text color is retained after switching to full mode color.
@@ -352,11 +377,6 @@ const styles = StyleSheet.create({
   doneRibbonContents: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   ribbonTip: { position: 'absolute', right: -9, top: 0 },
   ribbonText: { fontFamily: typography.bodyBold, fontSize: 10, letterSpacing: 2.2, color: colors.graphite.text.primary },
-  returned: {
-    fontFamily: typography.bodyMedium,
-    fontSize: 11,
-    color: colors.graphite.text.secondary,
-  },
   headline: {
     fontFamily: 'BricolageGrotesque-SemiBold',
     fontSize: 30,

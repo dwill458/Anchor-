@@ -13,6 +13,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { optionalAuthMiddleware, AuthRequest } from './api/middleware/auth';
 import { isAiDeveloper } from './api/middleware/aiRateLimit';
+import { bodyComplexityGuard } from './api/middleware/bodyComplexity';
 import authRoutes from './api/routes/auth';
 import usersRoutes from './api/routes/users';
 import anchorRoutes from './api/routes/anchors';
@@ -23,6 +24,7 @@ import visualizationSceneRoutes from './api/routes/visualizationScenes';
 import orderRoutes from './api/routes/orders';
 import contentRoutes from './api/routes/content';
 import billingRoutes from './api/routes/billing';
+import webRoutes from './api/routes/web';
 import courseRoutes from './api/routes/courses';
 import coursePlanRoutes from './api/routes/coursePlans';
 import reflectionRoutes from './api/routes/reflections';
@@ -103,16 +105,26 @@ if (legacyRequestHandler) {
 app.use(helmet());
 
 // CORS configuration — restricted in production; no wildcard default.
-// In development/test with no ALLOWED_ORIGINS set, allow localhost only.
+// ALLOWED_ORIGINS extends the built-in list. The standalone web creator origin is
+// always allowed (it is first-party), and localhost:3000 is added outside production
+// so the web app can be developed against any backend environment.
+const WEB_CREATOR_ORIGIN = 'https://create.anchorintentions.com';
 const rawAllowedOrigins = env.ALLOWED_ORIGINS;
-const allowedOrigins: string[] = rawAllowedOrigins
+const configuredOrigins: string[] = rawAllowedOrigins
   ? rawAllowedOrigins
       .split(',')
       .map(o => o.trim())
       .filter(Boolean)
   : env.NODE_ENV === 'production'
-    ? [] // No origins allowed until explicitly configured — fail safe
-    : ['http://localhost:3000', 'http://localhost:8081'];
+    ? [] // No other origins until explicitly configured — fail safe
+    : ['http://localhost:8081'];
+const allowedOrigins: string[] = Array.from(
+  new Set([
+    WEB_CREATOR_ORIGIN,
+    ...(env.NODE_ENV === 'production' ? [] : ['http://localhost:3000']),
+    ...configuredOrigins,
+  ])
+);
 
 app.use(
   cors({
@@ -131,7 +143,8 @@ app.use(
       }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Timezone'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Timezone', 'Idempotency-Key'],
+    exposedHeaders: ['Retry-After'],
   })
 );
 
@@ -149,10 +162,13 @@ app.use('/api/v2/anchors/:anchorId/chart/ask/photo', express.json({ limit: '8mb'
 // Identity reference photos are base64 JSON as well (5 MB decoded cap in VisionAppearanceReferenceService).
 // Without this they fall under the 1mb parser below and every real photograph is refused with a 413.
 app.use('/api/v2/vision/appearance-reference', express.json({ limit: '8mb' }));
+// Expand-with-AI sends the photo as base64 JSON (up to 1600px on the long edge), which exceeds the 1mb parser below.
+app.use('/api/v2/vision/photo-expand', express.json({ limit: '8mb' }));
 
 // Limit request body size to prevent memory exhaustion attacks
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(bodyComplexityGuard);
 
 // Resolve authentication token optionally before global rate limiting so
 // authenticated requests can be identified and developers elevated.
@@ -240,6 +256,9 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/v2/billing', v2BillingRoutes);
 app.use('/api/v2/thread', v2ThreadRoutes);
 app.use('/api/v2', v2Routes);
+
+// Web creator (create.anchorintentions.com): Anchor creation only
+app.use('/api/web', webRoutes);
 
 // User routes
 app.use('/api/users', usersRoutes);

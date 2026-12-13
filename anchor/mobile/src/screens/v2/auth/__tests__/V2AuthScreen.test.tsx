@@ -1,10 +1,17 @@
 import React from 'react';
-import { Alert } from 'react-native';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Alert, Keyboard, Platform, StatusBar as RNStatusBar, StyleSheet } from 'react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { V2AuthScreen } from '../V2AuthScreen';
 import { AuthService } from '@/services/AuthService';
 import PostAuthFlowService from '@/services/PostAuthFlowService';
 import { AnalyticsService } from '@/services/AnalyticsService';
+
+let mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: 'SafeAreaView',
+  SafeAreaProvider: ({ children }: any) => children,
+  useSafeAreaInsets: () => mockSafeAreaInsets,
+}));
 
 let mockSignedInUser: { id: string } | null = null;
 const mockSignOut = jest.fn().mockResolvedValue(undefined);
@@ -22,12 +29,12 @@ jest.mock('@/stores/authStore', () => {
 
 jest.mock('expo-apple-authentication', () => ({
   isAvailableAsync: jest.fn().mockResolvedValue(true),
-  AppleAuthenticationButton: ({ onPress }: { onPress: () => void }) => {
+  AppleAuthenticationButton: ({ onPress, accessibilityLabel }: { onPress: () => void; accessibilityLabel?: string }) => {
     const { Pressable, Text } = require('react-native');
-    return <Pressable onPress={onPress}><Text>Continue with Apple</Text></Pressable>;
+    return <Pressable testID="apple-authentication-button" accessibilityLabel={accessibilityLabel} onPress={onPress}><Text>Continue with Apple</Text></Pressable>;
   },
   AppleAuthenticationButtonType: { CONTINUE: 'CONTINUE' },
-  AppleAuthenticationButtonStyle: { BLACK: 'BLACK' },
+  AppleAuthenticationButtonStyle: { BLACK: 'BLACK', WHITE: 'WHITE' },
 }));
 
 jest.mock('@/services/AuthService', () => ({
@@ -117,7 +124,7 @@ describe('V2AuthScreen', () => {
     // Switch to Create Account via segmented control
     fireEvent.press(screen.getByRole('tab', { name: 'CREATE ACCOUNT' }));
     expect(screen.getByText(/A stronger tomorrow/)).toBeTruthy();
-    expect(screen.getByLabelText('Name (optional)')).toBeTruthy();
+    expect(screen.queryByLabelText('Name (optional)')).toBeNull();
     expect(screen.getByText('At least 8 characters')).toBeTruthy();
 
     // Switch back to Sign In
@@ -127,19 +134,31 @@ describe('V2AuthScreen', () => {
     expect(screen.getByText('Return to what matters.')).toBeTruthy();
   });
 
-  it('switches mode via top header contextual action', () => {
+  it('shows only the back button in the header without a duplicate mode toggle', () => {
     render(<V2AuthScreen onBack={jest.fn()} />);
-    expect(screen.getByText('Return to what matters.')).toBeTruthy();
+    expect(screen.getByLabelText('Go back')).toBeTruthy();
+    expect(screen.queryByLabelText('Switch to Create account')).toBeNull();
+    expect(screen.queryByLabelText('Switch to Sign in')).toBeNull();
 
-    // In Sign In mode, top header has "CREATE ACCOUNT"
-    fireEvent.press(screen.getByLabelText('Switch to Create account'));
-    expect(screen.getByText(/A stronger tomorrow/)).toBeTruthy();
-    expect(screen.getByLabelText('Name (optional)')).toBeTruthy();
+    fireEvent.press(screen.getByRole('tab', { name: 'CREATE ACCOUNT' }));
+    expect(screen.getByLabelText('Go back')).toBeTruthy();
+    expect(screen.queryByLabelText('Switch to Create account')).toBeNull();
+    expect(screen.queryByLabelText('Switch to Sign in')).toBeNull();
+  });
 
-    // In Create Account mode, top header has "SIGN IN"
-    fireEvent.press(screen.getByLabelText('Switch to Sign in'));
-    expect(screen.getByText('Return to what matters.')).toBeTruthy();
+  it('signs up with email and password only without a name field', async () => {
+    const onSuccess = jest.fn();
+    (AuthService.signUpWithEmail as jest.Mock).mockResolvedValue({
+      user: { id: 'created-user', hasCompletedOnboarding: false },
+      token: 'token',
+    });
+    render(<V2AuthScreen initialMode="create" onBack={jest.fn()} onSuccess={onSuccess} />);
     expect(screen.queryByLabelText('Name (optional)')).toBeNull();
+    fireEvent.changeText(screen.getByLabelText('Email'), 'new@example.com');
+    fireEvent.changeText(screen.getByLabelText('Password'), 'password123');
+    fireEvent.press(screen.getByTestId('v2-auth-submit'));
+    await waitFor(() => expect(AuthService.signUpWithEmail).toHaveBeenCalledWith('new@example.com', 'password123'));
+    expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ id: 'created-user' }));
   });
 
   it('gives a plain-language validation error before calling auth', () => {
@@ -234,6 +253,7 @@ describe('V2AuthScreen', () => {
     (AuthService.signInWithApple as jest.Mock).mockResolvedValue({ user: { id: 'apple-user' }, token: 'token' });
     render(<V2AuthScreen onBack={jest.fn()} />);
 
+    await waitFor(() => expect(screen.getByTestId('apple-authentication-button')).toBeTruthy());
     fireEvent.press(screen.getByLabelText('Continue with Apple'));
     await waitFor(() => expect(AuthService.signInWithApple).toHaveBeenCalledWith({ allowBackendCreate: false }));
     expect(PostAuthFlowService.run).toHaveBeenCalledWith(expect.objectContaining({ user: { id: 'apple-user' } }));
@@ -242,6 +262,7 @@ describe('V2AuthScreen', () => {
   it('reports provider cancellation without emitting auth_failed', async () => {
     (AuthService.signInWithApple as jest.Mock).mockRejectedValue(new Error('Apple sign in cancelled'));
     render(<V2AuthScreen onBack={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('apple-authentication-button')).toBeTruthy());
     fireEvent.press(screen.getByLabelText('Continue with Apple'));
     await waitFor(() => expect(AnalyticsService.track).toHaveBeenCalledWith('auth_cancelled', expect.objectContaining({ context: 'v2_auth', method: 'apple' })));
     expect(AnalyticsService.track).not.toHaveBeenCalledWith('auth_failed', expect.anything());
@@ -256,5 +277,59 @@ describe('V2AuthScreen', () => {
 
     fireEvent.press(screen.getByTestId('v2-auth-switch-account'));
     expect(AuthService.signOut).toHaveBeenCalled();
+  });
+
+  it('collapses decorative hero when keyboard opens and restores when dismissed', () => {
+    const listeners = new Map<string, (...args: never[]) => void>();
+    jest.spyOn(Keyboard, 'addListener').mockImplementation((event, listener) => {
+      listeners.set(event, listener as (...args: never[]) => void);
+      return { remove: jest.fn() } as any;
+    });
+
+    render(<V2AuthScreen onBack={jest.fn()} />);
+
+    expect(screen.getByText('Return to what matters.')).toBeTruthy();
+    expect(screen.getByLabelText('Email')).toBeTruthy();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+
+    act(() => {
+      listeners.get('keyboardDidShow')?.();
+    });
+
+    expect(screen.queryByText('Return to what matters.')).toBeNull();
+    expect(screen.getByLabelText('Email')).toBeTruthy();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+    expect(screen.getByTestId('v2-auth-submit')).toBeTruthy();
+
+    act(() => {
+      listeners.get('keyboardDidHide')?.();
+    });
+
+    expect(screen.getByText('Return to what matters.')).toBeTruthy();
+  });
+
+  it('applies top safe-area inset padding to the header on both iOS and Android', () => {
+    const originalOS = Platform.OS;
+    const originalCurrentHeight = RNStatusBar.currentHeight;
+
+    try {
+      (Platform as any).OS = 'ios';
+      mockSafeAreaInsets = { top: 59, bottom: 34, left: 0, right: 0 };
+      const { unmount } = render(<V2AuthScreen onBack={jest.fn()} />);
+      const iosHeroStyle = StyleSheet.flatten(screen.getByTestId('v2-auth-hero').props.style);
+      expect(iosHeroStyle.paddingTop).toBe(67);
+      unmount();
+
+      (Platform as any).OS = 'android';
+      (RNStatusBar as any).currentHeight = 36;
+      mockSafeAreaInsets = { top: 24, bottom: 0, left: 0, right: 0 };
+      render(<V2AuthScreen onBack={jest.fn()} />);
+      const androidHeroStyle = StyleSheet.flatten(screen.getByTestId('v2-auth-hero').props.style);
+      expect(androidHeroStyle.paddingTop).toBe(44);
+    } finally {
+      (Platform as any).OS = originalOS;
+      (RNStatusBar as any).currentHeight = originalCurrentHeight;
+      mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+    }
   });
 });

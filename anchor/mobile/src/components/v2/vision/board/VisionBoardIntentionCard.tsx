@@ -28,12 +28,17 @@ type Props = {
   category?: string | null;
   art?: VisionBoardCardArt | null;
   reduceMotion: boolean;
+  recomposeMs?: number;
+  sceneScale?: number;
   onPress?: () => void;
+  dimmed?: boolean;
   anchorTestID?: string;
   /** `paper` sets the mark on an ivory medallion; `bare` leaves the strokes free on the card. */
   markAppearance?: 'bare' | 'paper';
   /** A cinematic compositor can own the same mark without duplicating it. */
   hideMark?: boolean;
+  /** Classic: ring the mark in the mount's paper. */
+  ring?: 'mount';
   onMarkLayout?: (rect: LayoutRectangle) => void;
   /** Optional independent layers for the cinematic return; ordinary boards default to fully visible. */
   paperOpacity?: SharedValue<number>;
@@ -43,8 +48,8 @@ type Props = {
 
 /** The persisted Anchor SVG connects the photographs without repeating the intention. */
 export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
-  rect, intention, category, art, reduceMotion, onPress, anchorTestID, markAppearance = 'bare', hideMark = false, onMarkLayout,
-  paperOpacity, pinOpacity, onTeachingMotionChange,
+  rect, intention, category, art, reduceMotion, onPress, dimmed = false, anchorTestID, markAppearance = 'bare', hideMark = false, ring, onMarkLayout,
+  paperOpacity, pinOpacity, onTeachingMotionChange, recomposeMs = MOTION.recompose.moveMs, sceneScale,
 }: Props) {
   const arrival = useVisionImageArrival();
   const markSlot = useRef<ViewInstance>(null);
@@ -66,29 +71,56 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
   const width = useSharedValue(rect.width);
   const height = useSharedValue(rect.height);
   const rotation = useSharedValue(rect.rotation);
+  // Laid-out rect (FLIP): jumps to the target once; the transform carries the card there, so no per-frame layout.
+  const lx = useSharedValue(rect.x);
+  const ly = useSharedValue(rect.y);
+  const lw = useSharedValue(rect.width);
+  const lh = useSharedValue(rect.height);
+  const focusOpacity = useSharedValue(dimmed ? 0.24 : 1);
   useAnimatedReaction(() => Boolean(onTeachingMotionChange) && (
     Math.abs(x.value - rect.x) > 0.1 || Math.abs(y.value - rect.y) > 0.1 ||
     Math.abs(width.value - rect.width) > 0.1 || Math.abs(height.value - rect.height) > 0.1 || Math.abs(rotation.value - rect.rotation) > 0.05
   ), (moving, previous) => { if (onTeachingMotionChange && moving !== previous) runOnJS(onTeachingMotionChange)('anchor-card', moving); }, [rect, onTeachingMotionChange]);
   useEffect(() => () => onTeachingMotionChange?.('anchor-card', false), [onTeachingMotionChange]);
+  const lastScaleRef = useRef<number | undefined>(sceneScale);
+  const mountedRef = useRef(false);
   useEffect(() => {
+    const scaleChanged = lastScaleRef.current !== sceneScale;
+    lastScaleRef.current = sceneScale;
+    if (!mountedRef.current || scaleChanged) {
+      mountedRef.current = true;
+      x.value = rect.x;
+      y.value = rect.y;
+      width.value = rect.width;
+      height.value = rect.height;
+      rotation.value = rect.rotation;
+      lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
+      return;
+    }
     const config = reduceMotion
       ? { duration: MOTION.reduced.recomposeMs }
-      : { duration: MOTION.recompose.moveMs, easing: boardRecomposeEasing };
+      : { duration: recomposeMs, easing: boardRecomposeEasing };
     x.value = boardTiming(rect.x, config);
     y.value = boardTiming(rect.y, config);
     width.value = boardTiming(rect.width, config);
     height.value = boardTiming(rect.height, config);
     rotation.value = boardTiming(rect.rotation, config);
-  }, [height, rect, reduceMotion, rotation, width, x, y]);
+    lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
+  }, [height, rect, reduceMotion, rotation, width, x, y, recomposeMs, lx, ly, lw, lh, sceneScale]);
+  useEffect(() => {
+    focusOpacity.value = boardTiming(dimmed ? 0.24 : 1, { duration: reduceMotion ? 0 : 220 });
+  }, [dimmed, focusOpacity, reduceMotion]);
 
+  const layoutStyle = useAnimatedStyle(() => ({ left: lx.value, top: ly.value, width: lw.value, height: lh.value }));
   const style = useAnimatedStyle(() => ({
-    left: x.value,
-    top: y.value,
-    width: width.value,
-    height: height.value,
-    transform: [{ rotate: `${rotation.value}deg` }],
+    transform: [
+      { translateX: x.value + width.value / 2 - (lx.value + lw.value / 2) },
+      { translateY: y.value + height.value / 2 - (ly.value + lh.value / 2) },
+      { rotate: `${rotation.value}deg` },
+      { scale: lw.value > 0 ? width.value / lw.value : 1 },
+    ],
   }));
+  const focusStyle = useAnimatedStyle(() => ({ opacity: focusOpacity.value }));
   const paperStyle = useAnimatedStyle(() => ({ opacity: arrival?.setActive ? 0 : paperOpacity?.value ?? 1 }));
 
   // Type is laid out for the target size; the card's own motion is small.
@@ -105,7 +137,7 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
         }}>
         {!hideMark && art?.svg ? <CircularAnchorRenderer testID={anchorTestID} svg={art.svg} imageUrl={art.imageUrl}
           expression={art.expression} category={art.category ?? category} appearance={paper ? 'paper' : 'bare'}
-          size={markSize} style={paper ? styles.medallion : undefined} accessibilityLabel={`${categoryLabel(category)} Anchor`}
+          size={markSize} style={paper ? (ring === 'mount' ? styles.mountRing : styles.medallion) : undefined} accessibilityLabel={`${categoryLabel(category)} Anchor`}
           aura={art.threadStrength === undefined || art.threadStrength === null ? undefined : {
             threadStrength: art.threadStrength, variant: 'details', active: true, reducedMotion: reduceMotion,
           }} /> : null}
@@ -114,7 +146,7 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
   </Animated.View>;
 
   return (
-    <Animated.View style={[styles.card, style]}>
+    <Animated.View style={[styles.card, layoutStyle, style, focusStyle]}>
       {onPress ? (
         <Pressable style={styles.fill} onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
           accessibilityHint="Double tap to bring your Anchor forward and edit your Vision.">
@@ -130,6 +162,8 @@ export const VisionBoardIntentionCard = memo(function VisionBoardIntentionCard({
 const styles = StyleSheet.create({
   card: { position: 'absolute', zIndex: 40 },
   fill: { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' },
+  // Classic (D5): the Anchor is set into the print, a 3pt ring of the mount's paper with the mount's hairline outside it.
+  mountRing: { borderWidth: 3, borderColor: '#F7F1E6', shadowColor: '#CFC5B0', shadowOpacity: 1, shadowRadius: 0.5, shadowOffset: { width: 0, height: 0 }, elevation: 4 },
   medallion: { borderWidth: 2, borderColor: 'rgba(23,23,23,0.22)', shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 },
   content: { position: 'absolute', left: '7%', right: '7%', top: '7%', bottom: '7%', alignItems: 'center', justifyContent: 'center' },
 });

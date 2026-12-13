@@ -53,6 +53,29 @@ describe('V2AnchorLibraryScreen', () => {
     expect(view.UNSAFE_getAllByType(ScrollView)).toHaveLength(1);
   });
 
+  it('searches the collection by intention or category within the current filter', () => {
+    useAnchorStore.setState({ anchors: [
+      makeAnchor({ id: 'a', intentionText: 'Focus deeply', category: 'family' }),
+      makeAnchor({ id: 'r', intentionText: 'Family time', category: 'health', isReleased: true }),
+    ] });
+    render(<V2AnchorLibraryScreen />);
+    const input = screen.getByLabelText('Search Anchors by intention or category');
+    fireEvent.changeText(input, '  FaMiLy ');
+    expect(screen.getByText('Focus deeply')).toBeTruthy();
+    expect(screen.getByText('Family time')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Active'));
+    expect(screen.queryByText('Family time')).toBeNull();
+    fireEvent.press(screen.getByLabelText('Select multiple Anchors'));
+    fireEvent.press(screen.getByLabelText('Select all Anchors'));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    fireEvent.changeText(input, 'nothing matches');
+    expect(screen.getByText('No matching Anchors')).toBeTruthy();
+    expect(screen.getByText('0 selected')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Clear search'));
+    expect(screen.getByText('Focus deeply')).toBeTruthy();
+    expect(screen.queryByText('Family time')).toBeNull();
+  });
+
   it('opens Anchor Details on gallery selection', () => {
     useAnchorStore.setState({ anchors: [makeAnchor({ id: 'a', intentionText: 'Focus deeply' })] });
     render(<V2AnchorLibraryScreen />);

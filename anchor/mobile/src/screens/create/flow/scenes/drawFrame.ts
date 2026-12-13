@@ -2,7 +2,7 @@ import type { Painter } from '../painter';
 import { drawDrawScene } from './DrawScene';
 import { drawIntentText } from './DistillScene';
 import { drawForget, drawForgetDrawn } from './ForgetScene';
-import { drawForm, drawStyleAnchor, type FormFrame } from './FormScene';
+import { drawDissolve, drawForm, drawStyleAnchor, type FormFrame } from './FormScene';
 import { drawMap } from './MapScene';
 import type { DrawPadState, Palette, SceneContext } from './sceneTypes';
 
@@ -12,6 +12,7 @@ export type FlowFrame =
   | { kind: 'draw'; pad: DrawPadState }
   | { kind: 'style'; styleU: number }
   | { kind: 'form'; form: FormFrame }
+  | { kind: 'dissolve'; u: number }
   | { kind: 'none' };
 
 /**
@@ -44,6 +45,9 @@ export function drawFrameContent(p: Painter, pal: Palette, ctx: SceneContext, fr
       return;
     case 'form':
       drawForm(p, pal, ctx, frame.form);
+      return;
+    case 'dissolve':
+      drawDissolve(p, pal, ctx, frame.u);
       return;
     case 'none':
       return;

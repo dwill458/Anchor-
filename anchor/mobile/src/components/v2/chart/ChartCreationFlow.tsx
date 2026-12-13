@@ -7,14 +7,13 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
   type LayoutChangeEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
-import { ArrowRight, X } from 'lucide-react-native';
+import { ArrowRight } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { safeHaptics } from '@/utils/haptics';
 import { V2Button } from '@/components/v2/primitives/V2Button';
@@ -29,6 +28,7 @@ import {
   type ChartRequestError,
 } from '@/services/v2/chartV2Api';
 import { trackChart } from '@/hooks/v2/chart/useAnchorChart';
+import { startAskOpening } from '@/hooks/v2/chart/askOpeningPrefetch';
 import type { CourseDetail } from '@/types/chart';
 import { colors, getCategoryColor, radii, spacing } from '@/theme/v2';
 import { ChartAdjustPanel, type ChartAdjustRequest } from './ChartAdjustPanel';
@@ -42,6 +42,7 @@ import {
 } from './ChartChrome';
 import { ChartGenerationStage } from './ChartGenerationStage';
 import { ChartKeyboardFrame } from './ChartKeyboardFrame';
+import { ChartCourseReviewScreen } from './ChartCourseReviewScreen';
 import type { ChartAnchorArt, ChartMarker } from './ChartLandscape';
 // DEFERRED: import { ChartJourneyWorld } from './ChartJourneyWorld';
 import { ChartStaticMap } from './panel/ChartStaticMap';
@@ -56,8 +57,9 @@ import { getChartIntroSeen } from './chartIntroSeen';
 import { MAP_H, MAP_W } from './map/chartMapContracts';
 import { ChartCreationAsk, type AskPlanSource } from './ask/ChartCreationAsk';
 import type { AskPlanInput } from '@/services/v2/askChartApi';
-import { ChartRouteEditor, type DraftWaypoint } from './ChartRouteEditor';
+import type { DraftWaypoint } from './ChartRouteEditor';
 import { CHART_EASING, CHART_INTRO_TIMING, CHART_TRANSITION_TIMING as TT, chartTiming } from './chartMotion';
+import { useChartCreationDraftStore } from '@/stores/v2/chartCreationDraftStore';
 
 export type ChartCreationVision = {
   imageUrl: string | null;
@@ -80,6 +82,8 @@ type Props = {
   anchorId: string;
   identity: ChartIdentity;
   anchorArt: ChartAnchorArt | null;
+  /** Real Thread Strength value for the Home-identical Skia aura in Ask Anchor. */
+  threadStrength?: number | null;
   vision: ChartCreationVision | null;
   reducedMotion: boolean;
   onBack: () => void;
@@ -87,7 +91,9 @@ type Props = {
   /** Persisted Chart; the caller publishes it to the shared cache. */
   onCreated: (chart: CourseDetail) => void;
   onExplore: () => void;
-  /** Creating a Chart is Pro; opens the paywall when the server refuses a free account. */
+  /** Whether the user currently has Pro entitlement to commit/activate a Chart on Reveal. */
+  canCommitChart?: boolean;
+  /** Creating/activating a Chart is Pro; opens the paywall on Reveal my Chart. */
   onPremiumRequired?: () => void;
   /** Open at a given phase with a given proposal (fixture previews and tests). */
   initialPhase?: Phase;
@@ -199,14 +205,16 @@ export function ChartCreationFlow({
   anchorId,
   identity,
   anchorArt,
+  threadStrength = null,
   vision,
   reducedMotion,
   onBack,
   onOpenVision,
   onCreated,
   onExplore,
+  canCommitChart = true,
   onPremiumRequired,
-  initialPhase = 'intro',
+  initialPhase,
   initialProposal = null,
   api = chartV2Api,
   introReplayMode,
@@ -215,7 +223,18 @@ export function ChartCreationFlow({
 }: Props) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [phase, setPhase] = useState<Phase>(initialPhase);
+  const savedDraft = useMemo(() => {
+    if (initialPhase || initialProposal) return null;
+    return useChartCreationDraftStore.getState().drafts[anchorId] ?? null;
+  }, [anchorId, initialPhase, initialProposal]);
+  const resolvedInitialPhase: Phase = initialPhase ?? (savedDraft?.phase === 'review' && savedDraft.draft.length > 0 ? 'review' : 'intro');
+  const resolvedInitialProposal = initialProposal ?? savedDraft?.proposal ?? null;
+  const [phase, setPhase] = useState<Phase>(resolvedInitialPhase);
+  const introMountedAt = useRef(Date.now());
+  const markIntro = useCallback((mark: string) => {
+    if (__DEV__) console.info('[Chart entrance timing]', JSON.stringify({ mark, ms: Date.now() - introMountedAt.current }));
+  }, []);
+  useEffect(() => { markIntro('mounted'); }, [markIntro]);
   const [introSkipRequest, setIntroSkipRequest] = useState(0);
   const requestIntroSkip = useCallback(() => setIntroSkipRequest(current => current + 1), []);
   // Seeded from the window width so the prefetch and the opening start on the first frame; layout corrects it below.
@@ -225,8 +244,9 @@ export function ChartCreationFlow({
   // Set once the cold preparation cover has held for CHART_INTRO_TIMING.coverMax: the cover drops and the opening takes its reduced path.
   const [introCoverExpired, setIntroCoverExpired] = useState(false);
   const markIntroSurfaceReady = useCallback(() => {
+    markIntro('surface_ready');
     if (introViewportWidth !== null) setIntroSurfaceWidth(introViewportWidth);
-  }, [introViewportWidth]);
+  }, [introViewportWidth, markIntro]);
   useEffect(() => {
     if (phase !== 'intro' || introCoverExpired) return undefined;
     const timer = setTimeout(() => {
@@ -237,34 +257,40 @@ export function ChartCreationFlow({
   }, [phase, introCoverExpired]);
   // The cover (and the held paper) shows until the art and the surface are ready, but never past the cap.
   const introCoverHeld = !introCoverExpired && (introViewportWidth === null || introPreparation?.width !== introViewportWidth || introSurfaceWidth !== introViewportWidth);
-  const [startingContext, setStartingContext] = useState('');
-  const [actualStartingPoint, setActualStartingPoint] = useState('');
+  const [startingContext, setStartingContext] = useState(savedDraft?.startingContext ?? '');
+  const [actualStartingPoint, setActualStartingPoint] = useState(savedDraft?.actualStartingPoint ?? '');
   // The conversation stays mounted once opened, so going back from the review returns to the same conversation.
-  const [askMounted, setAskMounted] = useState(false);
+  const [askMounted, setAskMounted] = useState(resolvedInitialPhase === 'ask' || resolvedInitialPhase === 'review');
+  const [askDeparting, setAskDeparting] = useState(false);
   const lastPlan = useRef<AskPlanInput | null>(null);
   // 1 = the opening is fully shown; it fades out as the conversation fades in.
-  const introOpacity = useSharedValue(1);
-  const askIn = useSharedValue(0);
-  const [proposal, setProposal] = useState<ChartProposal | null>(initialProposal);
-  const [draft, setDraft] = useState<DraftWaypoint[]>(() => (initialProposal ? toDraft(initialProposal) : []));
-  const [oneMove, setOneMove] = useState(initialProposal?.suggestedOneMove?.title ?? '');
-  const [destination, setDestination] = useState(initialProposal?.destination ?? '');
-  const [needsNaming, setNeedsNaming] = useState(false);
-  const [revised, setRevised] = useState(false);
+  const introOpacity = useSharedValue(resolvedInitialPhase === 'intro' ? 1 : 0);
+  const askIn = useSharedValue(resolvedInitialPhase === 'ask' ? 1 : 0);
+  const [proposal, setProposal] = useState<ChartProposal | null>(resolvedInitialProposal);
+  const reviewEnteredKeys = useRef(new Set<string>());
+  const reviewEnteredProposals = useRef(new Set<string | number>());
+  const [reviewProposalKey, setReviewProposalKey] = useState(0);
+  const reviewTracked = useRef<number | null>(null);
+  const nextMoveEdited = useRef(false);
+  const [draft, setDraft] = useState<DraftWaypoint[]>(() => (savedDraft?.draft?.length ? savedDraft.draft : resolvedInitialProposal ? toDraft(resolvedInitialProposal) : []));
+  const [oneMove, setOneMove] = useState(savedDraft?.oneMove ?? resolvedInitialProposal?.suggestedOneMove?.title ?? '');
+  const [destination, setDestination] = useState(savedDraft?.destination ?? resolvedInitialProposal?.destination ?? '');
+  const [needsNaming, setNeedsNaming] = useState(savedDraft?.needsNaming ?? false);
+  const [revised, setRevised] = useState(savedDraft?.revised ?? false);
   const [error, setError] = useState<ChartRequestError | null>(null);
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [generationMarkers, setGenerationMarkers] = useState<ChartMarker[] | null>(() =>
-    initialProposal ? markersFor(toDraft(initialProposal)) : null
+    savedDraft?.draft?.length ? markersFor(savedDraft.draft) : resolvedInitialProposal ? markersFor(toDraft(resolvedInitialProposal)) : null
   );
   // A new mapping attempt remounts the map; review, adjust and reveal keep it.
   const [mappingKey, setMappingKey] = useState(0);
   const [stageSize, setStageSize] = useState({ height: 0, pageY: 0 });
   // DEFERRED: const [heroHeight, setHeroHeight] = useState(0);
   // DEFERRED: const [introArea, setIntroArea] = useState({ width: 0, height: 0 });
-  const [panelMounted, setPanelMounted] = useState(initialPhase === 'review' || initialPhase === 'adjusting');
+  const [panelMounted, setPanelMounted] = useState(resolvedInitialPhase === 'review' || resolvedInitialPhase === 'adjusting');
   const [exploring, setExploring] = useState(false);
   // One key per creation attempt, so a retried submit cannot create two Charts.
   const createKey = useRef(freshKey(`chart-create:${anchorId}`));
@@ -273,8 +299,8 @@ export function ChartCreationFlow({
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   // Review panel: 0 = risen over the map, 1 = below the screen.
-  const panelOffset = useSharedValue(initialPhase === 'review' || initialPhase === 'adjusting' ? 0 : 1);
-  const ctaOpacity = useSharedValue(initialPhase === 'revealed' ? 1 : 0);
+  const panelOffset = useSharedValue(resolvedInitialPhase === 'review' || resolvedInitialPhase === 'adjusting' ? 0 : 1);
+  const ctaOpacity = useSharedValue(resolvedInitialPhase === 'revealed' ? 1 : 0);
   const explore = useSharedValue(0);
   const exploreDelta = useSharedValue(0);
 
@@ -282,6 +308,10 @@ export function ChartCreationFlow({
   const inStage = STAGE_PHASES.includes(phase);
   // Intro and the mapping stage share the etched cream-paper map; context and clarity stay on ink.
   const paper = phase === 'intro' || inStage || phase === 'ask';
+  useEffect(() => {
+    // This flow is mounted only for an Anchor with no Chart. Fixture APIs never prefetch live conversations.
+    if (phase === 'intro' && api === chartV2Api) void startAskOpening(anchorId);
+  }, [anchorId, api, phase]);
 
   const onScreenLayout = useCallback((event: LayoutChangeEvent) => {
     if (phase !== 'intro') return;
@@ -313,10 +343,11 @@ export function ChartCreationFlow({
     // draws the landscape shader directly and needs no second grain texture.
     const artPromise = Promise.resolve().then(() => prepareChartMapIntroArt(table, introViewportWidth, mapHeight)).catch(() => false);
     void Promise.all([seenPromise, artPromise]).then(([seen, artDecoded]) => {
+      markIntro('resources_ready');
       if (active) setIntroPreparation({ width: introViewportWidth, seen, artDecoded });
     });
     return () => { active = false; };
-  }, [phase, introViewportWidth]);
+  }, [phase, introViewportWidth, markIntro]);
 
   useEffect(() => {
     const running = timers.current;
@@ -332,11 +363,28 @@ export function ChartCreationFlow({
 
   const acceptProposal = useCallback(
     (next: ChartProposal) => {
+      reviewEnteredKeys.current.clear();
+      setReviewProposalKey(key => key + 1);
+      nextMoveEdited.current = false;
+      const nextDraft = toDraft(next);
       setProposal(next);
-      setDraft(toDraft(next));
+      setDraft(nextDraft);
       setDestination(next.destination);
       setOneMove(next.suggestedOneMove?.title ?? '');
       setNeedsNaming(next.generation.needsNaming);
+      useChartCreationDraftStore.getState().saveDraft({
+        anchorId,
+        phase: 'review',
+        startingContext,
+        actualStartingPoint,
+        proposal: next,
+        draft: nextDraft,
+        oneMove: next.suggestedOneMove?.title ?? '',
+        destination: next.destination,
+        needsNaming: next.generation.needsNaming,
+        revised: false,
+        updatedAt: Date.now(),
+      });
       trackChart('chart_generation_succeeded', {
         source: next.generation.source,
         fallbackUsed: next.generation.fallbackUsed,
@@ -387,6 +435,8 @@ export function ChartCreationFlow({
         if (classified.kind === 'premium_required' && onPremiumRequired) {
           // Not a failure: the conversation stays, and the paywall opens over it.
           setPhase('ask');
+          setAskDeparting(false);
+          askIn.value = 1;
           onPremiumRequired();
           return;
         }
@@ -395,15 +445,20 @@ export function ChartCreationFlow({
         setPhase('failed');
       }
     },
-    [acceptProposal, anchorId, api, hasVision, onPremiumRequired]
+    [acceptProposal, anchorId, api, askIn, hasVision, onPremiumRequired]
   );
 
   const requestPlan = useCallback(
     (input: AskPlanInput, source: AskPlanSource) => {
       trackChart('chart_ask_plan_requested', { source, photos: input.photoAssetIds.length, hasVision });
+      if (!reducedMotion) {
+        setAskDeparting(true);
+        askIn.value = chartTiming(0, { duration: 450, easing: CHART_EASING.exit });
+        timers.current.push(setTimeout(() => setAskDeparting(false), 450));
+      }
       void runPlan(input);
     },
-    [hasVision, runPlan]
+    [askIn, hasVision, reducedMotion, runPlan]
   );
 
   /** Entrance → conversation: the opening fades away while the conversation settles in. */
@@ -431,6 +486,9 @@ export function ChartCreationFlow({
   }, [panelOffset, reducedMotion]);
 
   const startManual = () => {
+    reviewEnteredKeys.current.clear();
+    setReviewProposalKey(key => key + 1);
+    nextMoveEdited.current = false;
     setProposal(null);
     const outline = manualOutline(identity.intention);
     setDraft(outline);
@@ -475,6 +533,7 @@ export function ChartCreationFlow({
         setGenerationMarkers(markersFor(toDraft(response.proposal)));
         setRevised(true);
         trackChart('chart_route_adjusted', { reason, stage: 'review', hasDetail: Boolean(detail) });
+        trackChart('chart_adjustment_requested', { reason, stage: 'review', hasDetail: Boolean(detail) });
         setPhase('review');
       }
     } catch (caught) {
@@ -489,6 +548,24 @@ export function ChartCreationFlow({
   const save = async () => {
     const waypoints = draft.filter((waypoint) => waypoint.title.trim());
     if (waypoints.length === 0) return;
+    // Persist the Route Preview draft before gating or saving so dismissing the paywall never wipes user work.
+    useChartCreationDraftStore.getState().saveDraft({
+      anchorId,
+      phase: 'review',
+      startingContext,
+      actualStartingPoint,
+      proposal,
+      draft,
+      oneMove,
+      destination,
+      needsNaming,
+      revised,
+      updatedAt: Date.now(),
+    });
+    if (!canCommitChart && onPremiumRequired) {
+      onPremiumRequired();
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
@@ -511,7 +588,7 @@ export function ChartCreationFlow({
           metricBaseline: waypoint.metricBaseline,
           suggestedMoves: waypoint.suggestedMoves,
         })),
-        oneMove: oneMove.trim() ? { title: oneMove.trim(), rationale: proposal?.suggestedOneMove?.rationale ?? null } : null,
+        oneMove: oneMove.trim() ? { ...proposal?.suggestedOneMove, title: oneMove.trim(), rationale: proposal?.suggestedOneMove?.rationale ?? null, cue: proposal?.suggestedOneMove?.cue ?? null } : null,
       });
       trackChart('chart_route_reviewed', {
         waypointCount: waypoints.length,
@@ -525,6 +602,7 @@ export function ChartCreationFlow({
         hasVision,
         hasOneMove: Boolean(oneMove.trim()),
       });
+      useChartCreationDraftStore.getState().clearDraft(anchorId);
       onCreated(chart);
       // PLAN → MAP: the review surface falls away; the map it was resting on becomes the Chart.
       // "Looks right" is the confirmation; the First Waypoint reveal is the payoff, and it flows straight into the Chart.
@@ -592,6 +670,7 @@ export function ChartCreationFlow({
         return true;
       case 'failed':
         setPhase('ask');
+        askIn.value = 1;
         return true;
       case 'adjusting':
         setPhase('review');
@@ -600,6 +679,7 @@ export function ChartCreationFlow({
         setPanelMounted(false);
         panelOffset.value = 1;
         setPhase('ask');
+        askIn.value = 1;
         return true;
       case 'generating':
         return true; // Let the mapping finish; the request is already in flight.
@@ -661,19 +741,26 @@ export function ChartCreationFlow({
   const panelStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: panelOffset.value * (stageHeight + 40) }],
   }));
+  const showCourseReview = phase === 'review' || (phase === 'revealed' && panelMounted);
+  useEffect(() => {
+    if (phase !== 'review' || reviewTracked.current === reviewProposalKey) return;
+    reviewTracked.current = reviewProposalKey;
+    trackChart('chart_review_entered', { waypoints: draft.length, source: proposal?.generation.source ?? 'manual' });
+  }, [phase, reviewProposalKey, draft.length, proposal]);
   const mapStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: explore.value * exploreDelta.value }],
   }));
   const chromeStyle = useAnimatedStyle(() => ({ opacity: 1 - Math.min(1, explore.value * 1.8) }));
   const introStyle = useAnimatedStyle(() => ({ opacity: introOpacity.value }));
   const askStyle = useAnimatedStyle(() => ({ opacity: askIn.value, transform: [{ translateY: (1 - askIn.value) * 10 }] }));
+  const generationArrivalStyle = useAnimatedStyle(() => ({ opacity: askDeparting ? 1 - askIn.value : 1 }));
   const ctaStyle = useAnimatedStyle(() => ({ opacity: ctaOpacity.value * (1 - Math.min(1, explore.value * 2.2)) }));
 
   return (
     <ChartInkScreen testID={testID ?? 'chart-creation'} paper={paper} onLayout={onScreenLayout}>
       {/* DEFERRED: <ChartTopBar title={title} onBack={phase === 'generating' || exploring ? undefined : goBack} identity={identity} tone={paper ? 'dark' : 'light'} /> */}
-      {phase === 'ask' ? null : <Animated.View style={introStyle}><ChartMapHeader
-        inline tone={paper ? 'paper' : 'ink'}
+      {phase === 'ask' || phase === 'review' ? null : <Animated.View style={introStyle}><ChartMapHeader
+        intention={identity.intention} inline tone={paper ? 'paper' : 'ink'}
         categoryLabel={(identity.category ?? 'custom').toUpperCase()}
         category={identity.category} accent={panelAccent(identity.category)}
         visionImageUrl={null} hasVision={false}
@@ -714,14 +801,18 @@ export function ChartCreationFlow({
       {/* DEFERRED: the previous intro (road art + cream panel) is kept at the end of this file. */}
 
       {askMounted ? (
-        <Animated.View style={[phase === 'ask' ? styles.flex : styles.hidden, askStyle]} pointerEvents={phase === 'ask' ? 'auto' : 'none'}>
+        <Animated.View style={[phase === 'ask' ? styles.flex : askDeparting ? StyleSheet.absoluteFill : styles.hidden, askDeparting && { zIndex: 2 }, askStyle]} pointerEvents={phase === 'ask' ? 'auto' : 'none'}>
+          {/* DEFERRED: hiding Ask immediately on generation is replaced by its 450ms visual hand-off (Oct 2026). */}
           <ChartCreationAsk
             anchorId={anchorId}
             identity={identity}
             anchorArt={anchorArt}
+            threadStrength={threadStrength}
+            vision={vision}
             reducedMotion={reducedMotion}
             onBack={goBack}
             onPlan={requestPlan}
+            handoffThinking={askDeparting}
           />
         </Animated.View>
       ) : null}
@@ -753,9 +844,9 @@ export function ChartCreationFlow({
       ) : null}
 
       {inStage ? (
-        <View
+        <Animated.View
           ref={stageRef}
-          style={styles.flex}
+          style={[styles.flex, generationArrivalStyle]}
           onLayout={(event) => {
             const { height: h, y } = event.nativeEvent.layout;
             setStageSize((size) => (size.height === h && size.pageY === y ? size : { height: h, pageY: y }));
@@ -788,7 +879,7 @@ export function ChartCreationFlow({
             />
           </Animated.View>
 
-          <Animated.View
+          {phase !== 'review' ? <Animated.View
             style={[styles.hero, styles.stageHero, heroStyle, chromeStyle, phase === 'revealed' && styles.hidden]}
             // DEFERRED: onLayout={(event) => setHeroHeight(event.nativeEvent.layout.height)}
             pointerEvents="none"
@@ -799,108 +890,58 @@ export function ChartCreationFlow({
             {heroCopy[shownHero].support ? <Text style={[styles.support, styles.supportPaper, compact && shownHero !== 'generating' && styles.supportCompact]}>
               {heroCopy[shownHero].support}
             </Text> : null}
-          </Animated.View>
+          </Animated.View> : null}
 
           {/* DEFERRED: measured heroHeight positioned this panel before staged copy finished changing. Flow layout owns the boundary now. */}
-          {panelMounted ? (
+          {showCourseReview ? (
+            <Animated.View style={[StyleSheet.absoluteFill, styles.reviewSurface, panelStyle]} pointerEvents={phase === 'review' ? 'auto' : 'none'}>
+              <ChartCourseReviewScreen
+                canEditRoute
+                key={reviewProposalKey}
+                proposalKey={`${mappingKey}:${reviewProposalKey}`}
+                enteredProposals={reviewEnteredProposals}
+                destination={destinationLabel}
+                waypoints={draft}
+                oneMove={oneMove}
+                onOneMoveChange={(value) => {
+                  if (value !== oneMove && !nextMoveEdited.current) {
+                    nextMoveEdited.current = true;
+                    trackChart('chart_review_next_move_edited', {});
+                  }
+                  setOneMove(value);
+                }}
+                onWaypointsChange={setDraft}
+                onEdit={(kind) => trackChart(kind === 'add' ? 'chart_waypoint_added' : 'chart_waypoint_edited', { stage: 'review', kind })}
+                guidance={proposal?.guidance && !needsNaming ? proposal.guidance : null}
+                needsNaming={needsNaming}
+                saveError={saveError}
+                saving={saving}
+                canConfirm={namedCount > 0 && (!needsNaming || namedCount >= draft.length)}
+                onBack={goBack}
+                onAdjust={() => setPhase('adjusting')}
+                onConfirm={() => void save()}
+                topInset={insets.top}
+                reducedMotion={reducedMotion}
+                enteredWaypointKeys={reviewEnteredKeys}
+              />
+            </Animated.View>
+          ) : null}
+          {panelMounted && phase === 'adjusting' ? (
             <Animated.View style={[styles.panelWrap, panelStyle]}>
               <ChartCreamPanel style={styles.reviewPanel}>
                 <ChartKeyboardFrame
                   contentContainerStyle={styles.reviewScroll}
                   restingBottom={spacing[3]}
-                  footer={
-                    phase === 'review' ? (
-                      <View style={styles.reviewActions}>
-                        <V2Button
-                          variant="secondary"
-                          size="large"
-                          onPress={() => setPhase('adjusting')}
-                          style={styles.actionHalf}
-                          testID="chart-review-adjust"
-                          accessibilityLabel={CHART_COPY.review.adjust}
-                          disabled={saving}
-                        >
-                          {CHART_COPY.review.adjust}
-                        </V2Button>
-                        <V2Button
-                          size="large"
-                          onPress={() => void save()}
-                          loading={saving}
-                          disabled={namedCount === 0 || (needsNaming && namedCount < draft.length)}
-                          iconRight={<ArrowRight size={18} color={colors.text.inverse} />}
-                          style={styles.actionHalf}
-                          testID="chart-review-confirm"
-                          accessibilityLabel={CHART_COPY.review.confirm}
-                        >
-                          {CHART_COPY.review.confirm}
-                        </V2Button>
-                      </View>
-                    ) : null
-                  }
+                  footer={null}
                 >
-                  {phase === 'adjusting' ? (
-                    <ChartAdjustPanel onSubmit={submitAdjust} loading={adjusting} error={adjustError} testID="chart-adjust-panel" />
-                  ) : (
-                    <>
-                      {/* One Move is an action toward Waypoint 1 — never a stand-in for it. */}
-                      <View style={styles.oneMoveCard} testID="chart-review-one-move-card">
-                        <View style={styles.oneMoveHeader}>
-                          <ChartEyebrow tone="cream">{CHART_COPY.review.oneMoveLabel}</ChartEyebrow>
-                          <View style={styles.oneMoveFor}>
-                            <Text style={styles.oneMoveForText}>For waypoint 1</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.oneMoveExplainer}>
-                          {CHART_COPY.review.oneMoveFor(draft.find((waypoint) => waypoint.title.trim())?.title ?? '')}
-                        </Text>
-                        <View style={styles.oneMoveRow}>
-                          <TextInput
-                            value={oneMove}
-                            onChangeText={setOneMove}
-                            placeholder={CHART_COPY.active.noMove}
-                            placeholderTextColor={colors.text.tertiary}
-                            maxLength={120}
-                            accessibilityLabel="Your first move"
-                            style={styles.oneMoveInput}
-                            testID="chart-review-one-move"
-                          />
-                          {oneMove ? (
-                            <Pressable accessibilityRole="button" accessibilityLabel="Clear first move" hitSlop={8} onPress={() => setOneMove('')}>
-                              <X size={16} color={colors.text.secondary} />
-                            </Pressable>
-                          ) : null}
-                        </View>
-                      </View>
-                      <View style={styles.routeHeader}>
-                        <ChartEyebrow tone="cream">{CHART_COPY.review.routeLabel}</ChartEyebrow>
-                        <Text style={styles.routeCount}>
-                          {draft.length} waypoint{draft.length === 1 ? '' : 's'}
-                        </Text>
-                      </View>
-                      {proposal?.guidance && !needsNaming ? <Text style={styles.guidance}>{proposal.guidance}</Text> : null}
-                      <ChartRouteEditor
-                        waypoints={draft}
-                        onChange={setDraft}
-                        onEdit={(kind) => trackChart(kind === 'add' ? 'chart_waypoint_added' : 'chart_waypoint_edited', { stage: 'review', kind })}
-                        showRail
-                        testID="chart-route-editor"
-                      />
-                      <Text style={styles.evolve}>{CHART_COPY.review.evolve}</Text>
-
-                      {saveError ? (
-                        <Text style={styles.saveError} accessibilityLiveRegion="polite">
-                          {saveError}
-                        </Text>
-                      ) : null}
-                    </>
-                  )}
+                  <ChartAdjustPanel onSubmit={submitAdjust} loading={adjusting} error={adjustError} testID="chart-adjust-panel" />
                 </ChartKeyboardFrame>
               </ChartCreamPanel>
             </Animated.View>
           ) : null}
 
           {/* DEFERRED: the separate "Explore your Chart" screen. "Looks right" now plays the First Waypoint reveal and flows into the Chart. */}
-        </View>
+        </Animated.View>
       ) : null}
     </ChartInkScreen>
   );
@@ -963,39 +1004,9 @@ const styles = StyleSheet.create({
   },
   visionLinkText: { ...typography.labelMD, color: colors.text.primary },
   panelWrap: { flex: 1, marginTop: spacing[3] },
+  reviewSurface: { zIndex: 5, backgroundColor: colors.canvas },
   reviewPanel: { flex: 1, paddingTop: spacing[4], borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border.default },
   reviewScroll: { paddingBottom: spacing[4] },
-  routeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing[2] },
-  routeCount: { ...typography.labelMD, color: colors.text.secondary },
-  reviewActions: { flexDirection: 'row', gap: spacing[3], paddingTop: spacing[3] },
-  actionHalf: { flex: 1 },
-  evolve: { ...typography.bodySM, color: colors.text.secondary, marginTop: spacing[3] },
-  oneMoveCard: {
-    marginTop: 0,
-    marginBottom: spacing[4],
-    padding: spacing[4],
-    gap: spacing[2],
-    borderRadius: radii.lg,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border.default,
-  },
-  oneMoveHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  oneMoveFor: { paddingHorizontal: spacing[2], paddingVertical: 2, borderRadius: radii.pill, backgroundColor: colors.grouped },
-  oneMoveForText: { ...typography.labelSM, color: colors.text.secondary },
-  oneMoveExplainer: { ...typography.bodySM, color: colors.text.secondary },
-  oneMoveRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    borderWidth: 1,
-    borderColor: colors.border.default,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing[3],
-    backgroundColor: colors.canvas,
-  },
-  oneMoveInput: { flex: 1, ...typography.bodyMD, color: colors.text.primary, minHeight: 46 },
-  saveError: { ...typography.bodySM, color: colors.semantic.error, marginTop: spacing[2] },
   revealFooter: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: spacing[5], paddingTop: spacing[3] },
   pressed: { opacity: 0.8 },
 });

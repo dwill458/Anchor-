@@ -3,8 +3,9 @@ import { useDevThreadStrengthStore } from '@/stores/devThreadStrengthStore';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { Easing, interpolate, useAnimatedStyle, useSharedValue, withDelay, withTiming, type SharedValue } from 'react-native-reanimated';
+import Animated, { Easing, cancelAnimation, interpolate, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
+import { GETTING_STARTED_COPY } from '@/constants/v2/gettingStartedCopy';
 import { AnchorMotion, colors, getCategoryColor, typography } from '@/theme/v2';
 import { anchorRenderProps, categoryLabel } from '@/components/v2/anchors/anchorPresentation';
 import { CircularAnchorRenderer } from '@/components/v2';
@@ -20,6 +21,7 @@ import { useAnchorTransitionPlace, useProgressiveFocusTransition, type AnchorWin
 import { HERO_ENTRANCE, hasHeroEntrancePlayed, markHeroEntrancePlayed } from './homeHeroPresence';
 import { useHomeArrivalStore } from '@/stores/v2/homeArrivalStore';
 import { HandDrawnPercentage, handDrawnPercentageWidth } from './HandDrawnPercentage';
+import { useAppPerformanceTier } from '@/hooks/useAppPerformanceTier';
 
 /** Share of the paper disc the mark itself occupies (CircularAnchorRenderer's paper artwork). */
 const PAPER_ARTWORK_SHARE = 0.72;
@@ -39,6 +41,14 @@ type Props = {
   /** Passed through to the carousel: true while it moves, false once it rests and commits. */
   onMotionChange?: (moving: boolean) => void;
   teachingThreadRef?: React.RefObject<ViewInstance | null>;
+  teachingAnchorRef?: React.RefObject<ViewInstance | null>;
+
+  tipPosition?: 'artwork' | 'thread';
+  highlightRim?: boolean;
+  tip?: React.ReactNode;
+  showTapAnchorChip?: boolean;
+  /** dp the hero gives back so Home's first viewport ends on a whole Getting started card. */
+  fitReduction?: number;
   testID?: string;
 };
 
@@ -48,6 +58,7 @@ type Props = {
  */
 const INTENTION_MARK_WIDTH = 88;
 const INTENTION_MARK_HEIGHT = 7;
+const INTENTION_MARK_GOLD = '#B8935A';
 function IntentionMark({ color }: { color: string }) {
   return (
     <Svg width={INTENTION_MARK_WIDTH} height={INTENTION_MARK_HEIGHT} viewBox="0 0 88 7" fill="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -89,7 +100,7 @@ export function consistencyDeltaLabel(delta: number): string {
   return 'Steady this week';
 }
 
-function ThreadReading({ thread, accent, active, teachingRef }: { thread: V2ThreadPresentation; accent: string; active: boolean; teachingRef?: React.RefObject<ViewInstance | null> }) {
+function ThreadReading({ thread, accent, active, eager, teachingRef }: { thread: V2ThreadPresentation; accent: string; active: boolean; eager: boolean; teachingRef?: React.RefObject<ViewInstance | null> }) {
   const measured = thread.value !== null;
   const delta = thread.delta;
   const hasDelta = measured && typeof delta === 'number' && Number.isFinite(delta);
@@ -99,8 +110,8 @@ function ThreadReading({ thread, accent, active, teachingRef }: { thread: V2Thre
       <Text style={styles.threadLabel}>Thread Strength</Text>
       {measured ? (
         <View style={styles.threadValueContainer}>
-          {/* Neighbours reserve the digits' footprint; the SVG mounts only on the centred slot. */}
-          {active ? <HandDrawnPercentage value={thread.value as number} color={accent} height={20} /> : <View style={{ width: handDrawnPercentageWidth(thread.value as number, 20), height: 20 }} />}
+          {/* Medium/high devices draw all five mounted readings before they travel into view. */}
+          {active || eager ? <HandDrawnPercentage testID="v2-home-thread-percentage" value={thread.value as number} color={accent} height={20} /> : <View style={{ width: handDrawnPercentageWidth(thread.value as number, 20), height: 20 }} />}
           <Text
             testID={active ? 'v2-home-thread-value' : undefined}
             style={styles.threadValueHidden}
@@ -120,6 +131,7 @@ function ThreadReading({ thread, accent, active, teachingRef }: { thread: V2Thre
         · Begins with practice
         </Text>
       )}
+      <Text style={styles.threadLabel}>›</Text>
     </View>
   );
 }
@@ -187,7 +199,38 @@ function useHeroEntrance(
   return { entrance, onImageLoad };
 }
 
-function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, heroActive, glowEnabled, offset, spacing, gutter, anchorSize, artworkBoxHeight, constructionSize, thread, reduceMotion, auraActive, onOpenActive, onOpenProgress, onOpenAllAnchors, teachingThreadRef }: {
+function TapAnchorChip({ reduceMotion }: { reduceMotion: boolean }) {
+  const bobY = useSharedValue(0);
+  useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(bobY);
+      bobY.value = 0;
+      return undefined;
+    }
+    bobY.value = withRepeat(
+      withSequence(
+        withTiming(-2, { duration: 1200, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0, { duration: 1200, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    return () => { cancelAnimation(bobY); };
+  }, [bobY, reduceMotion]);
+  const chipMotion = useAnimatedStyle(() => ({
+    transform: [{ translateY: bobY.value }],
+  }));
+  return (
+    <Animated.View testID="v2-home-tap-anchor-chip" pointerEvents="none" style={[styles.tapAnchorChipWrap, chipMotion]}>
+      <View style={styles.tapAnchorChip}>
+        <View style={styles.tapAnchorChipDot} />
+        <Text style={styles.tapAnchorChipText}>{GETTING_STARTED_COPY.chip.tapAnchor}</Text>
+      </View>
+    </Animated.View>
+  );
+}
+
+function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, heroActive, glowEnabled, offset, spacing, gutter, anchorSize, artworkBoxHeight, constructionSize, thread: realThread, eagerThreadValues, reduceMotion, auraActive, onOpenActive, onOpenProgress, onOpenAllAnchors, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip }: {
   summary: V2HomeAnchorSummary;
   index: number;
   total: number;
@@ -203,16 +246,25 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
   artworkBoxHeight: number;
   constructionSize: number;
   thread: V2ThreadPresentation;
+  eagerThreadValues: boolean;
   reduceMotion: boolean;
   auraActive: boolean;
   onOpenActive?: (anchorId: string, source?: AnchorWindowRect) => void;
   onOpenProgress?: (anchorId?: string, source?: AnchorWindowRect) => void;
   onOpenAllAnchors?: () => void;
   teachingThreadRef?: React.RefObject<ViewInstance | null>;
+  teachingAnchorRef?: React.RefObject<ViewInstance | null>;
+  tipPosition?: 'artwork' | 'thread';
+  highlightRim?: boolean;
+  tip?: React.ReactNode;
+  showTapAnchorChip?: boolean;
 }) {
   const anchor = summary.anchor;
   // Dev-only Thread Strength simulator; inert (value null, nonce 0) outside development.
   const devStrength = useDevThreadStrengthStore();
+  const thread = __DEV__ && devStrength.value !== null && isSelectedCenterSlot
+    ? { ...realThread, value: devStrength.value, delta: undefined, unmeasured: false }
+    : realThread;
   const accent = getCategoryColor(anchor.category);
   // A just-created Anchor arriving from creation needs to know exactly where its mark will rest.
   const arrival = useHomeArrivalContext();
@@ -340,7 +392,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
         >
           <ConstructionStrokes color={accent} size={constructionSize} />
         </View>
-        <View style={[styles.anchorMount, { width: anchorSize + 14, height: anchorSize + 14, borderRadius: (anchorSize + 14) / 2 }]}>
+        <View style={[styles.anchorMount, slot === 0 && highlightRim && styles.rim, { width: anchorSize + 14, height: anchorSize + 14, borderRadius: (anchorSize + 14) / 2 }]}>
           <Pressable testID={slot === 0 ? 'v2-home-carousel-active' : undefined}
             accessibilityRole={slot === 0 ? 'button' : undefined}
             accessibilityLabel={`${anchor.intentionText}. ${categoryLabel(anchor.category)}. View Anchor details.`}
@@ -352,6 +404,7 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
             onTouchMove={recordTouchMove}
             onPress={handleOpen} disabled={slot !== 0 || !onOpenActive}>
             <Animated.View style={tapScaleStyle}>
+              <View ref={slot === 0 ? teachingAnchorRef : undefined} collapsable={false}>
               <Animated.View ref={discRef} collapsable={false} testID={slot === 0 ? 'v2-home-anchor-disc' : undefined}>
                 <CircularAnchorRenderer {...anchorRenderProps(anchor)} size={anchorSize} appearance="paper" traceLabel={slot === 0 ? 'home hero' : undefined}
                   aura={{
@@ -372,12 +425,15 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
                   onImageLoad={slot === 0 ? entranceState.onImageLoad : undefined}
                   accessibilityLabel={`${categoryLabel(anchor.category)} Anchor artwork`} />
               </Animated.View>
+              </View>
             </Animated.View>
           </Pressable>
         </View>
+        {slot === 0 && showTapAnchorChip ? <TapAnchorChip reduceMotion={reduceMotion} /> : null}
         </View>
       </Animated.View>
 
+      {slot === 0 && tipPosition === 'artwork' ? tip : null}
       <Animated.View style={textMotion} pointerEvents={slot === 0 ? 'auto' : 'none'}>
         <View style={styles.intentionBlock}>
         {/* Balanced: at this size a plain greedy wrap leaves one word alone on the second line. */}
@@ -386,7 +442,8 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
         </Text>
         <View style={styles.intentionMark}>
           <HomeArrivalUnderline active={slot === 0} width={INTENTION_MARK_WIDTH} height={INTENTION_MARK_HEIGHT}>
-            {slot === 0 ? <IntentionMark color={accent} /> : <View style={{ width: INTENTION_MARK_WIDTH, height: INTENTION_MARK_HEIGHT }} />}
+            {/* Brand gold, not the category hue: a warm ink accent rather than a coloured underline. */}
+            {slot === 0 ? <IntentionMark color={INTENTION_MARK_GOLD} /> : <View style={{ width: INTENTION_MARK_WIDTH, height: INTENTION_MARK_HEIGHT }} />}
           </HomeArrivalUnderline>
         </View>
         </View>
@@ -418,9 +475,10 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
           disabled={!onOpenProgress}
           style={({ pressed }) => (pressed && onOpenProgress ? styles.pressed : undefined)}
         >
-          <ThreadReading thread={thread} accent={accent} active={slot === 0} teachingRef={teachingThreadRef} />
+          <ThreadReading thread={thread} accent={accent} active={slot === 0} eager={eagerThreadValues} teachingRef={teachingThreadRef} />
         </Pressable>
       ) : null}
+      {slot === 0 && tipPosition === 'thread' ? tip : null}
       {/* The lineage line owns a row only during the evolved arrival. */}
       <HomeEvolvedFromLine anchor={anchor} active={slot === 0} />
       </Animated.View>
@@ -429,7 +487,8 @@ function AnchorHeroItem({ summary, index, total, slot, isSelectedCenterSlot, her
 }
 
 /** The entire visible hero is one of five mounted items on a shared track. */
-function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef }: Props) {
+function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, onOpenProgress, onOpenAllAnchors, thread, reduceMotion, frozen, auraActive = true, onMotionChange, testID, teachingThreadRef, teachingAnchorRef, tipPosition, highlightRim, tip, showTapAnchorChip, fitReduction = 0 }: Props) {
+  const eagerThreadValues = useAppPerformanceTier() !== 'low';
   const { width, height, fontScale } = useWindowDimensions();
   const arrival = useHomeArrivalContext();
   const arrivalKind = useHomeArrivalStore((state) => state.arrival?.kind);
@@ -446,20 +505,22 @@ function V2HomeHeroComponent({ anchors, selectedIndex, onSelect, onOpenActive, o
   );
   const layout = resolveHomeHeroLayout({
     platform: Platform.OS,
-    width, height, fontScale, evolvedScene, topInset: insets.top, bottomInset: insets.bottom,
+    width, height, fontScale, evolvedScene, topInset: insets.top, bottomInset: insets.bottom, fitReduction,
   });
+  const [tipHeight, setTipHeight] = useState(52);
   const arrivalActive = Boolean(arrival?.active);
   const renderHero = useCallback((summary: V2HomeAnchorSummary, index: number, slot: CarouselSlot, offset: SharedValue<number>, spacing: number) => {
     const heroActive = slot === 0 && carouselCentered && !arrivalActive;
     return (
       <AnchorHeroItem summary={summary} index={index} total={anchors.length} slot={slot} isSelectedCenterSlot={slot === 0} heroActive={heroActive} glowEnabled={!arrivalActive} offset={offset} spacing={spacing} gutter={layout.gutter}
         anchorSize={layout.anchorSize} artworkBoxHeight={layout.artworkBoxHeight} constructionSize={layout.constructionSize}
-        thread={index === selectedIndex && thread ? thread : summary.thread} reduceMotion={Boolean(reduceMotion)} auraActive={auraActive}
-        onOpenActive={onOpenActive} onOpenProgress={onOpenProgress} onOpenAllAnchors={onOpenAllAnchors} teachingThreadRef={teachingThreadRef} />
+        thread={index === selectedIndex && thread ? thread : summary.thread} eagerThreadValues={eagerThreadValues} reduceMotion={Boolean(reduceMotion)} auraActive={auraActive}
+        onOpenActive={onOpenActive} onOpenProgress={onOpenProgress} onOpenAllAnchors={onOpenAllAnchors} teachingThreadRef={teachingThreadRef} teachingAnchorRef={teachingAnchorRef} tipPosition={tipPosition} highlightRim={highlightRim}
+        tip={slot === 0 && tip ? <View onLayout={e => setTipHeight(e.nativeEvent.layout.height)}>{tip}</View> : undefined} showTapAnchorChip={showTapAnchorChip} />
     );
-  }, [anchors.length, arrivalActive, auraActive, carouselCentered, layout.anchorSize, layout.artworkBoxHeight, layout.constructionSize, layout.gutter, onOpenActive, onOpenAllAnchors, onOpenProgress, reduceMotion, selectedIndex, teachingThreadRef, thread]);
+  }, [anchors.length, arrivalActive, auraActive, carouselCentered, eagerThreadValues, layout.anchorSize, layout.artworkBoxHeight, layout.constructionSize, layout.gutter, onOpenActive, onOpenAllAnchors, onOpenProgress, reduceMotion, selectedIndex, showTapAnchorChip, teachingAnchorRef, teachingThreadRef, thread, tip, tipPosition, highlightRim]);
   return <View testID={testID}>
-    <V2HomeAnchorCarousel testID="v2-home-carousel" anchors={anchors} selectedIndex={selectedIndex} heroHeight={layout.trackHeight} anchorSize={layout.anchorSize}
+    <V2HomeAnchorCarousel testID="v2-home-carousel" anchors={anchors} selectedIndex={selectedIndex} heroHeight={layout.trackHeight + (tip ? tipHeight : 0)} anchorSize={layout.anchorSize}
       onSelect={onSelect} onOpenActive={onOpenActive} reduceMotion={reduceMotion} frozen={frozen} onMotionChange={handleMotionChange} onCentered={setCarouselCentered} renderHero={renderHero} />
   </View>;
 }
@@ -484,6 +545,7 @@ const styles = StyleSheet.create({
   construction: {
     position: 'absolute',
   },
+  rim: { borderWidth: 2, borderColor: '#A38045' },
   anchorMount: {
     padding: 6,
     borderWidth: StyleSheet.hairlineWidth,
@@ -545,6 +607,11 @@ const styles = StyleSheet.create({
     marginTop: 3,
   },
   threadRow: {
+    alignSelf: 'center',
+    paddingHorizontal: 9,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#BBAC92',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -581,6 +648,38 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     color: colors.text.secondary,
+  },
+  tapAnchorChipWrap: {
+    position: 'absolute',
+    bottom: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tapAnchorChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(24, 22, 18, 0.86)',
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
+  tapAnchorChipDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: '#C49A45',
+  },
+  tapAnchorChipText: {
+    fontFamily: typography.bodySemiBold,
+    fontSize: 10,
+    letterSpacing: 0.5,
+    color: '#F4EFE6',
   },
   pressed: {
     opacity: 0.7,

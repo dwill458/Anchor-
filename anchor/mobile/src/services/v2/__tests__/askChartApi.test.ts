@@ -1,3 +1,5 @@
+const mockRefreshChart = jest.fn();
+jest.mock('@/hooks/v2/chart/useAnchorChart', () => ({ refreshChartAfterProposal: (...args: unknown[]) => mockRefreshChart(...args) }));
 const mockFetch = jest.fn();
 jest.mock('expo/fetch', () => ({ fetch: (...args: unknown[]) => mockFetch(...args) }));
 jest.mock('@/services/AuthService', () => ({ AuthService: { getIdToken: jest.fn(async () => 'token-1') } }));
@@ -18,7 +20,7 @@ jest.mock('@/services/ApiClient', () => {
 });
 
 import { apiClient } from '@/services/ApiClient';
-import { askChartApi, createSseParser, type AskTurnResult } from '../askChartApi';
+import { askChartApi, clientDay, createSseParser, type AskTurnResult } from '../askChartApi';
 
 const post = apiClient.post as jest.Mock;
 
@@ -66,6 +68,13 @@ describe('createSseParser', () => {
   });
 });
 
+describe('clientDay', () => {
+  it('is the device-local date and short weekday', () => {
+    expect(clientDay(new Date(2026, 10, 16, 23, 59))).toEqual({ clientToday: '2026-11-16', clientWeekday: 'Mon' });
+    expect(clientDay(new Date(2026, 10, 22, 0, 1))).toEqual({ clientToday: '2026-11-22', clientWeekday: 'Sun' });
+  });
+});
+
 describe('askChartApi.turn', () => {
   it('streams: sends auth and the SSE accept header, reports replies in order and resolves with the result', async () => {
     mockFetch.mockResolvedValue({ ok: true, body: streamBody([sse('delta', { text: 'Hi' }), sse('stage', { stage: 'preparing_change' }), sse('done', turnResult)]) });
@@ -78,7 +87,7 @@ describe('askChartApi.turn', () => {
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://api.test/api/v2/anchors/anchor%201/chart/ask');
     expect(init.headers).toMatchObject({ Authorization: 'Bearer token-1', Accept: 'text/event-stream', 'Content-Type': 'application/json' });
-    expect(JSON.parse(init.body)).toEqual({ idempotencyKey: 'key-12345678', text: 'hello' });
+    expect(JSON.parse(init.body)).toEqual({ idempotencyKey: 'key-12345678', text: 'hello', ...clientDay() });
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -99,13 +108,46 @@ describe('askChartApi.turn', () => {
     post.mockResolvedValue({ data: { success: true, data: turnResult } });
     const body = { idempotencyKey: 'key-12345678', text: 'x' };
     expect(await askChartApi.turn('a', body)).toEqual(turnResult);
-    expect(post).toHaveBeenCalledWith('/api/v2/anchors/a/chart/ask', body, expect.objectContaining({ timeout: expect.any(Number) }));
+    expect(post).toHaveBeenCalledWith('/api/v2/anchors/a/chart/ask', { ...body, ...clientDay() }, expect.objectContaining({ timeout: expect.any(Number) }));
   });
 
   it('treats a stream that dies after data as a retryable connection failure, never a made-up answer', async () => {
     mockFetch.mockResolvedValue({ ok: true, body: streamBody([sse('delta', { text: 'Half an ans' })]) });
     await expect(askChartApi.turn('a', { idempotencyKey: 'key-12345678', text: 'x' })).rejects.toMatchObject({ kind: 'offline' });
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting on a stream that stalls mid-reply instead of spinning forever', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockImplementation(async (_url: string, init: { signal: AbortSignal }) => {
+        let sent = false;
+        return {
+          ok: true,
+          body: {
+            getReader: () => ({
+              read: () => {
+                if (!sent) {
+                  sent = true;
+                  return Promise.resolve({ done: false, value: encoder.encode(sse('delta', { text: 'Half' })) });
+                }
+                // Stalls: only the timeout's abort ever settles this read.
+                return new Promise((_resolve, reject) => {
+                  init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+                });
+              },
+            }),
+          },
+        };
+      });
+      const pending = askChartApi.turn('a', { idempotencyKey: 'key-12345678', text: 'x' });
+      const settled = expect(pending).rejects.toMatchObject({ kind: 'offline' });
+      await jest.advanceTimersByTimeAsync(70_000);
+      await settled;
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('does not fall back after the caller cancelled', async () => {
@@ -124,5 +166,17 @@ describe('askChartApi proposals', () => {
     post.mockResolvedValue({ data: { success: true, data: { chart: {}, added: 2 } } });
     await askChartApi.approve('course 1', 'msg-1');
     expect(post).toHaveBeenCalledWith('/api/v2/charts/course%201/ask/msg-1/approve');
+  });
+});
+
+
+describe('proposal mutations', () => {
+  it.each(['approve', 'undoProposal'] as const)('%s refreshes the authoritative Chart before resolving', async method => {
+    mockRefreshChart.mockReset();
+    const result = { chart: { id: 'course-1', anchorId: 'anchor-1' }, added: 2, batchId: 'batch-1' };
+    post.mockResolvedValue({ data: { success: true, data: result } });
+    await expect(askChartApi[method]('course-1', 'batch-1')).resolves.toEqual(result);
+    expect(mockRefreshChart).toHaveBeenCalledWith('course-1', 'anchor-1');
+    expect(post.mock.invocationCallOrder[0]).toBeLessThan(mockRefreshChart.mock.invocationCallOrder[0]);
   });
 });

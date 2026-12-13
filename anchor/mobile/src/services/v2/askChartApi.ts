@@ -1,3 +1,4 @@
+import { refreshChartAfterProposal } from '@/hooks/v2/chart/useAnchorChart';
 import { fetch as streamingFetch } from 'expo/fetch';
 import { apiClient, ApiClientError } from '@/services/ApiClient';
 import { AuthService } from '@/services/AuthService';
@@ -24,13 +25,22 @@ export type AskSkill =
 export type CoachStyle = 'SUPPORTIVE' | 'DRIVEN' | 'DIRECT';
 export type AskActionStatus = 'PENDING' | 'APPLIED' | 'DISMISSED';
 
+/** A proposed plan: the person's local date (YYYY-MM-DD) and time (HH:MM). Ask never sets the reminder. */
+export type AskPlan = { cue: string | null; date: string | null; time: string | null };
+
 export type AskAction = {
-  type: 'ADD_MOVES' | 'REVISE_ROUTE';
+  type: 'ADD_MOVES' | 'REVISE_ROUTE' | 'PLAN_MOVES';
+  /** The smallest level the change works at. The card shown depends on it. */
+  scope?: 'MOVE' | 'WAYPOINT' | 'ROUTE';
+  /** One line on why a route change is needed. */
+  routeReason?: string | null;
   status: AskActionStatus;
   summary: string;
   waypointId: string | null;
   waypointTitle: string | null;
-  moves: Array<{ title: string; rationale: string | null }>;
+  moves: Array<{ title: string; rationale: string | null; detail?: string | null } & Partial<AskPlan>>;
+  /** PLAN_MOVES only: the new plan for each existing move. */
+  plans?: Array<{ moveId: string; title: string } & AskPlan>;
   reason: string | null;
   detail: string | null;
   routeProposalId: string | null;
@@ -46,6 +56,19 @@ export type AskMessage = {
   text: string;
   createdAt: string;
   attachments: Array<{ assetId: string }>;
+  question?: string;
+  chips?: string[];
+  multiSelect?: boolean;
+  readyToBuild?: boolean;
+  extractedContext?: {
+    startingPoint?: string;
+    targetOutcome?: string;
+    timeline?: string;
+    leverage?: string[];
+    bottleneck?: string;
+  };
+  assistMoveId?: string;
+  noteSaved?: boolean;
   suggestions: string[];
   requestPhoto: { reason: string } | null;
   readyToPlan: boolean;
@@ -67,7 +90,21 @@ export type AskTurnBody = {
   targetMoveId?: string | null;
   conversationId?: string | null;
   opening?: boolean;
+  /** The device's local date and weekday. `turn` fills them on every request. */
+  clientToday?: string;
+  clientWeekday?: string;
 };
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+/** The person's local today, sent with every Ask turn so plans use their calendar, not the server's. */
+export function clientDay(now: Date = new Date()): { clientToday: string; clientWeekday: string } {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return {
+    clientToday: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    clientWeekday: WEEKDAYS[now.getDay()],
+  };
+}
 
 export type AskTurnResult = {
   conversationId: string;
@@ -148,6 +185,27 @@ async function streamTurn(
   handlers: AskTurnHandlers,
   signal: AbortSignal | undefined
 ): Promise<{ result: AskTurnResult; receivedAnything: boolean }> {
+  // A stream that stalls without the socket closing would leave reader.read()
+  // pending forever (and the reply spinner with it), so bound the whole turn.
+  const timeout = new AbortController();
+  const onOuterAbort = () => timeout.abort();
+  if (signal?.aborted) timeout.abort();
+  else signal?.addEventListener('abort', onOuterAbort);
+  const timer = setTimeout(() => timeout.abort(), TURN_TIMEOUT_MS);
+  try {
+    return await streamTurnWithin(anchorId, body, handlers, timeout.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function streamTurnWithin(
+  anchorId: string,
+  body: AskTurnBody,
+  handlers: AskTurnHandlers,
+  signal: AbortSignal
+): Promise<{ result: AskTurnResult; receivedAnything: boolean }> {
   const token = await AuthService.getIdToken();
   const response = await streamingFetch(`${apiClient.defaults.baseURL ?? ''}/api/v2/anchors/${encodeURIComponent(anchorId)}/chart/ask`, {
     method: 'POST',
@@ -167,7 +225,7 @@ async function streamTurn(
     } catch {
       /* not JSON */
     }
-    throw new AskServerError({ code: parsed.error?.code ?? 'ASK_FAILED', message: parsed.error?.message ?? 'Ask Chart failed', status: response.status });
+    throw new AskServerError({ code: parsed.error?.code ?? 'ASK_FAILED', message: parsed.error?.message ?? 'Ask Anchor failed', status: response.status });
   }
   if (!response.body) throw new Error('stream_unavailable');
   let receivedAnything = false;
@@ -182,10 +240,15 @@ async function streamTurn(
   });
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parser.push(decoder.decode(value, { stream: true }));
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(decoder.decode(value, { stream: true }));
+    }
+  } catch (error) {
+    // Keep whether a partial reply already reached the user, so the caller does not replay the turn over it.
+    throw Object.assign(error instanceof Error ? error : new Error('stream_failed'), { receivedAnything });
   }
   if (failure) throw new AskServerError(failure);
   if (!result) throw Object.assign(new Error('stream_incomplete'), { receivedAnything });
@@ -212,7 +275,8 @@ export const askChartApi = {
    * before anything arrived, the same turn is retried once as a plain request: the idempotency key makes that
    * safe, and the server returns the answer it already gave rather than asking the model again.
    */
-  async turn(anchorId: string, body: AskTurnBody, handlers: AskTurnHandlers = {}, signal?: AbortSignal): Promise<AskTurnResult> {
+  async turn(anchorId: string, input: AskTurnBody, handlers: AskTurnHandlers = {}, signal?: AbortSignal): Promise<AskTurnResult> {
+    const body: AskTurnBody = { ...input, ...clientDay() };
     try {
       return (await streamTurn(anchorId, body, handlers, signal)).result;
     } catch (error) {
@@ -272,8 +336,16 @@ export const askChartApi = {
     return call(() => apiClient.delete(`/api/v2/anchors/${enc(anchorId)}/chart/ask/memory`));
   },
 
-  approve(courseId: string, messageId: string): Promise<{ chart: CourseDetail; added: number }> {
-    return call(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/ask/${enc(messageId)}/approve`));
+  async approve(courseId: string, messageId: string): Promise<{ chart: CourseDetail; added: number; batchId?: string }> {
+    const result = await call<{ chart: CourseDetail; added: number; batchId?: string }>(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/ask/${enc(messageId)}/approve`));
+    await refreshChartAfterProposal(courseId, result.chart.anchorId);
+    return result;
+  },
+
+  async undoProposal(courseId: string, batchId: string): Promise<{ chart: CourseDetail }> {
+    const result = await call<{ chart: CourseDetail }>(() => apiClient.post(`/api/v2/charts/${enc(courseId)}/ask/${enc(batchId)}/undo`));
+    await refreshChartAfterProposal(courseId, result.chart.anchorId);
+    return result;
   },
 
   dismiss(courseId: string, messageId: string): Promise<{ dismissed: boolean }> {

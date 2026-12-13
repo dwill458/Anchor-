@@ -1,3 +1,5 @@
+// Guidance lifecycle has its own real-store integration tests. This suite tests route wiring.
+jest.mock('@/hooks/v2/guidance/useGuidanceLifecycle', () => ({ useGuidanceLifecycle: jest.fn() }));
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
@@ -49,9 +51,16 @@ const mockAuthState: any = { hasCompletedOnboarding: false, user: null };
 const mockCompleteOnboarding = jest.fn(() => {
   mockAuthState.hasCompletedOnboarding = true;
 });
+const mockSetHasCompletedOnboarding = jest.fn((completed: boolean) => {
+  mockAuthState.hasCompletedOnboarding = completed;
+});
 jest.mock('@/stores/authStore', () => {
   const useAuthStore: any = (selector?: (state: any) => any) => (selector ? selector(mockAuthState) : mockAuthState);
-  useAuthStore.getState = () => ({ ...mockAuthState, completeOnboarding: mockCompleteOnboarding });
+  useAuthStore.getState = () => ({
+    ...mockAuthState,
+    completeOnboarding: mockCompleteOnboarding,
+    setHasCompletedOnboarding: mockSetHasCompletedOnboarding,
+  });
   return { useAuthStore };
 });
 
@@ -61,9 +70,14 @@ jest.mock('@/stores/settingsStore', () => {
   return { useSettingsStore };
 });
 
-jest.mock('@/stores/anchorStore', () => ({
-  useAnchorStore: { getState: () => ({ addAnchor: jest.fn(), getAnchorById: jest.fn() }) },
-}));
+jest.mock('@/stores/anchorStore', () => {
+  const state = { anchors: [] as any[], addAnchor: jest.fn(), getAnchorById: jest.fn() };
+  const useAnchorStore = Object.assign(
+    (selector: (value: typeof state) => unknown) => selector(state),
+    { getState: () => state },
+  );
+  return { useAnchorStore };
+});
 
 jest.mock('@/screens/v2/home', () => {
   const { Text: RNText } = require('react-native');
@@ -88,7 +102,7 @@ jest.mock('@/screens/v2/onboarding', () => {
     },
   };
 });
-jest.mock('@/screens/v2/system', () => { const { Text: RNText } = require('react-native'); return { V2SystemGallery: () => <RNText>system-gallery</RNText>, V2EvolvingAnchorPrototype: () => <RNText>evolving-anchor</RNText> }; });
+jest.mock('@/screens/v2/system', () => { const { Text: RNText } = require('react-native'); return { V2SystemGallery: () => <RNText>system-gallery</RNText> }; });
 jest.mock('@/screens/v2/paywall', () => { const { Text: RNText } = require('react-native'); return { V2PaywallScreen: () => <RNText>paywall</RNText> }; });
 jest.mock('@/screens/v2/practice', () => { const { Text: RNText } = require('react-native'); return { V2PracticeScreen: () => <RNText>practice</RNText>, V2PracticeSessionScreen: () => <RNText>practice-session</RNText> }; });
 jest.mock('@/screens/v2/creation', () => { const { Text: RNText } = require('react-native'); return { V2CreationScreen: () => <RNText>creation</RNText> }; });
@@ -100,9 +114,14 @@ jest.mock('@/screens/v2/release', () => { const { Text: RNText } = require('reac
 jest.mock('@/screens/v2/weeklyInsight', () => { const { Text: RNText } = require('react-native'); return { V2WeeklyInsightScreen: () => <RNText>weekly-insight</RNText> }; });
 
 import { AnchorV2Navigator } from '../AnchorV2Navigator';
+import { useAnchorStore } from '@/stores/anchorStore';
+import { useFirstRunStore } from '@/stores/v2/firstRunStore';
 
 describe('AnchorV2Navigator onboarding lifecycle resolver', () => {
   beforeEach(() => {
+    useAnchorStore.getState().anchors.length = 0;
+    useFirstRunStore.setState((state) => ({ draft: { ...state.draft, currentStep: 'welcome' } }));
+    mockSetHasCompletedOnboarding.mockClear();
     mockAuthState.hasCompletedOnboarding = false;
     mockAuthState.user = null;
     mockSettingsState.developerMasterAccountEnabled = false;
@@ -115,6 +134,28 @@ describe('AnchorV2Navigator onboarding lifecycle resolver', () => {
     render(<AnchorV2Navigator />);
     expect(screen.getByText('first-run-screen')).toBeTruthy();
     expect(screen.queryByText('home-screen')).toBeNull();
+  });
+
+  it('opens Home when the signed-in owner’s web Anchor arrives after sign-in', () => {
+    mockAuthState.user = { id: 'web-owner' };
+    const anchors = useAnchorStore.getState().anchors;
+    anchors.push({ userId: 'different-owner', classifierMeta: { createdVia: 'web' } } as any);
+    const view = render(<AnchorV2Navigator />);
+    expect(screen.getByText('first-run-screen')).toBeTruthy();
+    anchors.push({ userId: 'web-owner', classifierMeta: { createdVia: 'web' } } as any);
+    view.rerender(<AnchorV2Navigator />);
+    expect(screen.getByText('home-screen')).toBeTruthy();
+    // Persisted so reminder eligibility and notification deep links treat this user as onboarded.
+    expect(mockSetHasCompletedOnboarding).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps a mid-onboarding mobile draft in first-run even when a web Anchor exists', () => {
+    mockAuthState.user = { id: 'web-owner' };
+    useFirstRunStore.setState((state) => ({ draft: { ...state.draft, currentStep: 'motivation' } }));
+    useAnchorStore.getState().anchors.push({ userId: 'web-owner', classifierMeta: { createdVia: 'web' } } as any);
+    render(<AnchorV2Navigator />);
+    expect(screen.getByText('first-run-screen')).toBeTruthy();
+    expect(mockSetHasCompletedOnboarding).not.toHaveBeenCalled();
   });
 
   it('sends an existing user (onboarding complete) straight to V2Home', () => {

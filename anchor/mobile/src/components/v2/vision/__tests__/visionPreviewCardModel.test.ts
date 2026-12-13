@@ -1,6 +1,6 @@
 import {
   VISION_PREVIEW_PRINT_ASPECT,
-  VISION_PREVIEW_PRINT_LIMIT,
+  VISION_PROGRESS_THUMB_LIMIT,
   normalizedCaption,
   visionItemCountLabel,
   visionPreviewCaption,
@@ -25,7 +25,7 @@ describe('visionPreviewOverflow', () => {
   });
 
   it('never reports overflow when the total fits the visible thumbnails', () => {
-    expect(VISION_PREVIEW_PRINT_LIMIT).toBe(3);
+    expect(VISION_PROGRESS_THUMB_LIMIT).toBe(3);
     expect(visionPreviewOverflow(3)).toBe(0);
     expect(visionPreviewOverflow(-4)).toBe(0);
     expect(visionPreviewOverflow(Number.NaN)).toBe(0);
@@ -77,11 +77,10 @@ describe('print geometry', () => {
     }
   });
 
-  it('clamps any higher count to the three-print layout', () => {
-    expect(visionPrintSlots(8)).toHaveLength(3);
+  it('allocates a slot per photograph and no space for empty boards', () => {
+    expect(visionPrintSlots(8)).toHaveLength(8);
     expect(visionPrintSlots(0)).toEqual([]);
     expect(visionStageHeight(0)).toBe(0);
-    expect(visionStageHeight(8)).toBe(visionStageHeight(3));
   });
 });
 
@@ -141,10 +140,15 @@ describe('Home spread', () => {
       }
     }
   });
-  it('one print is centred, two sit as a pair, four or more use the three-print layout', () => {
+  it('one print is centred, two sit as a pair, larger boards use a featured print beside two rows', () => {
     const one = visionPrintSlots(1, 344); expect(one).toHaveLength(1); expect(one[0].x + one[0].width / 2).toBeCloseTo(0.5, 2);
     const two = visionPrintSlots(2, 344); expect(two).toHaveLength(2); expect(two[0].width).toBeGreaterThan(two[1].width);
     const span = [two[0], two[1]].map(visionPrintSpan); expect((Math.min(...span.map(s => s.left)) + Math.max(...span.map(s => s.right))) / 2).toBeCloseTo(0.5, 1);
-    expect(visionPrintSlots(5, 344)).toEqual(visionPrintSlots(3, 344));
+    const [featured, ...others] = visionPrintSlots(5, 344);
+    expect(new Set(others.map(slot => slot.y)).size).toBe(2);
+    for (const slot of others) {
+      expect(slot.x).toBeGreaterThan(featured.x + featured.width);
+      expect(slot.width).toBeLessThan(featured.width);
+    }
   });
 });

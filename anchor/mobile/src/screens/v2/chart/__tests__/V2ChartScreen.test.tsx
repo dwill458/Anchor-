@@ -25,10 +25,12 @@ jest.mock('@/components/v2/chart/panel/ChartStaticMap', () => {
 import React from 'react';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { V2ChartScreen } from '../V2ChartScreen';
+import { ChartSheet } from '@/components/v2/chart/sheet/ChartSheet';
 import { apiClient } from '@/services/ApiClient';
 import { resetV2VisionReadCache } from '@/hooks/v2/vision/useV2Vision';
 import { resetAnchorChartCache } from '@/hooks/v2/chart/useAnchorChart';
 import { useAnchorStore } from '@/stores/anchorStore';
+import { useChartCreationDraftStore } from '@/stores/v2/chartCreationDraftStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useSubscriptionStore } from '@/stores/subscriptionStore';
 import { encryptedPersistStorage } from '@/stores/encryptedPersistStorage';
@@ -218,6 +220,8 @@ beforeEach(async () => {
   mockReduceMotion = true;
   resetAnchorChartCache();
   resetV2VisionReadCache();
+  // A route under review now survives a remount; each test starts with no saved creation draft.
+  useChartCreationDraftStore.setState({ drafts: {} });
   useAnchorStore.setState({ anchors: [anchor as never] });
 });
 async function openFullSheet(screen: ReturnType<typeof render>) {
@@ -271,6 +275,12 @@ function serveCreation(options: { replies?: Array<ReturnType<typeof assistantMes
 const askCalls = () => post.mock.calls.filter(([url]) => String(url).endsWith('/chart/ask')).map(([, body]) => body as Record<string, unknown>);
 const planCalls = () => post.mock.calls.filter(([url]) => String(url).endsWith('/chart/plan')).map(([, body]) => body as Record<string, unknown>);
 
+/** The intake answers one question at a time: type an answer, then Continue. */
+function answer(screen: ReturnType<typeof render>, text: string) {
+  fireEvent.changeText(screen.getByTestId('ask-intake-custom-input'), text);
+  fireEvent.press(screen.getByTestId('ask-intake-continue'));
+}
+
 async function openConversation() {
   const screen = await renderChartScreen(true);
   fireEvent.press(await screen.findByTestId('chart-create-cta'));
@@ -289,13 +299,14 @@ describe('V2ChartScreen — no Chart', () => {
 
     fireEvent.press(screen.getByTestId('chart-create-cta'));
     expect(await screen.findByTestId('chart-ask')).toBeTruthy();
-    expect(screen.getByText('Ask Chart')).toBeTruthy();
+    expect(screen.getByText('Ask Anchor')).toBeTruthy();
     // No standalone starting-photo screen, no written-question screen, no photo requirement.
     expect(screen.queryByTestId('chart-context-step')).toBeNull();
     expect(screen.queryByTestId('chart-starting-context')).toBeNull();
     expect(screen.queryByText('SHOW WHERE YOU ARE NOW')).toBeNull();
-    // Photos are optional and always available; voice is offered only where the device can recognise speech.
-    expect(screen.getByTestId('ask-plus')).toBeTruthy();
+    // The intake is one question at a time with a single Continue; it has no photo or voice composer controls.
+    expect(await screen.findByTestId('ask-intake-continue')).toBeTruthy();
+    expect(screen.queryByTestId('ask-plus')).toBeNull();
     expect(screen.queryByTestId('ask-mic')).toBeNull();
   });
 
@@ -309,7 +320,8 @@ describe('V2ChartScreen — no Chart', () => {
     expect(askCalls()[0].text).toBeUndefined();
   });
 
-  it('shows the person’s message at once, clears the composer, and offers the route when Ask Chart says it is ready', async () => {
+  // The intake shows one question at a time (no transcript echo of the person's answer).
+  it('sends the person’s answer and offers the route when Ask Chart says it is ready', async () => {
     serve({ chart: readModel(null), vision: null });
     serveCreation({
       replies: [
@@ -323,14 +335,12 @@ describe('V2ChartScreen — no Chart', () => {
     const screen = await openConversation();
     expect(await screen.findByText('Where is Anchor today?')).toBeTruthy();
     expect(screen.getByText('Just launched')).toBeTruthy();
-    // No route yet, and drafting early is already possible.
+    // No route yet, and drafting early waits until the person has answered twice.
     expect(screen.queryByTestId('ask-build-route')).toBeNull();
-    expect(screen.getByTestId('ask-draft-now')).toBeTruthy();
+    expect(screen.queryByTestId('ask-draft-now')).toBeNull();
 
-    fireEvent.changeText(screen.getByTestId('ask-input'), 'App is launched but only has 100 users.');
-    fireEvent.press(screen.getByTestId('ask-send'));
-    expect(screen.getByTestId('ask-input').props.value).toBe('');
-    expect(await screen.findByText('App is launched but only has 100 users.')).toBeTruthy();
+    expect(screen.getByTestId('ask-intake-continue').props.accessibilityState).toMatchObject({ disabled: true });
+    answer(screen, 'App is launched but only has 100 users.');
     expect(await screen.findByText('That’s enough to draft a route.')).toBeTruthy();
     expect(await screen.findByTestId('ask-build-route')).toBeTruthy();
     expect(screen.queryByTestId('ask-draft-now')).toBeNull();
@@ -350,18 +360,18 @@ describe('V2ChartScreen — no Chart', () => {
     });
     const screen = await openConversation();
     await screen.findByText('Where is Anchor today?');
-    fireEvent.changeText(screen.getByTestId('ask-input'), 'App is launched but only has 100 users.');
-    fireEvent.press(screen.getByTestId('ask-send'));
+    answer(screen, 'App is launched but only has 100 users.');
     fireEvent.press(await screen.findByTestId('ask-build-route'));
 
     expect(await screen.findByText('Mapping the way there.')).toBeTruthy();
-    expect(await screen.findByText('Here’s the course I’d start with.', {}, { timeout: 3000 })).toBeTruthy();
-    expect(screen.getByText('We found 4 meaningful waypoints for this destination. Keep what fits. Change what doesn’t.')).toBeTruthy();
+    // The review has no hero headline now; its sticky header carries the destination.
+    expect(await screen.findByTestId('chart-review-destination', {}, { timeout: 3000 })).toBeTruthy();
 
     // The route and the One Move are different things: four numbered waypoints, then a separate move for waypoint 1.
     expect(screen.getByText('YOUR ROUTE')).toBeTruthy();
     expect(screen.getByText('4 waypoints')).toBeTruthy();
-    expect(screen.getByText('ONE MOVE')).toBeTruthy();
+    // The waypoint's move card is now labelled REQUIRED MOVE.
+    expect(screen.getByText('REQUIRED MOVE')).toBeTruthy();
     expect(screen.getByTestId('chart-review-one-move-card')).toBeTruthy();
 
     // The existing planner receives exactly what the conversation produced.
@@ -396,19 +406,9 @@ describe('V2ChartScreen — no Chart', () => {
     ]);
   });
 
-  it('“Draft my route now” plans from what the person wrote, without waiting for the assistant', async () => {
-    serve({ chart: readModel(null), vision: null });
-    serveCreation({ replies: [assistantMessage('Where is Anchor today?'), assistantMessage('Tell me a bit more?')] });
-    const screen = await openConversation();
-    await screen.findByText('Where is Anchor today?');
-    fireEvent.changeText(screen.getByTestId('ask-input'), 'Launched, 100 users.');
-    fireEvent.press(screen.getByTestId('ask-send'));
-    await screen.findByText('Tell me a bit more?');
-    fireEvent.press(screen.getByTestId('ask-draft-now'));
-    expect(await screen.findByText('Here’s the course I’d start with.', {}, { timeout: 3000 })).toBeTruthy();
-    expect(planCalls()[0]).toMatchObject({ actualStartingPoint: 'Launched, 100 users.', followUp: null });
-    expect(planCalls()[0].startingContext).toBeNull();
-  });
+  // DELETED: '“Draft my route now” plans from what the person wrote, without waiting for the assistant' —
+  // the rewritten intake (ChartCreationAsk) has no early-draft control; "Map my route" appears only when
+  // Ask Chart is ready or cannot answer (covered below).
 
   it('photos sent in the conversation reach the planner by asset id', async () => {
     serve({ chart: readModel(null), vision: null });
@@ -420,8 +420,7 @@ describe('V2ChartScreen — no Chart', () => {
     });
     const screen = await openConversation();
     await screen.findByText('Where is Anchor today?');
-    fireEvent.changeText(screen.getByTestId('ask-input'), 'See the photo');
-    fireEvent.press(screen.getByTestId('ask-send'));
+    answer(screen, 'See the photo');
     fireEvent.press(await screen.findByTestId('ask-build-route'));
     await waitFor(() => expect(planCalls()).toHaveLength(1));
     expect(planCalls()[0].references).toEqual([
@@ -432,22 +431,38 @@ describe('V2ChartScreen — no Chart', () => {
 
   it('when Ask Chart cannot answer, the message is kept, the reason is shown, and a draft is still possible', async () => {
     serve({ chart: readModel(null), vision: null });
-    serveCreation({ replies: [new ApiClientError('down', 'ASK_UNAVAILABLE', 503)] });
+    // The intro prefetch fails first, then the normal opening path retries it.
+    serveCreation({ replies: [new ApiClientError('down', 'ASK_UNAVAILABLE', 503), new ApiClientError('down', 'ASK_UNAVAILABLE', 503)] });
     const screen = await openConversation();
     expect(await screen.findByTestId('ask-error')).toBeTruthy();
     expect(screen.getByText(/can’t answer right now/)).toBeTruthy();
-    // The person can still get a route from the intention alone.
-    fireEvent.press(screen.getByTestId('ask-draft-now'));
-    expect(await screen.findByText('Here’s the course I’d start with.', {}, { timeout: 3000 })).toBeTruthy();
+    expect(askCalls()).toHaveLength(2);
+    expect(askCalls().map(body => body.opening)).toEqual([true, true]);
+    expect(askCalls()[1].idempotencyKey).toBe(askCalls()[0].idempotencyKey);
+    // The person can still get a route from the intention alone ("Map my route" in the error state).
+    fireEvent.press(screen.getByTestId('ask-build-route'));
+    // The review has no hero headline now; its sticky header carries the destination.
+    expect(await screen.findByTestId('chart-review-destination', {}, { timeout: 3000 })).toBeTruthy();
     expect(planCalls()[0].actualStartingPoint).toBe('Anchor has ten thousand users');
   });
 
   it('never strands the user: when generation fails, an outline can be named and saved', async () => {
     serve({ chart: readModel(null), vision: null });
-    serveCreation({ plan: new Error('Network error. Please check your connection.') });
+    serveCreation({
+      plan: new Error('Network error. Please check your connection.'),
+      replies: [
+        assistantMessage('Where is Anchor today?'),
+        assistantMessage('And what is in the way?'),
+        assistantMessage('Got it.', { readyToPlan: true, planInput: { actualStartingPoint: 'Launched.', startingContext: 'Time.', photoAssetIds: [] } }),
+      ],
+    });
     const screen = await openConversation();
-    await screen.findByText('You’re working toward ten thousand users. Where is Anchor today?');
-    fireEvent.press(screen.getByTestId('ask-draft-now'));
+    await screen.findByText('Where is Anchor today?');
+    answer(screen, 'Launched.');
+    await screen.findByText('And what is in the way?');
+    answer(screen, 'Time.');
+    await screen.findByText('Got it.');
+    fireEvent.press(screen.getByTestId('ask-build-route'));
     expect(await screen.findByTestId('chart-generation-failed')).toBeTruthy();
     expect(screen.getByText('You’re offline. Chart needs a connection for this.')).toBeTruthy();
 
@@ -464,7 +479,7 @@ describe('V2ChartScreen — active Chart', () => {
     const screen = render(<V2ChartScreen />);
     const current = await screen.findByTestId('chart-current-waypoint');
     expect(within(current).getByText('Waypoint 2 of 3 · Current')).toBeTruthy();
-    expect(within(current).getByText('Reach 1,000 active users')).toBeTruthy();
+    expect(within(current).getAllByText('Reach 1,000 active users').length).toBeGreaterThanOrEqual(1);
     await openFullSheet(screen);
     expect(screen.getByText(/^642 \/ 1,000\s*$/)).toBeTruthy();
     expect(within(screen.getByTestId('chart-one-move-row')).getByText('Finish onboarding redesign')).toBeTruthy();
@@ -479,7 +494,7 @@ describe('V2ChartScreen — active Chart', () => {
     const screen = render(<V2ChartScreen />);
     await openFullSheet(screen);
     fireEvent.press(await screen.findByTestId('chart-help-forward'));
-    expect(mockNavigate).toHaveBeenCalledWith('V2ChartAsk', { anchorId: 'anchor-1', source: 'sheet' });
+    expect(mockNavigate).toHaveBeenCalledWith('V2ChartAsk', { anchorId: 'anchor-1', source: 'sheet', prompt: { targetMoveId: 'm1', text: 'Help me move forward' } });
   });
 
   it('without Vision: shows the destination with no stand-in image and no View Vision', async () => {
@@ -538,8 +553,12 @@ describe('V2ChartScreen — active Chart', () => {
     const screen = render(<V2ChartScreen />);
     expect(await screen.findByTestId('chart-current-waypoint')).toBeTruthy();
     expect(await screen.findByTestId('chart-waypoint-content')).toBeTruthy();
-    // A tap while the open sequence runs only skips it; wait for it to finish.
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1000)); });
+    // Skia is mocked, so report its drawn-frame handoff explicitly. A tap
+    // while opening only skips the sequence; wait until the panel unlocks.
+    await act(async () => { fireEvent(screen.getByTestId('chart-hero-map'), 'shown'); });
+    await waitFor(() => {
+      expect(screen.UNSAFE_getByType(ChartSheet).props.busy.value).toBe(false);
+    }, { timeout: 3000 });
     // Fog of war: the undiscovered final waypoint is not on the map at all.
     expect(screen.queryByLabelText(/^Waypoint 3/)).toBeNull();
     // Tapping a reached marker shows that waypoint in the panel, read-only, with a way back.
@@ -690,19 +709,16 @@ describe('V2ChartScreen — destination and errors', () => {
   });
 });
 
-describe('V2ChartScreen — free accounts view but do not create', () => {
+describe('V2ChartScreen — free accounts preview routes and gate on Reveal my Chart', () => {
   beforeEach(() => useSubscriptionStore.setState({ devOverrideEnabled: true, devTierOverride: 'free' }));
   afterEach(() => useSubscriptionStore.setState({ devOverrideEnabled: false, devTierOverride: 'pro' }));
 
-  it('opens the Chart paywall directly when a free account tries to create a Chart', async () => {
+  it('lets a free account enter Chart creation and preview a route instead of immediately redirecting to the paywall', async () => {
     serve({ chart: readModel(null), vision: null });
     const screen = render(<V2ChartScreen />);
-    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('V2Paywall', {
-      context: 'CHART',
-      resumeIntent: { type: 'open_chart', anchorId: 'anchor-1' },
-    }));
-    expect(screen.queryByTestId('chart-create-cta')).toBeNull();
-    expect(screen.queryByText('See Anchor Pro')).toBeNull();
+    expect(await screen.findByTestId('chart-create-cta')).toBeTruthy();
+    expect(mockReplace).not.toHaveBeenCalledWith('V2Paywall', expect.anything());
+    expect(mockNavigate).not.toHaveBeenCalledWith('V2Paywall', expect.anything());
   });
 
   it('still opens an existing Chart', async () => {

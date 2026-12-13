@@ -37,15 +37,15 @@ export function IntentionHeader() {
           <Svg width={hereWidth + 8} height={10} style={styles.underline}>
             <Path
               d={`M 1 6 C ${hereWidth * 0.3} 9 ${hereWidth * 0.6} 1 ${hereWidth + 4} 4`}
-              stroke={colors.creation.ink}
-              strokeWidth={1.8}
+              stroke="#B58E52"
+              strokeWidth={2.2}
               strokeLinecap="round"
               fill="none"
             />
           </Svg>
         ) : null}
       </View>
-      <Text style={styles.subcopy}>Write one clear intention.</Text>
+      <Text style={styles.subcopy}>Write one clear intention, or tap a starting point below.</Text>
     </View>
   );
 }
@@ -59,11 +59,11 @@ export function IntentionFieldLabel({ count, max }: { count: number; max: number
   );
 }
 
-export function IntentionRule() {
-  return <View style={styles.rule} />;
+export function IntentionRule({ active = false }: { active?: boolean } = {}) {
+  return <View style={[styles.rule, active && styles.ruleActive]} />;
 }
 
-const DEFAULT_TIP: FocusTip = { instead: 'I want to stop getting distracted.', try: 'I am fully present with my work.' };
+const DEFAULT_TIP: FocusTip = { note: "Write it as if it's already true." };
 
 export function StaticHints({ tip = DEFAULT_TIP }: { tip?: FocusTip }) {
   if ('note' in tip) {
@@ -121,7 +121,7 @@ const styles = StyleSheet.create({
     fontFamily: INTENTION_FONTS.sansBold,
     fontSize: 12,
     letterSpacing: 1.8,
-    color: colors.creation.muted,
+    color: '#9E7B47',
     marginBottom: 14,
   },
   headline: {
@@ -156,9 +156,13 @@ const styles = StyleSheet.create({
   },
   rule: {
     height: StyleSheet.hairlineWidth * 2,
-    backgroundColor: colors.creation.ink,
-    opacity: 0.5,
+    backgroundColor: '#B58E52',
+    opacity: 0.55,
     marginTop: 10,
+  },
+  ruleActive: {
+    backgroundColor: '#9E7B47',
+    opacity: 0.9,
   },
   hints: { marginTop: 22, gap: 8 },
   insteadOf: {

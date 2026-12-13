@@ -12,13 +12,16 @@ export type TeachingStep = {
   getRect?: () => TeachingRect | null | Promise<TeachingRect | null>;
   title: string;
   body: string;
+  accessibilityLabel?: string;
   whisper?: boolean;
+  ring?: boolean;
 };
 type Props = {
   visible: boolean; steps: TeachingStep[]; reducedMotion: boolean;
   onAdvance: (stepId: BeatId) => void;
   onDismiss: (reason: string) => void;
   onReady: (stepId: BeatId) => void;
+  onHidden?: () => void;
   onSkip?: (stepId: BeatId) => void;
 };
 const PAD = 8;
@@ -45,6 +48,7 @@ export function SpotlightCoach(props: Props) {
 
   useEffect(() => {
     setGeometry(null);
+    latest.current.onHidden?.();
     if (!visible || !current) return;
     let cancelled = false;
     const skipCurrent = () => {
@@ -53,7 +57,10 @@ export function SpotlightCoach(props: Props) {
       if (index < latest.current.steps.length - 1) setIndex(value => value + 1);
       else latest.current.onDismiss('unmeasurable');
     };
+    let ran = false;
     const run = () => {
+      if (ran || cancelled) return;
+      ran = true;
       void (async () => {
         const target = await (current.getRect ? current.getRect() : measureTeachingTarget(current.targetRef?.current ?? null));
         const bounds = await measureTeachingTarget(root.current);
@@ -68,7 +75,7 @@ export function SpotlightCoach(props: Props) {
         spot.value = reducedMotion || !hasSpot.current ? next : withTiming(next, { duration: 260, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.Never });
         hasSpot.current = true;
         setGeometry({ root: bounds, target: next });
-        AccessibilityInfo.announceForAccessibility(`${current.title} ${current.body}`);
+        AccessibilityInfo.announceForAccessibility(current.accessibilityLabel ?? `${current.title} ${current.body}`);
         latest.current.onReady(current.id);
       })().catch(() => {
         if (cancelled) return;
@@ -95,8 +102,9 @@ export function SpotlightCoach(props: Props) {
   const { root: bounds, target } = geometry;
   const topMargin = Math.max(MARGIN, (insets?.top ?? 0) + 8);
   const bottomMargin = Math.max(MARGIN, (insets?.bottom ?? 0) + 8);
-  const tipWidth = Math.min(bounds.width - MARGIN * 2, 360);
-  const tipLeft = (bounds.width - tipWidth) / 2;
+  const availableWidth = Math.min(bounds.width, dimensions.width > 0 ? dimensions.width : bounds.width);
+  const tipWidth = Math.max(0, Math.min(availableWidth - MARGIN * 2, 360));
+  const tipLeft = Math.max(MARGIN, Math.min(availableWidth - tipWidth - MARGIN, (availableWidth - tipWidth) / 2));
   const below = target.y + target.height + 18;
   const placeBelow = below + tipHeight + bottomMargin <= bounds.height;
   const tipTop = placeBelow ? below : Math.max(topMargin, target.y - tipHeight - 18);
@@ -111,10 +119,10 @@ export function SpotlightCoach(props: Props) {
     if (index === steps.length - 1) latest.current.onDismiss('complete');
     else { setGeometry(null); setIndex(value => value + 1); }
   };
-  return <View accessibilityViewIsModal ref={root} collapsable={false} pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.root]} testID="spotlight-coach">
-    {[topStyle, bottomStyle, leftStyle, rightStyle].map((style, i) => <AnimatedPressable key={i} accessibilityRole="button" accessibilityLabel={TEACHING_COPY.common.dismiss} onPress={() => latest.current.onDismiss('scrim')} style={[styles.scrim, style]} />)}
-    {/* The hole stays visually clear, but taps there dismiss rather than launch a practice beneath a tip. */}
-    <AnimatedPressable accessibilityRole="button" accessibilityLabel={TEACHING_COPY.common.dismiss} onPress={() => latest.current.onDismiss('scrim')} style={[styles.spot, spotStyle]} />
+  const showRing = current.ring !== false;
+  return <View accessibilityViewIsModal={showRing} ref={root} collapsable={false} pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.root]} testID="spotlight-coach">
+    {showRing ? [topStyle, bottomStyle, leftStyle, rightStyle].map((style, i) => <AnimatedPressable key={i} accessibilityRole="button" accessibilityLabel={TEACHING_COPY.common.dismiss} onPress={() => latest.current.onDismiss('scrim')} style={[styles.scrim, style]} />) : null}
+    {showRing ? <Animated.View testID="spotlight-target-hole" pointerEvents="none" style={[styles.spot, spotStyle]} /> : null}
     <View pointerEvents="none" style={[styles.arrow, placeBelow ? styles.arrowUp : styles.arrowDown, { left: arrowX, top: placeBelow ? tipTop - 10 : tipTop + tipHeight }]} />
     <View onLayout={event => setTipHeight(event.nativeEvent.layout.height)} style={[styles.tip, { left: tipLeft, top: tipTop, width: tipWidth, maxHeight: tipMaxHeight }]}>
       <ScrollView bounces={false} contentContainerStyle={styles.tipContent}>

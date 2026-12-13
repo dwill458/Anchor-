@@ -1,17 +1,20 @@
 import React, { useState } from 'react';
 import { Keyboard, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Settings2 } from 'lucide-react-native';
-import { DEV_IMAGE_MODELS, useDevImageModelStore, type DevImagePurpose } from '@/stores/devImageModelStore';
+import { DEV_IMAGE_MODELS_BY_PURPOSE, useDevImageModelStore, type DevImagePurpose } from '@/stores/devImageModelStore';
 import { colors } from '@/theme/colors';
+import { useSettingsStore } from '@/stores/settingsStore';
 
 /** A compact development control; selecting a model affects the next request only. */
 export function DevImageModelPicker({ purpose, disabled = false, tone = 'default', compact = false }: { purpose: DevImagePurpose; disabled?: boolean; tone?: 'default' | 'paper'; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const model = useDevImageModelStore(state => state[purpose]);
   const select = useDevImageModelStore(state => state.select);
-  if (!__DEV__) return null;
-  const label = DEV_IMAGE_MODELS.find(item => item.id === model)?.label ?? 'Auto';
-  const options = [{ id: null, label: 'Auto — normal routing' }, ...DEV_IMAGE_MODELS];
+  const devControlsHidden = useSettingsStore(state => state.devHideDevControls);
+  if (!__DEV__ || devControlsHidden) return null;
+  const models = DEV_IMAGE_MODELS_BY_PURPOSE[purpose];
+  const label = models.find(item => item.id === model)?.label ?? 'Auto';
+  const options = [{ id: null, label: 'Auto — normal routing' }, ...models];
   return <>
     <Pressable testID={`dev-image-model-${purpose}`} accessibilityRole="button" accessibilityLabel={`Dev model: ${label}`}
       accessibilityState={{ disabled }} disabled={disabled} onPress={() => { Keyboard.dismiss(); setOpen(true); }} style={[styles.trigger, tone === 'paper' && styles.triggerPaper, compact && styles.triggerCompact]}>

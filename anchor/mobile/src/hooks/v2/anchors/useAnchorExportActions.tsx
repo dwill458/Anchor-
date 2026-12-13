@@ -1,35 +1,25 @@
 import type { ViewInstance } from 'react-native';
 import { scheduleAfterInteractions } from '@/utils/scheduleAfterInteractions';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Share } from 'react-native';
 import { captureRef } from 'react-native-view-shot';
 import { useToast } from '@/components/ToastProvider';
 import { ExportPreviewRenderer, EXPORT_DIMENSIONS } from '@/components/ExportPreviewRenderer';
 import { buildShareExportData } from '@/components/share/shareData';
 import { useShareExportRenderer } from '@/components/share/useShareExportRenderer';
 import { requestPhotoLibrarySavePermission, savePngToPhotoLibrary } from '@/services/AnchorArtworkExportService';
-import { saveShareExport } from '@/services/anchorExportService';
+import { saveShareExport, sharePngViaSystemSheet } from '@/services/anchorExportService';
 import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { anchorArtworkSvg } from '@/components/v2/anchors/anchorPresentation';
 import { v2Haptics } from '@/hooks/v2/haptics';
 import { logger } from '@/utils/logger';
 import type { Anchor } from '@/types';
-import type { VisionNote, V2VisionTile } from '@/adapters/v2/vision';
 
 type ExportAnchor = Pick<
   Anchor,
   'id' | 'localId' | 'intentionText' | 'category' | 'baseSigilSvg' | 'reinforcedSigilSvg' | 'enhancedImageUrl' | 'classifierMeta' | 'enhancementMetadata'
 >;
 
-export type ShareExtras = {
-  /** The Anchor's actual Vision image, if it has one. Without it the Vision layout is not offered. */
-  visionImageUrl?: string | null;
-  visionTiles?: readonly V2VisionTile[] | null;
-  visionNotes?: readonly VisionNote[] | null;
-  visionAnnotation?: string | null;
-  /** The Anchor's current state word ("Building"), if it has an established thread. */
-  stateLabel?: string | null;
-};
+export type ShareExtras = NonNullable<Parameters<typeof buildShareExportData>[1]>;
 
 /**
  * What the Details options menu does with an Anchor's artwork:
@@ -42,11 +32,11 @@ export type ShareExtras = {
  */
 export function useAnchorExportActions(anchor: ExportAnchor | null, extras: ShareExtras = {}) {
   const toast = useToast();
-  const { visionImageUrl, visionTiles, visionNotes, visionAnnotation, stateLabel } = extras;
+  const { visionImageUrl, visionTiles, visionNotes, visionAnnotation, visionBoardLayout, visionLayoutWidth, stateLabel } = extras;
 
   const shareData = useMemo(
-    () => (anchor ? buildShareExportData(anchor, { visionImageUrl, visionTiles, visionNotes, visionAnnotation, stateLabel }) : null),
-    [anchor, visionImageUrl, visionTiles, visionNotes, visionAnnotation, stateLabel],
+    () => (anchor ? buildShareExportData(anchor, { visionImageUrl, visionTiles, visionNotes, visionAnnotation, visionBoardLayout, visionLayoutWidth, stateLabel }) : null),
+    [anchor, visionImageUrl, visionTiles, visionNotes, visionAnnotation, visionBoardLayout, visionLayoutWidth, stateLabel],
   );
 
   // ── Download PNG: Minimal, straight to Photos ──
@@ -86,11 +76,11 @@ export function useAnchorExportActions(anchor: ExportAnchor | null, extras: Shar
     try {
       const granted = await requestPhotoLibrarySavePermission();
       if (!granted) {
-        toast.warning('Allow photo library access to share your anchor');
+        toast.warning('Allow photo library access to save your wallpaper');
         return;
       }
     } catch {
-      toast.warning('Allow photo library access to share your anchor');
+      toast.warning('Allow photo library access to save your wallpaper');
       return;
     }
     setWallpaperPending(true);
@@ -107,8 +97,8 @@ export function useAnchorExportActions(anchor: ExportAnchor | null, extras: Shar
             if (!wallpaperRef.current) throw new Error('Wallpaper target is not mounted.');
             const uri = await captureRef(wallpaperRef, { format: 'png', quality: 1, result: 'tmpfile', width: EXPORT_DIMENSIONS.wallpaper.standard.w, height: EXPORT_DIMENSIONS.wallpaper.standard.h });
             const savedUri = await savePngToPhotoLibrary(uri, 'anchor-wallpaper.png');
-            await Share.share({ url: savedUri });
-            toast.info('Save the image, then set it as your wallpaper in Settings');
+            await sharePngViaSystemSheet(savedUri);
+            toast.info('Wallpaper saved. Set it in Settings.');
           } catch (error) {
             logger.warn('[AnchorDetails] wallpaper export failed', error);
             toast.error('Could not open share sheet');

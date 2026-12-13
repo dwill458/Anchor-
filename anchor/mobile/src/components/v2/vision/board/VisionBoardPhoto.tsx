@@ -20,7 +20,7 @@ import { VisionPolaroidFrame } from '../material/VisionPolaroidFrame';
 import { visionMaterials } from '@/assets/vision/materials/manifest';
 import type { VisionPolaroidVariant } from '@/assets/vision/materials/manifest';
 import { VISION_CAPTION_COLOR, VISION_CAPTION_FONTS, VISION_PHOTO, VISION_SHADOW, VISION_TAPE } from '../material/visionMaterialTokens';
-import { BOARD_CAPTION_BAND_FRACTION, BOARD_FRAME_WINDOW, type BoardTape } from './visionBoardLayouts';
+import { BOARD_CAPTION_BAND_FRACTION, BOARD_FRAME_WINDOW, PINNED_BORDER, type BoardCaption, type BoardTape, type BoardTreatment } from './visionBoardLayouts';
 import { boardDelay, boardRecomposeEasing, boardSpring, boardTiming, VISION_BOARD_MOTION as MOTION } from './visionBoardMotion';
 import { boardSlotAtPoint, swapBoardOrder } from './visionBoardReorder';
 import type { BoardSlotRect, VisionBoardShared } from './useVisionBoardScene';
@@ -29,11 +29,25 @@ const W = BOARD_FRAME_WINDOW;
 /** Photographs fill their mount's aperture; the mount carries the border. */
 const BLEED = 0;
 const CAPTION_TOUCH_HEIGHT = 30;
+/** A thin editorial print's paper border, as a share of the print's width. */
+const PRINT_BORDER = 0.035;
+const PIN_SIZE = 14;
+const PINNED_MOUNT = '#F7F1E6';
+/** A paper-label caption's longest line, as a share of the print's width, and its inner padding in display points. */
+const LABEL_WIDTH_FRACTION = 0.78;
+const LABEL_PAD_X = 9;
+const LABEL_PAD_Y = 4;
 /** The polaroid art's aperture ends here, as a share of the print's height (0.70 on the wide-bottom variant). */
 const windowBottomFraction = (variant: VisionPolaroidVariant) => (variant === 'wide-bottom' ? 0.7 : 0.78);
 
 export type VisionBoardPhotoProps = {
   materialMode?: 'legacy' | 'photographic';
+  /** Photographic board only: how this print is made. Absent, a photographic print is a polaroid. */
+  treatment?: BoardTreatment;
+  captionLayout?: BoardCaption;
+  apertureBottom?: number;
+  /** Reference composition width converted to scene units, independent of camera zoom. */
+  compositionWidth?: number;
   frameVariant?: VisionPolaroidVariant;
   caption?: string;
   /**
@@ -45,6 +59,7 @@ export type VisionBoardPhotoProps = {
   focal?: VisionFocal | null;
   /** While true, dragging the photograph repositions it inside its window instead of moving the print. */
   repositioning?: boolean;
+  dimmed?: boolean;
   onFocalCommit?: (sceneId: string, focal: VisionFocal) => void;
   arriving?: boolean;
   sceneId: string;
@@ -70,6 +85,7 @@ export type VisionBoardPhotoProps = {
   onExited?: (sceneId: string) => void;
   onPhotoAssetReady?: (sceneId: string) => void;
   onPhotoAssetError?: (sceneId: string) => void;
+  onCaptionReady?: (sceneId: string) => void;
   onMove?: (sceneId: string, direction: -1 | 1) => void;
   /** Board only: opens position choosing for this photograph (an accessibility action and the focus control). */
   onMoveRequest?: (sceneId: string) => void;
@@ -105,11 +121,14 @@ function PrintTape({ tape, width, testID, photographic = false }: { tape: BoardT
 
 /** A real photograph; stable UI-thread geometry preserves gestures and recomposition. */
 export const VisionBoardPhoto = memo(function VisionBoardPhoto({
-  sceneId, imageUrl, arriving = false, caption, displayScale, focal = null, repositioning = false, onFocalCommit, uploaded = false, displayAspect = 1.12, hero = false, detailEdges = false, accessibilityLabel, initialRect, entering, exiting, shared, reduceMotion,
-  interactive, dragEnabled, onPress, onCaptionEdit, onDragActive, onSwap, onOrderCommit, onExited, onPhotoAssetReady, onPhotoAssetError, onMove, onMoveRequest, onTeachingMotionChange,
-  canMoveEarlier = false, canMoveLater = false, testID, cinematicOpacity, edgeDarken, tapes = [], materialMode = 'legacy', frameVariant = 'classic',
+  sceneId, imageUrl, arriving = false, caption, displayScale, focal = null, repositioning = false, dimmed = false, onFocalCommit, uploaded = false, displayAspect = 1.12, hero = false, detailEdges = false, accessibilityLabel, initialRect, entering, exiting, shared, reduceMotion,
+  interactive, dragEnabled, onPress, onCaptionEdit, onDragActive, onSwap, onOrderCommit, onExited, onPhotoAssetReady, onPhotoAssetError, onCaptionReady, onMove, onMoveRequest, onTeachingMotionChange,
+  canMoveEarlier = false, canMoveLater = false, testID, cinematicOpacity, edgeDarken, tapes = [], materialMode = 'legacy', frameVariant = 'classic', treatment: treatmentProp, captionLayout, compositionWidth, apertureBottom,
 }: VisionBoardPhotoProps) {
   const photographic = materialMode === 'photographic';
+  const treatment: BoardTreatment | 'legacy' = photographic ? treatmentProp ?? 'polaroid' : 'legacy';
+  const polaroid = treatment === 'polaroid';
+  const labelled = treatment === 'torn' || treatment === 'print';
   const arrival = useVisionImageArrival();
   const setPrint = arrival?.setPrints?.find(item => item.sceneId === sceneId);
   const setPhase = setPrint?.phase;
@@ -130,6 +149,7 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   }, [arriving, reduceMotion, setPhase]);
   const pinStyle = useAnimatedStyle(() => ({ opacity: pin.value, transform: reduceMotion ? [] : [{ translateY: -40 * (1 - pin.value) }, { scale: 1.6 - .6 * pin.value }] }));
   const captionStyle = useAnimatedStyle(() => ({ opacity: captionPresence.value }));
+  const sharedLabelStyle=useAnimatedStyle(()=>({opacity:captionLayout?.kind==='label'&&shared.dragging.value!==sceneId?0:1}));
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const failedFallbackReady = useRef<string | null>(null);
   // Signed image URLs change on every read, so a reorder used to hand each photo a new source and reload it,
@@ -160,6 +180,13 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     });
   }, [displayUrl, failedUrl, imageFailed, imageUrl, onPhotoAssetReady, sceneId]);
   const imageRef = useRef<ViewInstance>(null);
+  // Polaroids always cover their window from a focal point. Torn and thin prints keep the whole photograph (blurred paper
+  // beside a portrait in a wide print) until the person sets a position, which they then own.
+  const pinnedPrint = treatment === 'pinned';
+  const coverFill = polaroid || treatment === 'legacy' || treatment === 'flat' || treatment === 'snap' || pinnedPrint || Boolean(focal) || repositioning;
+  // The photograph fades in once decoded, so opening the board never pops prints into place or flashes an empty frame.
+  const reveal = useSharedValue(reduceMotion || treatment === 'legacy' ? 1 : 0);
+  const revealStyle = useAnimatedStyle(() => ({ opacity: reveal.value }));
   // The flight lands only once this photograph has decoded. Landing on layout let the arrival
   // overlay dissolve over a frame that was still blank, which read as a cream flash.
   const decodedUrl = useRef<string | null>(null);
@@ -169,6 +196,7 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   };
   const handleDecoded = () => {
     decodedUrl.current = imageUrl ?? null;
+    reveal.value = reduceMotion ? 1 : withTiming(1, { duration: 220 });
     landImage();
   };
   // A photograph that decoded before the flight began lands at once; otherwise it lands when it decodes.
@@ -178,20 +206,28 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   const y = useSharedValue(start.y);
   const width = useSharedValue(start.width);
   const height = useSharedValue(start.height);
+  // The print's laid-out rect (FLIP). `x/y/width/height` above are where the print is *seen*; these are where it is laid out.
+  // They jump to a new slot in one step, and the container's transform carries the print from where it was seen to there.
+  // Animating left/top/width/height directly re-ran Fabric layout for every view of every print on every frame (15-20ms
+  // on the UI thread while switching layouts); transforms and opacity take Reanimated's synchronous path instead.
+  const lx = useSharedValue(start.x);
+  const ly = useSharedValue(start.y);
+  const lw = useSharedValue(start.width);
+  const lh = useSharedValue(start.height);
   // The legacy caption lives in the mount's band at the foot of the print. The band is a fraction of the print's height.
-  const captionPositionStyle = useAnimatedStyle(() => ({ top: height.value - height.value * BOARD_CAPTION_BAND_FRACTION / 2 - CAPTION_TOUCH_HEIGHT / 2 }));
+  const captionPositionStyle = useAnimatedStyle(() => ({ top: lh.value - lh.value * BOARD_CAPTION_BAND_FRACTION / 2 - CAPTION_TOUCH_HEIGHT / 2 }));
 
   // Board only: where the photograph sits in its window. `-1` means automatic (upper-biased) until the person sets one.
   const boardMode = displayScale !== undefined && displayScale > 0;
   const focalX = useSharedValue(focal ? focal.x : -1);
   const focalY = useSharedValue(focal ? focal.y : -1);
   const photoAspect = useSharedValue(0);
-  const windowWidth = useDerivedValue(() => width.value * 0.88);
-  const windowHeight = useDerivedValue(() => height.value * (frameVariant === 'wide-bottom' ? 0.64 : 0.72));
+  const windowWidth = useDerivedValue(() => treatment === 'torn' || treatment === 'flat' ? lw.value : treatment === 'print' ? lw.value * (1 - 2 * PRINT_BORDER) : treatment === 'pinned' ? lw.value * (1 - 2 * PINNED_BORDER) : treatment === 'snap' ? lw.value*.91 : lw.value * 0.88);
+  const windowHeight = useDerivedValue(() => treatment === 'torn' || treatment === 'flat' ? lh.value
+    : treatment === 'print' ? lh.value - 2 * PRINT_BORDER * lw.value : treatment === 'pinned' ? lh.value - 2 * PINNED_BORDER * lw.value : treatment === 'snap' ? lh.value - lw.value*.215 : lh.value * (apertureBottom!==undefined?apertureBottom-.06:captionLayout ? .72 : frameVariant === 'wide-bottom' ? 0.64 : 0.72));
   const focalFrame = useMemo<VisionFocalFrame>(() => ({ windowWidth, windowHeight, focalX, focalY, aspect: photoAspect }),
     [windowWidth, windowHeight, focalX, focalY, photoAspect]);
   useEffect(() => {
-    if (repositioning) return;
     focalX.value = focal ? focal.x : -1;
     focalY.value = focal ? focal.y : -1;
   }, [focal?.x, focal?.y, repositioning]);
@@ -200,31 +236,46 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   // down, so scene units convert by 1 / displayScale. Long captions grow the paper under the print instead of clipping.
   const captionText = caption?.trim() ?? '';
   const editableCaption = interactive && Boolean(onCaptionEdit);
-  const windowBottom = windowBottomFraction(frameVariant);
+  const windowBottom = apertureBottom ?? (captionLayout ? .78 : windowBottomFraction(frameVariant));
   const plan = useMemo(() => {
-    if (!boardMode || !initialRect) return null;
+    if (!boardMode || !initialRect || !polaroid) return null;
     return planCaption(captionText || (editableCaption ? 'Add caption' : ''), initialRect.width * displayScale!, initialRect.height * displayScale! * (1 - windowBottom));
-  }, [boardMode, initialRect?.width, initialRect?.height, displayScale, captionText, editableCaption, windowBottom]);
+  }, [boardMode, initialRect?.width, initialRect?.height, displayScale, captionText, editableCaption, windowBottom, polaroid]);
+  // Torn and thin prints carry their caption on a small paper label laid over the photograph's lower edge. The caption is
+  // optional there: a print without one stays a clean photograph, and the focus controls still open the caption.
+  const labelPlan = useMemo(() => {
+    if (!boardMode || !initialRect || !labelled || !captionText) return null;
+    const printWidth = initialRect.width * displayScale!;
+    const text = planCaption(captionText, printWidth * LABEL_WIDTH_FRACTION / 0.84, 1000);
+    return text ? { ...text, boxWidth: text.width + 2 * LABEL_PAD_X, boxHeight: text.textHeight + 2 * LABEL_PAD_Y } : null;
+  }, [boardMode, initialRect?.width, displayScale, captionText, labelled]);
   const toScene = boardMode ? 1 / displayScale! : 1;
-  const extraScene = plan && captionText ? plan.extra * toScene : 0;
+  const labelStyle = useAnimatedStyle(() => {
+    if (!labelPlan) return {};
+    const toS = toScene;
+    const boxW = labelPlan.boxWidth * toS, boxH = labelPlan.boxHeight * toS;
+    return { width: boxW, minHeight: boxH, left: Math.max(lw.value * 0.05, 0), top: lh.value - boxH * 0.62 };
+  });
+  const extraScene = captionLayout && compositionWidth ? captionLayout.extra * compositionWidth : plan && captionText ? plan.extra * toScene : 0;
+  const bandStyle = useAnimatedStyle(() => ({ top: lh.value - 0.5, width: lw.value, height: extraScene + 1 }));
   const boardCaptionStyle = useAnimatedStyle(() => {
     if (!plan) return {};
     const textH = plan.textHeight * toScene, pad = CAPTION_PAD * toScene;
-    const margin = height.value * (1 - windowBottom);
-    const top = height.value * windowBottom + (plan.extra > 0 ? pad : Math.max(pad / 2, (margin - textH) / 2));
-    return { top, left: (width.value - plan.width * toScene) / 2, width: plan.width * toScene, minHeight: textH };
+    const margin = lh.value * (1 - windowBottom);
+    const top = lh.value * windowBottom + (plan.extra > 0 ? pad : Math.max(pad / 2, (margin - textH) / 2));
+    return { top, left: (lw.value - plan.width * toScene) / 2, width: plan.width * toScene, minHeight: textH };
   });
   // A caption that needs more room stretches only the frame art's bottom margin, so the paper, its torn edge and the
   // aperture all stay in register with the print; nothing is bolted on underneath.
-  const frameTopStyle = useAnimatedStyle(() => ({ height: height.value * windowBottom }));
-  const frameFootStyle = useAnimatedStyle(() => ({ top: height.value * windowBottom - 0.5, height: height.value * (1 - windowBottom) + extraScene + 0.5 }));
+  const frameTopStyle = useAnimatedStyle(() => ({ height: lh.value * windowBottom }));
+  const frameFootStyle = useAnimatedStyle(() => ({ top: lh.value * windowBottom - 0.5, height: lh.value * (1 - windowBottom) + extraScene + 0.5 }));
   const frameFootImageStyle = useAnimatedStyle(() => {
-    const strip = height.value * (1 - windowBottom) + extraScene;
+    const strip = lh.value * (1 - windowBottom) + extraScene;
     const full = strip / (1 - windowBottom);
     return { height: full, top: -full * windowBottom };
   });
-  const frameTopImageStyle = useAnimatedStyle(() => ({ height: height.value }));
-  const frameArt = visionMaterials[`polaroid-${frameVariant}` as const].source;
+  const frameTopImageStyle = useAnimatedStyle(() => ({ height: lh.value }));
+  const frameArt = visionMaterials[`polaroid-${captionLayout ? 'classic' : frameVariant}` as const].source;
   const rotation = useSharedValue(start.rotation);
   const z = useSharedValue(start.zIndex);
   const landscape = useSharedValue(kindWeight(0, start.frame));
@@ -237,6 +288,9 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   const presenceScale = useSharedValue<number>(entering && !reduceMotion ? MOTION.recompose.enterFromScale : 1);
   const presenceLift = useSharedValue<number>(entering && !reduceMotion ? MOTION.recompose.enterFromLift : 0);
   const orderAtDragStart = useSharedValue('');
+  const versionAtDragStart = useSharedValue(0);
+  const focusOpacity=useSharedValue(dimmed?.24:1);
+  useEffect(()=>{focusOpacity.value=boardTiming(dimmed?.24:1,{duration:reduceMotion?0:220});},[dimmed,reduceMotion]);
   const movedDuringHold = useSharedValue(false);
   const reduced = useSharedValue(reduceMotion);
   // Observe the real animation values; no per-frame JS work and no changes to gesture ownership.
@@ -288,24 +342,48 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   useAnimatedReaction(
     () => {
       const index = shared.order.value.indexOf(sceneId);
-      return { index, version: shared.layoutVersion.value, rect: index >= 0 ? shared.slots.value[index] : null };
+      return {
+        index,
+        version: shared.layoutVersion.value,
+        scale: shared.sceneScale?.value ?? 1,
+        rect: index >= 0 ? shared.slots.value[index] : null,
+      };
     },
     (next, previous) => {
       if (!next.rect || shared.dragging.value === sceneId) return;
-      if (!previous) return; // placed at mount
-      if (previous.index === next.index && previous.version === next.version && previous.rect === next.rect) return;
       const rect = next.rect;
+      // On first UI-thread evaluation (mount) or when the scene render scale changes,
+      // snap directly so geometry never stays stuck on a stale pre-scale mount rect
+      // or animates out of step with cameraScale.
+      if (!previous || previous.scale !== next.scale) {
+        x.value = rect.x;
+        y.value = rect.y;
+        width.value = rect.width;
+        height.value = rect.height;
+        rotation.value = rect.rotation;
+        lx.value = rect.x;
+        ly.value = rect.y;
+        lw.value = rect.width;
+        lh.value = rect.height;
+        z.value = rect.zIndex;
+        landscape.value = kindWeight(0, rect.frame);
+        portrait.value = kindWeight(1, rect.frame);
+        square.value = kindWeight(2, rect.frame);
+        return;
+      }
+      if (previous.index === next.index && previous.version === next.version && previous.rect === next.rect) return;
       const recomposing = previous.version !== next.version;
       const move = (to: number) => {
         'worklet';
         if (reduced.value) return boardTiming(to, { duration: recomposing ? MOTION.reduced.recomposeMs : MOTION.reduced.swapMs });
-        return recomposing ? boardTiming(to, { duration: MOTION.recompose.moveMs, easing: boardRecomposeEasing }) : boardSpring(to);
+        return recomposing ? boardTiming(to, { duration: shared.recomposeMs?.value ?? MOTION.recompose.moveMs, easing: boardRecomposeEasing }) : boardSpring(to);
       };
       x.value = move(rect.x);
       y.value = move(rect.y);
       width.value = move(rect.width);
       height.value = move(rect.height);
       rotation.value = move(rect.rotation);
+      lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
       z.value = rect.zIndex;
       const fade = { duration: reduced.value ? 0 : MOTION.frameCrossfadeMs };
       landscape.value = boardTiming(kindWeight(0, rect.frame), fade);
@@ -334,6 +412,7 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
       width.value = settle(rect.width);
       height.value = settle(rect.height);
       rotation.value = settle(rect.rotation);
+      lx.value = rect.x; ly.value = rect.y; lw.value = rect.width; lh.value = rect.height;
       z.value = rect.zIndex;
       landscape.value = boardTiming(kindWeight(0, rect.frame), { duration: MOTION.frameCrossfadeMs });
       portrait.value = boardTiming(kindWeight(1, rect.frame), { duration: MOTION.frameCrossfadeMs });
@@ -349,10 +428,12 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     .onStart(() => {
       shared.dragging.value = sceneId;
       orderAtDragStart.value = shared.order.value.join('|');
+      versionAtDragStart.value = shared.layoutVersion.value;
       lift.value = reduced.value ? boardTiming(1, { duration: MOTION.reduced.swapMs }) : boardSpring(1);
       if (onDragActive) runOnJS(onDragActive)(true);
     })
     .onUpdate(event => {
+      if(versionAtDragStart.value!==shared.layoutVersion.value)return;
       if (Math.hypot(event.translationX, event.translationY) > 8) movedDuringHold.value = true;
       const scale = shared.cameraScale.value || 1;
       dragX.value = event.translationX / scale;
@@ -369,10 +450,12 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     })
     .onFinalize((_event, success) => {
       if (shared.dragging.value !== sceneId) return;
+      const currentLayout=versionAtDragStart.value===shared.layoutVersion.value;
+      if(!success&&currentLayout)shared.order.value=orderAtDragStart.value.split('|');
       settleIntoSlot();
       if (onDragActive) runOnJS(onDragActive)(false);
       const order = shared.order.value;
-      if (success && onOrderCommit && order.join('|') !== orderAtDragStart.value) runOnJS(onOrderCommit)(order);
+      if (success && currentLayout && onOrderCommit && order.join('|') !== orderAtDragStart.value) runOnJS(onOrderCommit)(order);
     });
 
   const tap = Gesture.Tap()
@@ -395,6 +478,8 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     });
   const focalStart = useSharedValue({ x: 0.5, y: 0.5 });
   const focalMoved = useSharedValue(false);
+  const snapped=useSharedValue(false);
+  const snapHaptic=()=>{void safeHaptics.selection();};
   const commitFocal = (x: number, y: number) => onFocalCommit?.(sceneId, { x, y });
   // Reposition: dragging moves the picture inside its window, in the points the finger moved on screen.
   const repositionPan = repositioning ? Gesture.Pan()
@@ -411,41 +496,63 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
       const w = windowWidth.value, h = windowHeight.value;
       const frame = visionCoverFrame(photoAspect.value, w, h, focalStart.value);
       const next = panVisionFocal(focalStart.value, { x: event.translationX / scale, y: event.translationY / scale }, { x: frame.overflowX, y: frame.overflowY });
+      const nearX=Math.abs(next.x-.5)<.035,nearY=Math.abs(next.y-.5)<.035;
+      if(nearX)next.x=.5;if(nearY)next.y=.5;
+      if((nearX||nearY)&&!snapped.value)runOnJS(snapHaptic)();
+      snapped.value=nearX||nearY;
       focalX.value = next.x;
       focalY.value = next.y;
       focalMoved.value = true;
     })
     .onFinalize((_event, success) => {
-      if (success && onDragActive) runOnJS(onDragActive)(false);
-      if (focalMoved.value && onFocalCommit) runOnJS(commitFocal)(focalX.value, focalY.value);
+      if (onDragActive) runOnJS(onDragActive)(false);
+      if (success && focalMoved.value && onFocalCommit) runOnJS(commitFocal)(focalX.value, focalY.value);
+      if (!success) { focalX.value = focal ? focal.x : -1; focalY.value = focal ? focal.y : -1; }
       focalMoved.value = false;
+      snapped.value=false;
     }) : null;
   const gesture = repositionPan ?? Gesture.Race(Gesture.Simultaneous(pan, hold), tap);
 
-  const containerStyle = useAnimatedStyle(() => ({
-    left: x.value,
-    top: y.value,
-    width: width.value,
-    height: height.value + (boardMode ? extraScene : interactive && onCaptionEdit ? CAPTION_TOUCH_HEIGHT : 0),
+  // Layout: changes only when the print is retargeted or lifted, so a move costs one layout pass, not one per frame.
+  const containerLayoutStyle = useAnimatedStyle(() => ({
+    left: lx.value,
+    top: ly.value,
+    width: lw.value,
+    height: lh.value + (captionLayout || boardMode ? extraScene : interactive && onCaptionEdit ? CAPTION_TOUCH_HEIGHT : 0),
+    transformOrigin: [lw.value/2,lh.value/2,0],
     zIndex: z.value + (shared.dragging.value === sceneId ? 100 : 0),
-    opacity: presence.value * flightPresence.value * (cinematicOpacity?.value ?? 1),
+  }));
+  // Motion: carries the laid-out print from where it is seen to its slot on the transform alone. The scale is uniform
+  // (by width) so prints and captions never stretch while they travel; a new aspect is taken at once.
+  const containerStyle = useAnimatedStyle(() => ({
+    opacity: presence.value * focusOpacity.value * flightPresence.value * (cinematicOpacity?.value ?? 1),
     transform: [
-      { translateX: dragX.value },
-      { translateY: dragY.value + presenceLift.value },
+      { translateX: x.value + width.value / 2 - (lx.value + lw.value / 2) + dragX.value },
+      { translateY: y.value + height.value / 2 - (ly.value + lh.value / 2) + dragY.value + presenceLift.value },
       { rotate: `${rotation.value}deg` },
-      { scale: presenceScale.value * (1 + (MOTION.lift.scale - 1) * lift.value) },
+      { scale: (lw.value > 0 ? width.value / lw.value : 1) * presenceScale.value * (1 + (MOTION.lift.scale - 1) * lift.value) },
     ],
   }));
 
+  const mountColor = pinnedPrint ? PINNED_MOUNT : VISION_PHOTO.mount;
   // The print is its mount: archival paper, darkening with the page when Visualize sets its edges.
+  const frameLayoutStyle = useAnimatedStyle(() => ({ width: lw.value, height: lh.value }));
   const frameStyle = useAnimatedStyle(() => ({
-    width: width.value,
-    height: height.value,
-    backgroundColor: photographic ? 'transparent' : edgeDarken ? interpolateColor(edgeDarken.value, [0, 1], [VISION_PHOTO.mount, colors.ink.deep]) : VISION_PHOTO.mount,
+    backgroundColor: polaroid ? 'transparent' : treatment === 'flat' ? 'transparent' : edgeDarken ? interpolateColor(edgeDarken.value, [0, 1], [mountColor, colors.ink.deep]) : mountColor,
   }));
 
   const windowStyle = useAnimatedStyle(() => {
-    if (photographic) return { left: width.value * 0.06, top: height.value * 0.06, width: width.value * 0.88, height: height.value * (frameVariant === 'wide-bottom' ? 0.64 : 0.72) };
+    if (treatment === 'torn' || treatment === 'flat') return { left: 0, top: 0, width: lw.value, height: lh.value };
+    if (treatment === 'snap') return { left: lw.value*.045, top: lw.value*.045, width: lw.value*.91, height: lh.value-lw.value*.215 };
+    if (treatment === 'pinned') {
+      const inset = PINNED_BORDER * lw.value;
+      return { left: inset, top: inset, width: lw.value - 2 * inset, height: lh.value - 2 * inset };
+    }
+    if (treatment === 'print') {
+      const inset = PRINT_BORDER * lw.value;
+      return { left: inset, top: inset, width: lw.value - 2 * inset, height: lh.value - 2 * inset };
+    }
+    if (polaroid) return { left: lw.value * 0.06, top: lh.value * 0.06, width: lw.value * 0.88, height: lh.value * (windowBottom-.06) };
     const total = landscape.value + portrait.value + square.value || 1;
     const blend = (key: 'left' | 'top' | 'right' | 'bottom') =>
       (W.landscape[key] * landscape.value + W.portrait[key] * portrait.value + W.square[key] * square.value) / total;
@@ -454,11 +561,19 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     const right = blend('right') + BLEED;
     const bottom = blend('bottom') + BLEED;
     return {
-      left: left * width.value,
-      top: top * height.value,
-      width: (right - left) * width.value,
-      height: (bottom - top) * height.value,
+      left: left * lw.value,
+      top: top * lh.value,
+      width: (right - left) * lw.value,
+      height: (bottom - top) * lh.value,
     };
+  });
+  const fullPhotoStyle=useAnimatedStyle(()=>{
+    const w=windowWidth.value,h=windowHeight.value,aspect=photoAspect.value;
+    const focal=resolveVisionFocal(focalX.value,focalY.value,aspect,h>0?w/h:1);
+    const image=visionCoverFrame(aspect,w,h,focal);
+    const insetX=treatment==='snap'?lw.value*.045:treatment==='print'?lw.value*PRINT_BORDER:treatment==='pinned'?lw.value*PINNED_BORDER:polaroid?lw.value*.06:0;
+    const insetY=treatment==='snap'?lw.value*.045:treatment==='print'?lw.value*PRINT_BORDER:treatment==='pinned'?lw.value*PINNED_BORDER:polaroid?lh.value*.06:0;
+    return {position:'absolute',left:insetX+image.left,top:insetY+image.top,width:image.width,height:image.height,opacity:.18};
   });
 
   const actions = [
@@ -477,7 +592,7 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
   const frame = (
     <Animated.View
       testID={testID}
-      style={[styles.photo, photographic && styles.materialPhoto, frameStyle]}
+      style={[styles.photo, polaroid && styles.materialPhoto, treatment === 'torn' && styles.tornPhoto, pinnedPrint && styles.pinnedPhoto, treatment === 'flat' && { borderWidth: 0, shadowOpacity: 0, elevation: 0 }, frameLayoutStyle, frameStyle]}
       accessible={interactive && !exiting}
       accessibilityRole={interactive ? 'imagebutton' : 'image'}
       accessibilityLabel={accessibilityLabel}
@@ -488,19 +603,25 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     >
       <Animated.View ref={imageRef} collapsable={false} style={[styles.window, windowStyle]}>
         {displayUrl && failedUrl !== displayUrl ? (
-          <VisionPhotograph source={{ uri: displayUrl }} displayAspect={displayAspect} uploaded={uploaded} fill focalFrame={boardMode ? focalFrame : undefined} onLoad={handleDecoded}
+          <Animated.View style={[styles.fill, revealStyle]}><VisionPhotograph source={{ uri: displayUrl }} displayAspect={displayAspect} uploaded={uploaded} fill={coverFill} focalFrame={coverFill && boardMode ? focalFrame : undefined} onLoad={handleDecoded}
             onAssetReady={() => onPhotoAssetReady?.(sceneId)}
             onError={() => { if (displayUrl !== imageUrl) setShownUrl(imageUrl ?? null); else { onPhotoAssetError?.(sceneId); setFailedUrl(displayUrl); } }}
-            accessible={false} accessibilityIgnoresInvertColors style={styles.fill} />
+            accessible={false} accessibilityIgnoresInvertColors style={styles.fill} /></Animated.View>
         ) : (
           <View style={styles.unavailable}><Text style={styles.unavailableText}>{interactive && imageFailed ? 'Image unavailable. Tap to retry.' : 'Image unavailable'}</Text></View>
         )}
         <LinearGradient pointerEvents="none" colors={['rgba(255,249,235,0.10)', 'transparent', 'rgba(14,21,28,0.08)']} style={StyleSheet.absoluteFill} />
+        {repositioning?<View pointerEvents="none" testID={`${testID}-reposition-grid`} style={StyleSheet.absoluteFill}>
+          {[1,2].map(line=><View key={`v${line}`} style={{position:'absolute',left:`${line*100/3}%`,top:0,bottom:0,width:StyleSheet.hairlineWidth,backgroundColor:'rgba(255,255,255,.75)'}}/>)}
+          {[1,2].map(line=><View key={`h${line}`} style={{position:'absolute',top:`${line*100/3}%`,left:0,right:0,height:StyleSheet.hairlineWidth,backgroundColor:'rgba(255,255,255,.75)'}}/>)}
+        </View>:null}
         {/* The torn edges of the aperture take the mount's paper colour. */}
-        {!photographic ? <VisionImageEdge hero={hero} brush={detailEdges} color={VISION_PHOTO.mount} darken={edgeDarken} /> : null}
+        {treatment === 'legacy' || treatment === 'torn' ? <VisionImageEdge hero={hero} brush={detailEdges} color={VISION_PHOTO.mount} darken={edgeDarken} /> : null}
       </Animated.View>
-      {photographic && extraScene <= 0 ? <VisionPolaroidFrame variant={frameVariant} testID={`${testID}-material-frame`} /> : null}
-      {photographic && extraScene > 0 ? <>
+      {polaroid && extraScene <= 0 ? <VisionPolaroidFrame variant={captionLayout ? 'classic' : frameVariant} testID={`${testID}-material-frame`} /> : null}
+      {pinnedPrint && extraScene > 0 ? <Animated.View pointerEvents="none" testID={testID ? `${testID}-caption-band` : undefined} style={[styles.pinnedBand, bandStyle]} /> : null}
+      {treatment === 'snap' && extraScene > 0 ? <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, backgroundColor: VISION_PHOTO.mount }, bandStyle]} /> : null}
+      {polaroid && extraScene > 0 ? <>
         <Animated.View pointerEvents="none" style={[styles.frameSlice, { top: 0 }, frameTopStyle]}>
           <Animated.Image source={frameArt} resizeMode="stretch" fadeDuration={0} style={[styles.frameSliceImage, frameTopImageStyle]} />
         </Animated.View>
@@ -508,8 +629,13 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
           <Animated.Image source={frameArt} resizeMode="stretch" fadeDuration={0} style={[styles.frameSliceImage, frameFootImageStyle]} />
         </Animated.View>
       </> : null}
-      {tapes.map((tape, index) => <PrintTape photographic={photographic} key={`${tape.photo}-${index}`} tape={tape} width={width}
+      {tapes.map((tape, index) => <PrintTape photographic={photographic} key={`${tape.photo}-${index}`} tape={tape} width={lw}
         testID={testID ? `${testID}-tape-${index}` : undefined} />)}
+      {/* The brass pin a pinned print hangs from at rest; while it arrives, the arrival pin below drops in its place. */}
+      {pinnedPrint && !(arriving || setPrint) ? <View pointerEvents="none" testID={testID ? `${testID}-pin` : undefined}
+        style={[styles.attachment, { width: PIN_SIZE, height: PIN_SIZE, top: -PIN_SIZE / 2, left: '50%', marginLeft: -PIN_SIZE / 2 }]}>
+        <Svg width={PIN_SIZE} height={PIN_SIZE}><Defs><RadialGradient id="board-pin" cx="35%" cy="30%"><Stop offset="0" stopColor="#F3DCA0" /><Stop offset=".45" stopColor={VISION_GOLD} /><Stop offset="1" stopColor="#7d5d22" /></RadialGradient></Defs><Circle cx={PIN_SIZE / 2} cy={PIN_SIZE / 2} r={PIN_SIZE / 2} fill="url(#board-pin)" /></Svg>
+      </View> : null}
       {arriving || setPrint ? <Animated.View pointerEvents="none" testID={`${testID}-arrival-pin`} style={[styles.attachment, { width: 16, height: 16, top: -8, left: '50%', marginLeft: -8 }, pinStyle]}>
         <Svg width={16} height={16}><Defs><RadialGradient id="arrival-pin" cx="35%" cy="30%"><Stop offset="0" stopColor="#F3DCA0" /><Stop offset=".45" stopColor={VISION_GOLD} /><Stop offset="1" stopColor="#7d5d22" /></RadialGradient></Defs><Circle cx={8} cy={8} r={8} fill="url(#arrival-pin)" /></Svg>
       </Animated.View> : null}
@@ -532,10 +658,35 @@ export const VisionBoardPhoto = memo(function VisionBoardPhoto({
     </Animated.View>
   ) : null;
 
+  // Torn and thin prints: the caption is a small paper label across the photograph's lower edge.
+  const labelCaption = labelPlan ? (
+    <Animated.View pointerEvents={editableCaption ? 'box-none' : 'none'} testID={`${testID}-caption-label`} style={[styles.captionLabel, labelStyle, captionStyle]}>
+      {editableCaption ? (
+        <Pressable testID={`vision-board-photo-${sceneId}-caption-edit`} accessibilityRole="button" accessibilityLabel="Edit photo caption"
+          accessibilityHint="Opens the caption for this photo" onPress={() => onCaptionEdit?.(sceneId)} hitSlop={8} disabled={repositioning} style={styles.boardCaptionPressable}>
+          <Text testID={`${testID}-caption`} allowFontScaling={false} style={[styles.boardCaption, { fontSize: labelPlan.fontSize * toScene, lineHeight: labelPlan.lineHeight * toScene }]}>{captionText}</Text>
+        </Pressable>
+      ) : (
+        <Text testID={`${testID}-caption`} allowFontScaling={false} style={[styles.boardCaption, { fontSize: labelPlan.fontSize * toScene, lineHeight: labelPlan.lineHeight * toScene }]}>{captionText}</Text>
+      )}
+    </Animated.View>
+  ) : null;
+
   const body = (
-    <Animated.View pointerEvents={exiting ? 'none' : 'auto'} style={[styles.container, containerStyle]}>
+    <Animated.View pointerEvents={exiting ? 'none' : 'auto'} style={[styles.container, containerLayoutStyle, containerStyle]}>
+      {repositioning&&displayUrl&&!imageFailed?<Animated.Image pointerEvents="none" testID={`${testID}-reposition-full-photo`} source={{uri:displayUrl}} fadeDuration={0} resizeMode="stretch" resizeMethod="resize" style={fullPhotoStyle}/>:null}
       {interactive ? <GestureDetector gesture={gesture}>{frame}</GestureDetector> : frame}
-      {boardMode ? boardCaption : interactive && onCaptionEdit ? (
+      {captionLayout && compositionWidth ? <Animated.View pointerEvents={editableCaption ? 'auto' : 'none'} testID={`${testID}-shared-caption`}
+        style={[sharedLabelStyle,{ position: 'absolute', left: captionLayout.left*compositionWidth, top: captionLayout.top*compositionWidth,
+          zIndex: 6, elevation: 6,
+          width: captionLayout.width*compositionWidth, minHeight: captionLayout.height*compositionWidth, alignItems: 'center', justifyContent: 'center',
+          paddingHorizontal: captionLayout.kind === 'label' ? 9*(displayScale ? 1/displayScale : 1) : 0 }, captionLayout.kind === 'label' && styles.captionLabel]}>
+        <Pressable disabled={!editableCaption || repositioning} accessibilityRole={editableCaption ? 'button' : undefined}
+          accessibilityLabel={editableCaption ? 'Edit photo caption' : undefined} onPress={() => onCaptionEdit?.(sceneId)} style={{ width:'100%' }}>
+          <Text allowFontScaling={false} testID={`${testID}-caption`} onTextLayout={onCaptionReady ? event => { if(event.nativeEvent.lines.length)onCaptionReady(sceneId); } : undefined} style={{ fontFamily: captionLayout.fontFamily,
+            width: '100%', fontSize: captionLayout.fontSize*compositionWidth,lineHeight:captionLayout.lineHeight*compositionWidth,letterSpacing:captionLayout.kind==='editorial'?captionLayout.fontSize*compositionWidth*.1:0,color:captionLayout.color??VISION_CAPTION_COLOR,textAlign:captionLayout.kind==='editorial'||captionLayout.align==='left'?'left':'center',includeFontPadding:false }}>{captionLayout.text}</Text>
+        </Pressable>
+      </Animated.View> : compositionWidth ? null : boardMode ? (labelled ? labelCaption : boardCaption) : interactive && onCaptionEdit ? (
         <Animated.View style={[styles.captionHitArea, captionPositionStyle, captionStyle]}>
           <Pressable testID={`vision-board-photo-${sceneId}-caption-edit`} accessibilityRole="button" accessibilityLabel="Edit photo caption"
             accessibilityHint="Opens the caption for this photo" onPress={() => onCaptionEdit(sceneId)} hitSlop={6} style={styles.captionPressable}>
@@ -558,6 +709,14 @@ const styles = StyleSheet.create({
   container: { position: 'absolute', overflow: 'visible' },
   photo: { position: 'absolute', left: 0, top: 0, borderRadius: 1, borderWidth: StyleSheet.hairlineWidth, borderColor: VISION_PHOTO.mountEdge, ...VISION_SHADOW.ambient },
   materialPhoto: { borderWidth: 0, borderRadius: 0 },
+  // A torn-edge photograph has no printed border; its soft contact shadow follows the paper rather than a box.
+  tornPhoto: { borderWidth: 0, ...VISION_SHADOW.contact },
+  // One print language for Classic: even mount border, the mount's hairline edge, and the ambient shadow.
+  pinnedPhoto: { borderWidth: 0.5, borderColor: '#CFC5B0', borderRadius: 0 },
+  // The band is the same sheet as the mount, so it carries the mount's ambient shadow (a bare band read as loose text on the board).
+  pinnedBand: { position: 'absolute', left: 0, backgroundColor: PINNED_MOUNT, borderLeftWidth: 0.5, borderRightWidth: 0.5, borderBottomWidth: 0.5, borderColor: '#CFC5B0', ...VISION_SHADOW.ambient },
+  captionLabel: { position: 'absolute', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FBF7EC', borderRadius: 2,
+    transform: [{ rotate: '-1.5deg' }], zIndex: 3, ...VISION_SHADOW.contact },
   layer: { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' },
   window: { position: 'absolute', overflow: 'hidden', backgroundColor: colors.canvas },
   fill: { width: '100%', height: '100%' },

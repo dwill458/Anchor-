@@ -79,6 +79,7 @@ type Props = {
     | 'carouselSpacing'
     | 'strengthProgress'
     | 'strengthBloom'
+    | 'isThinking'
     | 'reducedMotion'
   >;
 };

@@ -177,7 +177,35 @@ export type CourseObservation = {
 
 export type MoveStatus = 'SUGGESTED' | 'ACTIVE' | 'COMPLETED' | 'DISMISSED';
 
-export type MoveSummary = {
+/** When a Move will happen. `date` is the person's local YYYY-MM-DD, `time` their local HH:MM (24h). */
+export type MovePlan = {
+  cue: string | null;
+  date: string | null;
+  time: string | null;
+  remind: boolean;
+};
+
+/** A plan write: `null` clears the plan; omitted fields keep their current value. */
+export type MovePlanInput = {
+  cue?: string | null;
+  date?: string | null;
+  time?: string | null;
+  remind?: boolean;
+};
+
+export type MoveGuidance = {
+  isPrimary?: boolean;
+  whyItMatters?: string;
+  doneWhen?: string;
+  estimatedMinutes?: number;
+  assistMode?: 'guided_calc' | 'mini_checklist' | 'draft_builder' | 'quick_qa';
+  assistStarterPrompt?: string;
+};
+
+export type MoveSummary = MoveGuidance & {
+  savedNote?: string;
+  completed?: boolean;
+  batchId?: string | null;
   id: string;
   courseId: string;
   waypointId: string;
@@ -189,6 +217,8 @@ export type MoveSummary = {
   isCurrent: boolean;
   completedAt: string | null;
   createdAt: string;
+  /** Null when the Move has no cue, date or time. Older servers omit it. */
+  plan?: MovePlan | null;
 };
 
 export type CourseSummary = {

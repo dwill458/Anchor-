@@ -168,14 +168,19 @@ describe('toProgressInput', () => {
   const rawMetric = (baseline: number | null): WaypointSummary['metric'] => ({ label: null, baseline, target: 1000, current: 340 });
   const mview = { current: 340, target: 1000, label: null, fraction: 0.3, display: '', percentLabel: null };
 
-  it('counts ACTIVE+COMPLETED moves and uses the raw baseline', () => {
+  it('ignores optional moves even when they precede the primary', () => {
+    const optional = { ...mv('ACTIVE'), isPrimary: false };
+    const required = { ...mv('COMPLETED'), isPrimary: true };
+    expect(toProgressInput(view({ moves: [optional, required] }))).toMatchObject({movesDone:1,movesTotal:1});
+  });
+  it('counts the first legacy move and uses the raw baseline', () => {
     const i = toProgressInput(
       view({ metric: mview, moves: [mv('COMPLETED'), mv('ACTIVE'), mv('SUGGESTED'), mv('DISMISSED')] }),
       rawMetric(84)
     );
     expect(i.metric).toEqual({ baseline: 84, current: 340, target: 1000 });
     expect(i.movesDone).toBe(1);
-    expect(i.movesTotal).toBe(2);
+    expect(i.movesTotal).toBe(1);
     expect(i.completed).toBe(false);
   });
   it('falls back to baseline 0 when null or >= target; null current -> baseline', () => {
@@ -204,13 +209,13 @@ describe('chartWeatherProgress', () => {
     } as unknown as CourseDetail;
     const progress = chartWeatherProgress(course);
     expect(progress.inputs[0]).toMatchObject({
-      id: 'wp-1', completed: false, metric: { baseline: 10, current: 50, target: 110 }, movesDone: 1, movesTotal: 2,
+      id: 'wp-1', completed: false, metric: { baseline: 10, current: 50, target: 110 }, movesDone: 1, movesTotal: 1,
     });
     expect(progress.currentIndex).toBe(0);
     expect(progress.isFinished).toBe(false);
     expect(routeRevealArc({ inputs: progress.inputs, currentIndex: progress.currentIndex, isFinished: progress.isFinished,
       hw: {}, placement: waypointPlacement(1), table: buildRouteTable() }))
-      .toBeCloseTo(0.42 * waypointPlacement(1).legs[0].end, 6);
+      .toBeCloseTo(0.52 * waypointPlacement(1).legs[0].end, 6);
   });
 
   it('clears the full route only for server-confirmed completion', () => {

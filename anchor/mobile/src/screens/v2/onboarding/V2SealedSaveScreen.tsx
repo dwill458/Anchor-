@@ -1,6 +1,6 @@
-import type { TextInputInstance } from 'react-native';
+import type { ScrollViewInstance, TextInputInstance } from 'react-native';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -16,6 +16,9 @@ import {
   View,
 } from 'react-native';
 import * as AppleAuthentication from 'expo-apple-authentication';
+import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
+import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, Stop } from 'react-native-svg';
 import Animated, {
   Easing,
   FadeIn,
@@ -43,8 +46,9 @@ import { V2PaywallScreen, type V2PaywallEntitlementResult } from '@/screens/v2/p
 import { logger } from '@/utils/logger';
 import { colors, typography } from '@/theme/v2';
 import type { User } from '@/types';
-import { GoogleIcon, AppleIcon } from '@/screens/v2/auth/components/AuthSocialIcons';
+import { GoogleIcon } from '@/screens/v2/auth/components/AuthSocialIcons';
 import { OnboardingAnalytics, type AuthMode, type AuthMethod, type ValidationCode } from '@/services/v2/onboardingAnalytics';
+import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { playCreationSound } from '@/services/CreationSounds';
 
 type Mode = 'signin' | 'create';
@@ -70,7 +74,63 @@ const SERIF_ITALIC = 'EBGaramond-Italic';
 /** The coin's resting size and the seal's, so the screen can start from exactly where the seal ended. */
 const REST_COIN = 168;
 const COMPACT_COIN = 104;
+/** The confirmation is the payoff: the Anchor grows and the screen settles around it. */
+const CONFIRMED_COIN = 236;
+const CONFIRM_MS = 520;
 const INTRO_MS = 720;
+
+/** Warm the image cache for a remote Anchor image (local and data URIs are already in memory). */
+function prefetchAnchorImage(uri?: string | null) {
+  if (!uri || !/^https?:/i.test(uri)) return;
+  Image.prefetch(uri).catch(() => undefined);
+}
+
+/**
+ * Paper-and-ink ridge: three translucent washes of warm ink and a low gold sun, in place of the
+ * photographic valley, so the screen reads like the rest of onboarding.
+ */
+function InkRidgeBackdrop({ width, height }: { width: number; height: number }) {
+  return (
+    <Svg width={width} height={height} viewBox="0 0 390 260" preserveAspectRatio="xMidYMax slice" accessible={false}>
+      <Defs>
+        <SvgLinearGradient id="ridgeFar" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#8C7A62" stopOpacity="0.22" />
+          <Stop offset="1" stopColor="#8C7A62" stopOpacity="0.04" />
+        </SvgLinearGradient>
+        <SvgLinearGradient id="ridgeMid" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#5E5244" stopOpacity="0.30" />
+          <Stop offset="1" stopColor="#5E5244" stopOpacity="0.08" />
+        </SvgLinearGradient>
+        <SvgLinearGradient id="ridgeNear" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#2E2A26" stopOpacity="0.34" />
+          <Stop offset="1" stopColor="#2E2A26" stopOpacity="0.16" />
+        </SvgLinearGradient>
+      </Defs>
+      <Circle cx="276" cy="118" r="34" fill="#D9B77E" opacity={0.28} />
+      <Circle cx="276" cy="118" r="22" fill="#D9B77E" opacity={0.3} />
+      <Path
+        d="M0 150 C32 132 54 104 82 98 C104 94 118 120 140 116 C168 110 186 70 214 66 C242 62 258 104 290 112 C318 118 344 96 390 92 L390 260 L0 260 Z"
+        fill="url(#ridgeFar)"
+      />
+      <Path
+        d="M0 182 C28 170 50 146 78 140 C102 136 122 158 150 152 C182 145 204 118 232 122 C258 126 270 150 300 156 C330 162 356 146 390 140 L390 260 L0 260 Z"
+        fill="url(#ridgeMid)"
+      />
+      <Path
+        d="M0 214 C36 204 66 190 100 192 C134 194 156 212 196 208 C236 204 262 186 300 188 C334 190 360 204 390 200 L390 260 L0 260 Z"
+        fill="url(#ridgeNear)"
+      />
+      <Path
+        d="M18 196 C60 186 92 180 128 186 M226 194 C258 184 300 178 348 186"
+        stroke="#2E2A26"
+        strokeOpacity={0.22}
+        strokeWidth={1.1}
+        strokeLinecap="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}
 
 function validationMessage(email: string, password: string, mode: Mode): string | null {
   if (!email.trim()) return 'Enter your email address.';
@@ -133,13 +193,27 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  /**
+   * The account exists and the Anchor is uploading. One calm state stands in for the options until
+   * the save lands, so the screen never snaps back to its signed-in "Finish saving" variant mid-save.
+   */
+  const [savingAnchor, setSavingAnchor] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(Platform.OS === 'ios');
   const [requiresSubscription, setRequiresSubscription] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
   const passwordRef = useRef<TextInputInstance>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const retryAttemptRef = useRef(0);
   const sealedSoundPlayedRef = useRef(false);
 
+  useEffect(() => {
+    if (initialSaved) {
+      setSaved(initialSaved);
+    }
+  }, [initialSaved]);
+
+  const isInitialSignedInUser = useRef(Boolean(signedInUser)).current;
   const activeUser = signedInUser ?? authedUser;
   const hasUserEntitlement = Boolean(
     hasActiveEntitlement ||
@@ -152,13 +226,21 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     !hasUserEntitlement &&
     (activeUser.freeAnchorConsumed || (activeUser.totalAnchorsCreated ?? 0) >= 1)
   );
-  const isSubscriptionRequired = requiresSubscription || (isLockedFreeUser && !canRetryPendingSave);
+  const isSubscriptionRequired = requiresSubscription || (isInitialSignedInUser && isLockedFreeUser && !canRetryPendingSave);
 
   useEffect(() => {
     if (!anchor || sealedSoundPlayedRef.current) return;
     sealedSoundPlayedRef.current = true;
     playCreationSound('onboardingSealed');
-  }, [anchor]);
+    if (!initialSaved && !activeUser) {
+      AnalyticsService.track?.(
+        AnalyticsEvents?.ACCOUNT_SAVE_PROMPT_VIEWED ?? 'account_save_prompt_viewed',
+        {
+          entry_point: 'sealed_save_screen',
+        }
+      );
+    }
+  }, [activeUser, anchor, initialSaved]);
 
   useEffect(() => {
     let mounted = true;
@@ -183,16 +265,41 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     intro.value = withDelay(180, withTiming(1, { duration: INTRO_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) }));
   }, [initialSaved, intro, reduceMotion]);
   useEffect(() => {
-    compact.value = withTiming(emailOpen ? 1 : 0, { duration: reduceMotion ? 0 : 260, easing: Easing.out(Easing.cubic) });
-  }, [compact, emailOpen, reduceMotion]);
+    compact.value = withTiming(emailOpen && saved === null ? 1 : 0, { duration: reduceMotion ? 0 : 260, easing: Easing.out(Easing.cubic) });
+  }, [compact, emailOpen, reduceMotion, saved]);
 
+  // ---- confirmation: the coin grows and the content settles centred above the ink ridge ----
+  // The coin is always rendered at its confirmed size (crisp when it grows) and scaled down before.
+  const confirmedSize = Math.max(coinSize, Math.min(CONFIRMED_COIN, width * 0.6, height * 0.3));
+  const ridgeHeight = Math.round(height * 0.3);
+  const done = useSharedValue(saved !== null ? 1 : 0);
+  const settle = useSharedValue(0);
+  const [savedBlockHeight, setSavedBlockHeight] = useState(0);
+  useEffect(() => {
+    done.value = withTiming(saved !== null ? 1 : 0, { duration: reduceMotion || initialSaved ? 0 : CONFIRM_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) });
+  }, [done, initialSaved, reduceMotion, saved]);
+  useEffect(() => {
+    if (saved === null || savedBlockHeight <= 0) {
+      settle.value = 0;
+      return;
+    }
+    // Centre coin + copy between the status bar and the upper slopes of the ridge.
+    const regionTop = insets.top + 24;
+    const regionBottom = height - ridgeHeight * 0.62;
+    const contentHeight = confirmedSize + 26 + savedBlockHeight;
+    const target = Math.max(0, regionTop + (regionBottom - regionTop - contentHeight) / 2 - coinTop);
+    settle.value = withTiming(target, { duration: reduceMotion || initialSaved ? 0 : CONFIRM_MS, easing: Easing.bezier(0.22, 0.61, 0.36, 1) });
+  }, [coinTop, confirmedSize, height, initialSaved, insets.top, reduceMotion, ridgeHeight, saved, savedBlockHeight, settle]);
+
+  const settleStyle = useAnimatedStyle(() => ({ height: settle.value }));
   const coinWrapStyle = useAnimatedStyle(() => ({
-    height: interpolate(compact.value, [0, 1], [coinSize, compactSize]),
+    height: interpolate(done.value, [0, 1], [interpolate(compact.value, [0, 1], [coinSize, compactSize]), confirmedSize]),
   }));
   const coinStyle = useAnimatedStyle(() => {
-    const restScale = interpolate(compact.value, [0, 1], [1, compactSize / coinSize]);
-    const fromScale = sealSize / coinSize;
-    const scale = interpolate(intro.value, [0, 1], [fromScale, restScale]);
+    const base = coinSize / confirmedSize;
+    const restScale = interpolate(compact.value, [0, 1], [base, (compactSize / coinSize) * base]);
+    const fromScale = sealSize / confirmedSize;
+    const scale = interpolate(done.value, [0, 1], [interpolate(intro.value, [0, 1], [fromScale, restScale]), 1]);
     // The coin is laid out at its resting centre; start from the seal's centre.
     const restCenterY = coinTop + interpolate(compact.value, [0, 1], [coinSize, compactSize]) / 2;
     const dy = interpolate(intro.value, [0, 1], [sealCenterY - restCenterY, 0]);
@@ -208,6 +315,9 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
       try {
         OnboardingAnalytics.auth.started('onboarding_save', method, mode as AuthMode);
         result = await run();
+        // Enter the saving state before the user lands, so the signed-in options never flash.
+        Keyboard.dismiss();
+        setSavingAnchor(true);
         setAuthedUser(result.user);
         OnboardingAnalytics.auth.succeeded('onboarding_save', method, mode as AuthMode, result.user.hasCompletedOnboarding === true);
       } catch (cause) {
@@ -225,7 +335,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
           preserveCompletedOnboarding: result.user.hasCompletedOnboarding === true,
         });
         await onAccountReady(result.user);
-        Keyboard.dismiss();
+        prefetchAnchorImage(useAnchorStore.getState().anchors.find((item) => item.id === pendingTempId)?.enhancedImageUrl);
         setSaved('account');
       } catch (cause) {
         const isFreeLocked =
@@ -245,6 +355,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         if (message) setError(message);
       }
     } finally {
+      setSavingAnchor(false);
       setLoading(false);
     }
   };
@@ -275,6 +386,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     setLoading(true);
     try {
       await onAccountReady(userToSave);
+      prefetchAnchorImage(useAnchorStore.getState().anchors.find((item) => item.id === pendingTempId)?.enhancedImageUrl);
       setSaved('account');
     } catch (cause) {
       const isFreeLocked =
@@ -344,41 +456,99 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
     }
   };
 
+  const scrollToEmailPanel = useCallback(() => {
+    if (!emailOpen) return;
+    scrollViewRef.current?.scrollToEnd({ animated: !reduceMotion });
+  }, [emailOpen, reduceMotion]);
+
+  useEffect(() => {
+    const handleShow = (event?: { endCoordinates?: { height?: number } }) => {
+      const h = event?.endCoordinates?.height ?? 0;
+      setKeyboardHeight(h);
+      scrollToEmailPanel();
+    };
+    const handleHide = () => {
+      setKeyboardHeight(0);
+    };
+
+    const showSub = Keyboard.addListener('keyboardDidShow', handleShow);
+    const willShowSub = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillShow', handleShow) : null;
+    const hideSub = Keyboard.addListener('keyboardDidHide', handleHide);
+    const willHideSub = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillHide', handleHide) : null;
+
+    return () => {
+      showSub.remove();
+      willShowSub?.remove();
+      hideSub.remove();
+      willHideSub?.remove();
+    };
+  }, [scrollToEmailPanel]);
+
+  useEffect(() => {
+    if (keyboardHeight > 0 && emailOpen) {
+      const timer = setTimeout(() => {
+        scrollViewRef.current?.scrollToEnd({ animated: !reduceMotion });
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [keyboardHeight, emailOpen, reduceMotion]);
+
   const toggleEmail = (open: boolean, nextMode?: Mode) => {
     setError(null);
+    if (!open) {
+      Keyboard.dismiss();
+    }
     if (nextMode) setMode(nextMode);
     if (open && !emailOpen) OnboardingAnalytics.auth.emailFormOpened('onboarding_save', (nextMode ?? mode) as AuthMode);
     setEmailOpen(open);
+    if (open) {
+      setTimeout(() => {
+        scrollViewRef.current?.scrollToEnd({ animated: !reduceMotion });
+      }, 100);
+    }
   };
 
   const enter = (delay: number) => (reduceMotion ? undefined : FadeInDown.delay(delay).duration(320));
   const intention = anchor?.intentionText?.trim();
   const confirmed = saved !== null;
+  const showSaving = savingAnchor && !confirmed;
+
+  // Home shows this exact image on its first frame: warm the cache as soon as it is final.
+  useEffect(() => {
+    if (confirmed) prefetchAnchorImage(anchor?.enhancedImageUrl);
+  }, [anchor?.enhancedImageUrl, confirmed]);
 
   return (
     <View style={styles.root} testID="v2-sealed-save">
+      <StatusBar style="dark" />
       <View style={styles.landscape} pointerEvents="none">
-        <Image
-          source={require('@/assets/images/auth-landscape-valley.png')}
-          resizeMode="cover"
-          style={{ width: '100%', height: Math.round(height * 0.3) }}
-          accessible={false}
-        />
+        <InkRidgeBackdrop width={width} height={Math.round(height * 0.3)} />
       </View>
+      {!confirmed ? (
+        <LinearGradient
+          colors={['rgba(244, 241, 233, 0)', 'rgba(244, 241, 233, 0.62)', 'rgba(244, 241, 233, 0.92)', colors.canvas]}
+          locations={[0, 0.34, 0.72, 1]}
+          style={[styles.landscapeScrim, { height: Math.round(height * 0.48) }]}
+          pointerEvents="none"
+        />
+      ) : null}
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingTop: coinTop, paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
+        ref={scrollViewRef}
+        style={styles.flex}
+        contentContainerStyle={[styles.content, { paddingTop: coinTop, paddingBottom: Math.max(insets.bottom, 16) + 24 + keyboardHeight }]}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         showsVerticalScrollIndicator={false}
         bounces={false}
       >
-        <Animated.View style={[styles.coinWrap, { width: coinSize }, coinWrapStyle]}>
-          <Animated.View style={[{ width: coinSize, height: coinSize, alignSelf: 'center' }, coinStyle]}>
+        <Animated.View style={settleStyle} />
+        <Animated.View style={[styles.coinWrap, { width: confirmedSize }, coinWrapStyle]}>
+          <Animated.View style={[{ width: confirmedSize, height: confirmedSize, alignSelf: 'center' }, coinStyle]}>
             {anchor ? (
               <CircularAnchorRenderer
                 {...anchorRenderProps(anchor)}
-                size={coinSize}
+                size={confirmedSize}
                 appearance="paper"
                 accessibilityLabel="Your sealed Anchor"
                 testID="v2-sealed-save-coin"
@@ -393,12 +563,20 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         </Animated.View>
 
         {confirmed ? (
-          <Animated.View key="saved" entering={reduceMotion ? undefined : FadeIn.duration(280)} exiting={FadeOut.duration(120)} style={styles.block}>
-            <Text style={styles.title} accessibilityRole="header">PROGRESS SAVED</Text>
-            <Text style={styles.body}>
+          <Animated.View
+            key="saved"
+            entering={reduceMotion ? undefined : FadeIn.duration(280)}
+            exiting={FadeOut.duration(120)}
+            style={[styles.block, styles.savedBlock]}
+            onLayout={(event) => setSavedBlockHeight(event.nativeEvent.layout.height)}
+          >
+            <Text style={styles.title} accessibilityRole="header">
+              {saved === 'account' ? 'Anchor saved.' : 'Your Anchor is ready.'}
+            </Text>
+            <Text style={[styles.body, styles.savedBody]}>
               {saved === 'account'
-                ? 'Your Anchor is saved to your account\nand ready whenever you are.'
-                : 'Your Anchor is saved on this device\nand ready whenever you are.'}
+                ? 'Backed up to your account and ready whenever you are.'
+                : 'Saved locally on this device. You can back it up anytime in Settings.'}
             </Text>
             <Pressable
               testID="v2-sealed-save-home"
@@ -411,11 +589,27 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
               <ArrowRight size={18} color="#FBF9F4" strokeWidth={2} />
             </Pressable>
           </Animated.View>
+        ) : showSaving ? (
+          <Animated.View
+            key="saving"
+            entering={reduceMotion ? undefined : FadeIn.duration(200)}
+            exiting={FadeOut.duration(120)}
+            style={[styles.block, styles.centered]}
+            testID="v2-sealed-save-saving"
+            accessibilityLiveRegion="polite"
+          >
+            <Text style={styles.title} accessibilityRole="header">Saving your Anchor…</Text>
+            {intention ? (
+              <Text style={styles.intention} numberOfLines={2}>{'“'}{intention}{'”'}</Text>
+            ) : null}
+            <View style={styles.rule} />
+            <ActivityIndicator color={GOLD} accessibilityLabel="Saving your Anchor" />
+          </Animated.View>
         ) : (
           <Animated.View key="options" exiting={FadeOut.duration(120)} style={styles.block}>
             <Animated.View entering={enter(300)} style={styles.centered}>
               <Text style={[styles.title, emailOpen && styles.titleCompact]} accessibilityRole="header">
-                YOUR ANCHOR{'\n'}IS SEALED
+                Your Anchor is sealed.
               </Text>
               {intention ? (
                 <Text style={styles.intention} numberOfLines={2}>{'“'}{intention}{'”'}</Text>
@@ -425,12 +619,12 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
 
             <Animated.View entering={enter(420)} style={styles.centered}>
               <Text style={styles.heading}>
-                {isSubscriptionRequired ? 'Anchor Pro required' : 'Save your progress'}
+                {isSubscriptionRequired ? 'Anchor Pro required' : 'Back up your Anchor'}
               </Text>
               <Text style={styles.body}>
                 {isSubscriptionRequired
                   ? 'This account already used its free Anchor.\nSubscribe to Pro to save this Anchor,\nor discard it to continue.'
-                  : 'Create a free account to keep your\nAnchor, practice history, and progress\nwith you.'}
+                  : 'Create a free account to sync your Anchor and practice history across devices.'}
               </Text>
             </Animated.View>
 
@@ -503,17 +697,16 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                   <Text style={styles.lightText}>Continue with Google</Text>
                 </Pressable>
                 {appleAvailable ? (
-                  <Pressable
+                  <AppleAuthentication.AppleAuthenticationButton
                     testID="v2-sealed-save-apple"
-                    accessibilityRole="button"
                     accessibilityLabel="Continue with Apple"
-                    disabled={loading}
+                    buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+                    buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.BLACK}
+                    cornerRadius={14}
+                    pointerEvents={loading ? 'none' : 'auto'}
                     onPress={() => social('apple')}
-                    style={({ pressed }) => [styles.button, styles.dark, pressed && styles.pressed]}
-                  >
-                    <AppleIcon size={20} color="#FFFFFF" />
-                    <Text style={styles.darkText}>Continue with Apple</Text>
-                  </Pressable>
+                    style={styles.appleButton}
+                  />
                 ) : null}
 
                 <View style={styles.or}>
@@ -540,6 +733,10 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                       accessibilityLabel="Email"
                       value={email}
                       onChangeText={(value) => { setEmail(value); setError(null); }}
+                      onFocus={() => {
+                        scrollToEmailPanel();
+                        setTimeout(scrollToEmailPanel, 100);
+                      }}
                       placeholder="you@example.com"
                       placeholderTextColor="#9A958C"
                       keyboardType="email-address"
@@ -558,6 +755,10 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                         accessibilityLabel="Password"
                         value={password}
                         onChangeText={(value) => { setPassword(value); setError(null); }}
+                        onFocus={() => {
+                          scrollToEmailPanel();
+                          setTimeout(scrollToEmailPanel, 100);
+                        }}
                         placeholder={mode === 'create' ? 'Create a password' : 'Your password'}
                         placeholderTextColor="#9A958C"
                         secureTextEntry={!passwordVisible}
@@ -577,6 +778,11 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                         {passwordVisible ? <EyeOff size={19} color="#6C6861" strokeWidth={1.6} /> : <Eye size={19} color="#6C6861" strokeWidth={1.6} />}
                       </Pressable>
                     </View>
+                    {mode === 'create' ? (
+                      <Text testID="v2-sealed-save-password-hint" style={styles.hint}>
+                        At least 8 characters.
+                      </Text>
+                    ) : null}
                     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
                     <Pressable
                       testID="v2-sealed-save-submit"
@@ -608,13 +814,13 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
                 <Pressable
                   testID="v2-sealed-save-skip"
                   accessibilityRole="button"
-                  accessibilityLabel="Continue without an account"
+                  accessibilityLabel="Continue on this device only"
                   disabled={loading}
                   onPress={keepOnDevice}
                   hitSlop={8}
                   style={styles.quiet}
                 >
-                  <Text style={styles.quietText}>Continue without an account</Text>
+                  <Text style={styles.quietText}>Continue on this device only</Text>
                 </Pressable>
 
                 <Pressable
@@ -644,7 +850,7 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
         )}
       </ScrollView>
 
-      {!confirmed ? (
+      {!confirmed && !showSaving ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Go back"
@@ -671,8 +877,10 @@ export function V2SealedSaveScreen({ onAccountReady, onContinueWithout, onContin
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
+  flex: { flex: 1 },
   paywallContainer: { zIndex: 100, backgroundColor: colors.canvas },
-  landscape: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0.85 },
+  landscape: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  landscapeScrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   content: { flexGrow: 1, paddingHorizontal: 24, alignItems: 'stretch' },
   coinWrap: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', zIndex: 2 },
   badge: {
@@ -689,6 +897,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   block: { marginTop: 18 },
+  savedBlock: { marginTop: 26 },
+  savedBody: { marginTop: 8 },
   centered: { alignItems: 'center' },
   title: {
     fontFamily: SERIF,
@@ -701,12 +911,12 @@ const styles = StyleSheet.create({
   titleCompact: { fontSize: 26, lineHeight: 30 },
   intention: {
     fontFamily: SERIF_ITALIC,
-    fontSize: 19,
-    lineHeight: 25,
+    fontSize: 17,
+    lineHeight: 23,
     color: '#34312D',
     textAlign: 'center',
     marginTop: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 0,
   },
   rule: { width: 26, height: 1, backgroundColor: GOLD, marginTop: 14, marginBottom: 16 },
   heading: { fontFamily: SERIF, fontSize: 23, lineHeight: 28, color: '#171717', textAlign: 'center', marginBottom: 8 },
@@ -718,6 +928,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   stack: { marginTop: 22, gap: 12 },
+  appleButton: { height: 52, width: '100%' },
   button: {
     height: 52,
     borderRadius: 14,
@@ -746,6 +957,7 @@ const styles = StyleSheet.create({
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 40 },
   panelTitle: { fontFamily: typography.utilitySemibold.fontFamily, fontSize: 15.5, color: INK },
   chevronOpen: { position: 'absolute', right: 2 },
+  hint: { fontFamily: typography.utility.fontFamily, fontSize: 12.5, lineHeight: 17, color: '#6C6861', marginTop: 6, marginLeft: 2 },
   label: { fontFamily: typography.utilityMedium.fontFamily, fontSize: 13.5, color: '#171717', marginTop: 10, marginBottom: 6 },
   input: {
     height: 48,
@@ -781,10 +993,10 @@ const styles = StyleSheet.create({
   homeButton: { marginTop: 26, justifyContent: 'center', paddingHorizontal: 20 },
   error: { fontFamily: typography.utility.fontFamily, fontSize: 13, lineHeight: 18, color: colors.semantic.error, textAlign: 'center', marginTop: 10 },
   quiet: { alignItems: 'center', paddingVertical: 8 },
-  quietText: { fontFamily: typography.utility.fontFamily, fontSize: 15, color: '#3F3B35' },
-  signIn: { fontFamily: typography.utility.fontFamily, fontSize: 13.5, color: '#6C6861' },
-  signInLink: { fontFamily: typography.utilitySemibold.fontFamily, color: INK, textDecorationLine: 'underline' },
-  legal: { fontFamily: typography.caption.fontFamily, fontSize: 11.5, lineHeight: 17, color: '#7A756D', textAlign: 'center', marginTop: 2 },
-  legalLink: { color: '#3F3B35', textDecorationLine: 'underline' },
+  quietText: { fontFamily: typography.utility.fontFamily, fontSize: 15, color: '#525A68' },
+  signIn: { fontFamily: typography.utility.fontFamily, fontSize: 13.5, color: '#525A68' },
+  signInLink: { fontFamily: typography.utilitySemibold.fontFamily, color: '#141923', textDecorationLine: 'underline' },
+  legal: { fontFamily: typography.caption.fontFamily, fontSize: 12, lineHeight: 18, color: '#525A68', textAlign: 'center', marginTop: 4 },
+  legalLink: { color: '#141923', textDecorationLine: 'underline' },
   back: { position: 'absolute', left: 14, width: 44, height: 44, justifyContent: 'center', alignItems: 'flex-start', paddingLeft: 4 },
 });

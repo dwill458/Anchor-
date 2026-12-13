@@ -4,6 +4,8 @@ import { AnalyticsService } from '../AnalyticsService';
 import { useAuthStore } from '@/stores/authStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useMilestoneCelebrationStore } from '@/stores/v2/milestoneCelebrationStore';
+import { useAnchorStore } from '@/stores/anchorStore';
+import type { Anchor } from '@/types';
 
 const input = (accountId: string, sessionId = 'stable-session') => ({
   sessionId,
@@ -26,6 +28,18 @@ describe('PracticeCompletionService', () => {
     jest.restoreAllMocks();
     useSessionStore.getState().reset();
     useAuthStore.setState({ user: { id: 'account-completion-test' } as any });
+  });
+
+  it.each([200, undefined])('records guided Visualize playback duration %s while retaining its nominal selection', async actualDurationSeconds => {
+    jest.spyOn(PracticeCompletionService, 'flush').mockResolvedValue(undefined);
+    const record = await PracticeCompletionService.commitVisualizeCompletion({
+      id: `visualize-duration-${actualDurationSeconds ?? 'legacy'}`, accountId: 'account-completion-test',
+      anchor: { id: 'audio-duration-anchor', localId: 'audio-duration-anchor', intentionText: 'Audio verification.', category: 'desire' } as Anchor,
+      durationSeconds: 180, actualDurationSeconds, startedAt: '2026-10-25T10:00:00.000Z', completedAt: '2026-10-25T10:03:20.000Z',
+      guidanceVoice: 'male', backgroundAudio: 'ambient', sceneSnapshot: 'Audio verification.',
+    });
+    expect(record.plannedDurationSeconds).toBe(180);
+    expect(record.completedDurationSeconds).toBe(actualDurationSeconds ?? 180);
   });
 
   it('records and queues one durable event for repeated completion callbacks', async () => {
@@ -114,5 +128,111 @@ describe('PracticeCompletionService', () => {
       PracticeCompletionService.completePracticeSession(earlyInput),
     ).rejects.toThrow('ended early');
     expect(useSessionStore.getState().practiceHistory).toEqual([]);
+  });
+
+  it('awards Thread Strength on multiple sessions on the same anchor up to the 10-minute cap', async () => {
+    useAuthStore.setState({ user: { id: 'account-ts-repeat' } as any });
+    useAnchorStore.getState().bindAccount('account-ts-repeat');
+    useAnchorStore.getState().addAnchor({
+      id: 'anchor-ts-1',
+      localId: 'anchor-ts-1',
+      userId: 'account-ts-repeat',
+      threadStrength: 0,
+      category: 'focus',
+      intentionText: 'Test anchor',
+    } as any);
+
+    // First practice starts at 33% and consumes its ten seconds of daily duration credit.
+    const s1 = await PracticeCompletionService.completePracticeSession({
+      sessionId: 'sess-1',
+      accountId: 'account-ts-repeat',
+      anchorId: 'anchor-ts-1',
+      mode: 'focus',
+      plannedDurationSeconds: 10,
+      actualDurationSeconds: 10,
+      startedAt: '2026-07-21T10:00:00.000Z',
+      completedAt: '2026-07-21T10:00:10.000Z',
+      source: 'practice_screen',
+      guidanceVoice: 'none',
+      backgroundAudio: 'off',
+    }, { flushImmediately: false });
+
+    expect(s1.record.threadStrengthBefore).toBe(0);
+    expect(s1.record.threadStrengthDelta).toBe(33);
+    expect(s1.record.threadStrengthAfter).toBe(33);
+    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(33);
+
+    // Repeat practice today earns duration credit only.
+    const s2 = await PracticeCompletionService.completePracticeSession({
+      sessionId: 'sess-2',
+      accountId: 'account-ts-repeat',
+      anchorId: 'anchor-ts-1',
+      mode: 'focus',
+      plannedDurationSeconds: 10,
+      actualDurationSeconds: 10,
+      startedAt: '2026-07-21T11:00:00.000Z',
+      completedAt: '2026-07-21T11:00:10.000Z',
+      source: 'practice_screen',
+      guidanceVoice: 'none',
+      backgroundAudio: 'off',
+    }, { flushImmediately: false });
+
+    expect(s2.record.threadStrengthBefore).toBe(33);
+    expect(s2.record.threadStrengthDelta).toBe(0.225);
+    expect(s2.record.threadStrengthAfter).toBe(33.225);
+    expect(useAnchorStore.getState().anchors[0].threadStrength).toBe(33.225);
+
+    // Both minutes of this repeat practice are still eligible.
+    const s3 = await PracticeCompletionService.completePracticeSession({
+      sessionId: 'sess-3',
+      accountId: 'account-ts-repeat',
+      anchorId: 'anchor-ts-1',
+      mode: 'focus',
+      plannedDurationSeconds: 120,
+      actualDurationSeconds: 120,
+      startedAt: '2026-07-21T12:00:00.000Z',
+      completedAt: '2026-07-21T12:02:00.000Z',
+      source: 'practice_screen',
+      guidanceVoice: 'none',
+      backgroundAudio: 'off',
+    }, { flushImmediately: false });
+
+    expect(s3.record.threadStrengthDelta).toBe(2.7);
+    expect(s3.record.threadStrengthAfter).toBe(35.925);
+
+    // Session 4: 500s session (already used 10 + 10 + 120 = 140s; 140 + 500 = 640s, capped at 600s, so 460s credited)
+    const s4 = await PracticeCompletionService.completePracticeSession({
+      sessionId: 'sess-4',
+      accountId: 'account-ts-repeat',
+      anchorId: 'anchor-ts-1',
+      mode: 'focus',
+      plannedDurationSeconds: 500,
+      actualDurationSeconds: 500,
+      startedAt: '2026-07-21T13:00:00.000Z',
+      completedAt: '2026-07-21T13:08:20.000Z',
+      source: 'practice_screen',
+      guidanceVoice: 'none',
+      backgroundAudio: 'off',
+    }, { flushImmediately: false });
+
+    expect(s4.record.threadStrengthDelta).toBe(10.35);
+
+    // Session 5: 60s session after 600s cap reached -> delta should be 0
+    const s5 = await PracticeCompletionService.completePracticeSession({
+      sessionId: 'sess-5',
+      accountId: 'account-ts-repeat',
+      anchorId: 'anchor-ts-1',
+      mode: 'focus',
+      plannedDurationSeconds: 60,
+      actualDurationSeconds: 60,
+      startedAt: '2026-07-21T14:00:00.000Z',
+      completedAt: '2026-07-21T14:01:00.000Z',
+      source: 'practice_screen',
+      guidanceVoice: 'none',
+      backgroundAudio: 'off',
+    }, { flushImmediately: false });
+
+    expect(s5.record.threadStrengthDelta).toBe(0);
+    expect(s5.record.threadStrengthAfter).toBe(s4.record.threadStrengthAfter);
   });
 });

@@ -67,7 +67,10 @@ beforeAll(async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
 });
 
-/** Four waypoints, the first `reached` of them reached (the next one current). */
+/**
+ * Four waypoints, the first `reached` of them reached (the next one current). The current one is ready to reach
+ * (its measure is at target): the sheet offers the reach action only on a ready waypoint.
+ */
 function fourWaypoints(reached: number): CourseDetail {
   const base = course();
   const ids = ['w1', 'w2', 'w3', 'w4'];
@@ -85,6 +88,7 @@ function fourWaypoints(reached: number): CourseDetail {
         title: `Waypoint ${i + 1} title`,
         state: i < reached ? 'REACHED' : i === reached ? 'CURRENT' : 'UPCOMING',
         reachedAt: i < reached ? '2026-09-22T00:00:00Z' : null,
+        ...(i === reached ? { kind: 'METRIC' as const, metric: { label: 'steps', baseline: 0, target: 1, current: 1 } } : {}),
       }),
     ),
     moves: [],
@@ -184,9 +188,8 @@ async function openChart(props: HarnessProps) {
   return screen;
 }
 
-async function reachFromMenu(screen: ReturnType<typeof render>) {
-  fireEvent.press(screen.getByTestId('chart-menu-button'));
-  fireEvent.press(screen.getByTestId('chart-mark-waypoint'));
+async function reachFromSheet(screen: ReturnType<typeof render>) {
+  fireEvent.press(screen.queryByTestId('chart-advance-waypoint-cta') ?? screen.getByTestId('chart-all-done-reach'));
   await act(async () => { fireEvent.press(screen.getByTestId('chart-reach-yes')); });
 }
 
@@ -198,7 +201,7 @@ describe('Summit (S1)', () => {
     const unsubscribe = useCelebrationStore.subscribe((state) => { if (state.active && ids[ids.length - 1] !== state.active.id) ids.push(state.active.id); });
     const screen = await openChart({ initial: fourWaypoints(3), next: finished() });
     expect(screen.queryByLabelText('Skip')).toBeNull();
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     expect(active()).toEqual({ id: SUMMIT_ID, level: 4, skippable: true });
     expect(CHART_MAP_TIMING.summit.settleAt).toBe(7600);
     const skip = screen.getByLabelText('Skip');
@@ -219,7 +222,7 @@ describe('Summit (S1)', () => {
 
   it('plays exactly one Heavy haptic and the authored summit thud and chord at the flag; the stillness is silent; no Medium', async () => {
     const screen = await openChart({ initial: fourWaypoints(3), next: finished() });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     await wait(900);
     // The pen draws the final leg first; there is no haptic and no thud yet.
     expect(soundKeys()).toContain('chart-ink');
@@ -253,7 +256,7 @@ describe('Summit (S1)', () => {
   it('Skip lands settled: flag planted, panel shown, and the Heavy haptic and summit cues play once if they had not', async () => {
     const onWaypointReached = jest.fn();
     const screen = await openChart({ initial: fourWaypoints(3), next: finished(), onWaypointReached });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     await wait(300);
     expect(impact).not.toHaveBeenCalled();
     act(() => { fireEvent.press(screen.getByLabelText('Skip')); });
@@ -276,7 +279,7 @@ describe('Summit (S1)', () => {
 
   it('Skip after the flag has planted does not play the haptic or chord again', async () => {
     const screen = await openChart({ initial: fourWaypoints(3), next: finished() });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     await wait(2500);
     expect(impact).toHaveBeenCalledTimes(1);
     act(() => { fireEvent.press(screen.getByLabelText('Skip')); });
@@ -287,15 +290,13 @@ describe('Summit (S1)', () => {
     screen.unmount();
   }, 30000);
 
-  it('two entry points and a replayed report cannot double fire: one request, one summit, one Heavy haptic', async () => {
+  it('a double-tapped confirm and a replayed report cannot double fire: one request, one summit, one Heavy haptic', async () => {
     const onWaypointReached = jest.fn();
     const screen = await openChart({ initial: fourWaypoints(3), next: finished(), onWaypointReached });
-    fireEvent.press(screen.getByTestId('chart-menu-button'));
-    fireEvent.press(screen.getByTestId('chart-mark-waypoint'));
-    fireEvent.press(screen.getByTestId('chart-sheet-grabber'));
-    fireEvent.press(screen.getByTestId('chart-mark-waypoint-cta'));
-    const yes = screen.getAllByTestId('chart-reach-yes');
-    expect(yes.length).toBeGreaterThanOrEqual(2);
+    fireEvent.press(screen.queryByTestId('chart-advance-waypoint-cta') ?? screen.getByTestId('chart-all-done-reach'));
+    const confirm = screen.getByTestId('chart-reach-yes');
+    // The same Yes answered twice in one tick, as a fast double tap would.
+    const yes = [confirm, confirm];
     const summit = jest.spyOn(sequences, 'summitSequence');
     await act(async () => { yes.forEach((button) => fireEvent.press(button)); });
     expect(lastActions!.reachWaypoint).toHaveBeenCalledTimes(1);
@@ -322,7 +323,7 @@ describe('Summit (S1)', () => {
     const onOpenLog = jest.fn();
     const onRelease = jest.fn();
     const screen = await openChart({ initial: fourWaypoints(3), next: finished(), onOpenLog, onRelease });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     act(() => { fireEvent.press(screen.getByLabelText('Skip')); });
     await waitFor(() => expect(screen.getByTestId('chart-summit-panel')).toBeTruthy());
     expect(screen.getByText(CHART_COPY.reached.destinationHeadline)).toBeTruthy();
@@ -340,7 +341,7 @@ describe('Summit (S1)', () => {
     const screen = await openChart({ initial: fourWaypoints(3), next: finished(), reducedMotion: true });
     impact.mockClear();
     mockSoundPlay.mockClear();
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     await wait(25); // The reduced-motion flag beat still schedules the chord 20ms later.
     expect(impact).toHaveBeenCalledTimes(1);
     expect(impact).toHaveBeenCalledWith(HEAVY);
@@ -359,7 +360,7 @@ describe('Summit (S1)', () => {
   it('a higher or equal scene ahead of it: it waits, then plays when promoted and is never lost', async () => {
     const screen = await openChart({ initial: fourWaypoints(3), next: finished() });
     useCelebrationStore.getState().request(4, 'other-summit', { durationMs: 7600 });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     expect(active()?.id).toBe('other-summit');
     expect(useCelebrationStore.getState().queueLength).toBe(1);
     await wait(1500);
@@ -375,7 +376,7 @@ describe('Summit (S1)', () => {
 
   it('leaving the Chart mid-scene releases the coordinator', async () => {
     const screen = await openChart({ initial: fourWaypoints(3), next: finished() });
-    await reachFromMenu(screen);
+    await reachFromSheet(screen);
     expect(active()?.id).toBe(SUMMIT_ID);
     screen.unmount();
     expect(active()).toBeNull();

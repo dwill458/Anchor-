@@ -17,6 +17,8 @@ interface AllStylesSheetProps {
   open: boolean;
   selectedId: string;
   strokes: Pt[][];
+  /** Static preview art only (style chosen before the mark is revealed). */
+  showGlyph?: boolean;
   onPick: (style: RefineStyleOption) => void;
   onClose: () => void;
   reduceMotion?: boolean;
@@ -26,7 +28,7 @@ interface AllStylesSheetProps {
  * Every shipped style (all 20, including the ones kept out of the three-chip rotation), in a
  * cream bottom sheet. Tapping a style selects it and closes the sheet; tapping outside closes it.
  */
-export function AllStylesSheet({ open, selectedId, strokes, onPick, onClose, reduceMotion = false }: AllStylesSheetProps) {
+export function AllStylesSheet({ open, selectedId, strokes, showGlyph = true, onPick, onClose, reduceMotion = false }: AllStylesSheetProps) {
   const progress = useSharedValue(0);
 
   useEffect(() => {
@@ -80,6 +82,7 @@ export function AllStylesSheet({ open, selectedId, strokes, onPick, onClose, red
                 selected={item.id === selectedId}
                 onPress={onPick}
                 strokes={strokes}
+                showGlyph={showGlyph}
                 width={TILE.width - 6}
                 height={TILE.height - 6}
               />

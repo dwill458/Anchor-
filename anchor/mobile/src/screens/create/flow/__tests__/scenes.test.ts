@@ -4,7 +4,8 @@ import { INK_BOUNDARY } from '../creationFlowConfig';
 import { H, HERO, fieldLineText } from '../geometry';
 import { buildSceneContext, type BuiltFlow } from '../sceneContext';
 import { drawFrameContent } from '../scenes/drawFrame';
-import { FORM_REVEAL_SECONDS, drawForm } from '../scenes/FormScene';
+import { FORM_HIGHLIGHT, FORM_REVEAL_SECONDS, drawForm } from '../scenes/FormScene';
+import { DISTILL, STYLE_BAND_Y, distillBoundary } from '../scenes/distillTiming';
 import { drawMap } from '../scenes/MapScene';
 import { STYLE_STROKES, strokeTreatmentFor } from '../scenes/styleStrokes';
 import {
@@ -234,63 +235,28 @@ describe('Forget', () => {
 describe('Form (D5)', () => {
   const colorsDrawn = (p: RecordingPainter) => new Set(p.of('polyline').map((o) => o.stroke.color));
 
-  it('names the draw before styling, then sets expectations for a longer style during the actual wait', () => {
-    const { context } = build(TEXT, 'desire');
-    const early = new RecordingPainter();
-    drawForm(early, CREAM_PALETTE, context, { tf: 0.6, progress: 0, slow: false, fade: 1, styleId: 'porcelain', styleName: 'Porcelain', longerWait: true });
-    expect(early.visibleText()).toContain('Drawing your line…');
-    const styled = new RecordingPainter();
-    drawForm(styled, CREAM_PALETTE, context, { tf: 2, progress: 0.5, slow: false, fade: 1, styleId: 'porcelain', styleName: 'Porcelain', longerWait: true });
-    expect(styled.visibleText()).toContain('Applying your style…');
-    const waiting = new RecordingPainter();
-    drawForm(waiting, CREAM_PALETTE, context, { tf: 5, progress: 0.8, slow: false, fade: 1, styleId: 'porcelain', styleName: 'Porcelain', longerWait: true });
-    expect(waiting.visibleText()).toContain('Forging your Anchor — this one takes a moment.');
-    expect(waiting.visibleText()).toContain('Applying your style…');
-  });
-
-  it('sets Alloy expectations from the apply stage even when recommended', () => {
+  it('preserves the line-tracing animation on canvas while React renders the 3-step progress tracker', () => {
     const { context } = build(TEXT, 'desire');
     const p = new RecordingPainter();
-    drawForm(p, CREAM_PALETTE, context, { tf: 1.2, progress: 0.1, slow: false, fade: 1, styleId: 'alloy', styleName: 'Alloy', longerWait: false });
-    expect(p.visibleText()).toContain('Applying your style…');
-    expect(p.visibleText()).toContain('Forging your Anchor — this one takes a moment.');
+    drawForm(p, CREAM_PALETTE, context, { tf: 2, progress: 0.5, slow: false, fade: 1, styleId: 'porcelain', styleName: 'Porcelain', longerWait: true });
+    expect(p.of('polyline').length).toBeGreaterThan(0);
+    expect(p.visibleText()).toEqual([]);
   });
 
-  it('gives the bottom stage text contrast and gentle motion, respecting Reduce Motion', () => {
-    const { context } = build(TEXT, 'desire');
-    const caption = (tf: number, reduceMotion: boolean) => {
-      const p = new RecordingPainter();
-      drawForm(p, CREAM_PALETTE, { ...context, reduceMotion }, { tf, progress: 0.5, slow: false, fade: 1, styleId: 'alloy' });
-      return p.of('text').find((op) => op.value === 'Applying your style…')!;
-    };
-    const first = caption(4, false);
-    expect(caption(4.7, false).y).not.toBe(first.y);
-    expect(caption(4.7, true)).toEqual(caption(4, true));
-  });
-
-  it('never morphs the geometry: no smoothing, no construction circle, caption says styling', () => {
+  it('never morphs the geometry: no smoothing, no construction circle', () => {
     const { context } = build(TEXT, 'desire');
     const p = new RecordingPainter();
     drawForm(p, CREAM_PALETTE, context, { tf: 3, progress: 0.4, slow: false, fade: 1, styleId: 'woven' });
 
     expect(p.of('smoothStroke')).toHaveLength(0);
     expect(p.of('arc')).toHaveLength(0);
-    expect(p.visibleText()).toContain('Applying your style…');
-    expect(p.visibleText()).not.toContain('Refining the form…');
   });
 
-  it('draws no progress bar: the wait is the reveal', () => {
+  it('draws no canvas progress bar: progress tracker lives in React overlay', () => {
     const { context } = build(TEXT, 'desire');
     const p = new RecordingPainter();
     drawForm(p, CREAM_PALETTE, context, { tf: 2, progress: 0.5, slow: false, fade: 1, styleId: 'woven' });
     expect(p.of('fillRect').filter((o) => o.y === 790)).toHaveLength(0);
-  });
-
-  it('switches the caption after a long wait', () => {
-    const { context } = build(TEXT, 'desire');
-    const p = new RecordingPainter();
-    drawForm(p, CREAM_PALETTE, context, { tf: 14, progress: 0.9, slow: true, fade: 1, styleId: 'woven' });
-    expect(p.visibleText()).toContain('Still working on your anchor…');
   });
 
   it('re-draws the line first and lets the style material bloom behind the pen', () => {
@@ -337,29 +303,28 @@ describe('Form (D5)', () => {
     // From the moment styling begins to well past the reveal, nothing is identical half a second
     // apart (a static hold of ~1s is the failure), including the whole resting wait.
     for (let tf = 1; tf <= 14; tf += 0.25) expect(frame(tf)).not.toBe(frame(tf + 0.5));
-    // Resting wait: a lit head (white core + glow disc) is painted on every frame.
+    // Resting wait: a lit head (warm parchment core + gold glow disc) is painted on every frame.
     for (let tf = FORM_REVEAL_SECONDS + 0.6; tf <= FORM_REVEAL_SECONDS + 5.5; tf += 0.37) {
       const p = new RecordingPainter();
       drawForm(p, CREAM_PALETTE, context, { tf, progress: 0.5, slow: false, fade: 1, styleId });
-      const heads = p.of('circle').filter((op) => op.fill?.color === '#FFFFFF' && (op.fill?.alpha ?? 0) > 0.9);
+      const heads = p.of('circle').filter((op) => op.fill?.color === FORM_HIGHLIGHT && (op.fill?.alpha ?? 0) > 0.9);
       expect(heads.length).toBeGreaterThanOrEqual(1);
     }
   });
 });
 
 describe('Map captions', () => {
-  it('names the field by function and states the ritual line, then clears before Forget', () => {
+  it('states the coordinate mapping copy and clears before Forget', () => {
     const { context } = build(TEXT, 'desire');
-    expect(context.fieldLine).toBe('Desire intentions take shape on the Desire field.');
     const tl = context.timeline;
     const mid = new RecordingPainter();
     drawMap(mid, CREAM_PALETTE, context, tl.start.map + tl.map * 0.6);
-    expect(mid.visibleText()).toContain('Desire intentions take shape on the Desire field.');
-    expect(mid.visibleText()).toContain('Letters become numbers. Numbers become the path.');
+    expect(mid.visibleText()).toContain('Your words become coordinates.');
+    expect(mid.visibleText()).toContain('Each unique consonant plots the next point');
 
     const end = new RecordingPainter();
     drawMap(end, CREAM_PALETTE, context, tl.start.map + tl.map - 0.01);
-    expect(end.visibleText()).not.toContain('Letters become numbers. Numbers become the path.');
+    expect(end.visibleText()).not.toContain('Your words become coordinates.');
   });
 
   it('uses no occult terminology in any field line', () => {
@@ -371,11 +336,12 @@ describe('Map captions', () => {
 });
 
 describe('Ink boundary', () => {
-  it('rises from below the screen to 618 over the handoff, then to 104, then 98', () => {
+  it('rises from below the screen to the style band over the handoff (typed), then to 104, then 98', () => {
     const { context } = build(TEXT, 'desire');
     const tl = context.timeline;
+    expect(context.styleFirst).toBe(true);
     expect(autoBoundary(context, 0)).toBe(INK_HIDDEN);
-    expect(autoBoundary(context, tl.handoff - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterHandoff, 0);
+    expect(autoBoundary(context, tl.handoff - 1e-6)).toBeCloseTo(STYLE_BAND_Y, 0);
     expect(autoBoundary(context, tl.start.distill + tl.distill - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterDistill, 0);
     expect(autoBoundary(context, tl.start.map + tl.map - 1e-6)).toBeCloseTo(INK_BOUNDARY.held, 0);
     expect(autoBoundary(context, tl.rawGeometryAt)).toBe(INK_BOUNDARY.held);
@@ -391,9 +357,32 @@ describe('Ink boundary', () => {
     }
   });
 
+  it('keeps the drawn path rising to 618 (it chooses its style after drawing)', () => {
+    const { context } = build(TEXT, 'desire', { source: 'drawn' });
+    expect(context.styleFirst).toBe(false);
+    expect(autoBoundary(context, context.timeline.handoff - 1e-6)).toBeCloseTo(INK_BOUNDARY.afterHandoff, 0);
+  });
+
+  it('parks under the sentence until every removed letter has faded and survivors have lifted, then sweeps', () => {
+    const { context } = build(TEXT, 'desire');
+    const { band, layout, timeline: tl } = context;
+    const lowest = Math.max(...layout.chars.map((c) => c.by));
+    // The parked torn edge (±13.5 px of noise) stays clear of the sentence's lowest line.
+    expect(band.parkY - 13.5).toBeGreaterThan(lowest);
+    // Duplicates and vowels are gone before the band leaves its parking line.
+    const lastDup = Math.max(0, ...layout.chars.filter((c) => c.type === 'dup').map((c) => c.j));
+    const lastVowel = Math.max(0, ...layout.chars.filter((c) => c.type === 'vowel' || c.type === 'other').map((c) => c.j));
+    expect(DISTILL.dup.start + lastDup * DISTILL.dup.stagger + DISTILL.dup.dur).toBeLessThanOrEqual(band.sweepStart);
+    expect(DISTILL.vowel.start + lastVowel * DISTILL.vowel.stagger + DISTILL.vowel.dur).toBeLessThanOrEqual(band.sweepStart);
+    // Parked through the middle of Distill, then up to 104 by its end.
+    expect(distillBoundary(band, (DISTILL.park + band.sweepStart) / 2, false)).toBe(band.parkY);
+    const end = tl.start.distill + tl.distill - 1e-6;
+    expect(autoBoundary(context, end)).toBeCloseTo(INK_BOUNDARY.afterDistill, 0);
+  });
+
   it('skips the rise under reduce motion', () => {
     const { context } = build(TEXT, 'desire', { reduceMotion: true });
-    expect(autoBoundary(context, 0)).toBe(INK_BOUNDARY.afterHandoff);
+    expect(autoBoundary(context, 0)).toBe(STYLE_BAND_Y);
     expect(drawBoundary(0, true)).toBe(INK_BOUNDARY.held);
     expect(sweepBoundary(0.5, true)).toBe(INK_BOUNDARY.held);
   });

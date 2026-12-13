@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type TextInstance } from 'react-native';
+import { AppState, ScrollView, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type TextInstance } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -29,7 +29,11 @@ import { V2FocusAnchorArtwork } from './V2FocusAnchorArtwork';
 import { useMilestonePresentationHold } from '@/hooks/v2/milestones/useMilestonePresentationHold';
 import { useMilestoneCelebrationStore } from '@/stores/v2/milestoneCelebrationStore';
 import { queueMilestoneAction } from '@/milestones/queueMilestoneAction';
+import { discoverGuidance } from '@/hooks/v2/guidance/guidanceRuntime';
+import { useAuthStore } from '@/stores/authStore';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
+
+import { ThreadGlowLesson, threadGlowVariant } from '@/components/v2/thread/ThreadGlowLesson';
 
 // COPY: from the celebration brief
 const COPY = {
@@ -107,6 +111,8 @@ export interface V2FocusCompleteScreenProps {
   beforeStrength?: number | null;
   afterStrength?: number | null;
   sessionSaved?: boolean;
+  /** True only for a canonical session movement; Anchor snapshots are insufficient for teaching. */
+  strengthResultVerified?: boolean;
   sessionSaveState?: 'saving' | FocusSaveWaitResult;
   onRetrySave?: () => void;
   /** Stable id of the completed session. Keys the completion scene and the Thread settle cue to one play per session. */
@@ -127,6 +133,7 @@ export function V2FocusCompleteScreen({
   beforeStrength: propBefore,
   afterStrength: propAfter,
   sessionSaved = true,
+  strengthResultVerified = false,
   sessionSaveState = sessionSaved ? 'saved' : 'failed',
   onRetrySave,
   sessionId = null,
@@ -138,7 +145,21 @@ export function V2FocusCompleteScreen({
   const { height } = useWindowDimensions();
   const reduceMotion = useCelebrationReduceMotion();
   const [milestoneReady, setMilestoneReady] = useState(false);
+  const guidanceAccount = useAuthStore(state => state.user?.id ?? 'guest');
+  useEffect(() => { if (sessionSaved && sessionId) discoverGuidance(guidanceAccount, 'today.recommended'); }, [guidanceAccount, sessionId, sessionSaved]);
+  const completionAccount = useRef(guidanceAccount);
+  const [completionExited, setCompletionExited] = useState(false);
+  const [lessonViewport, setLessonViewport] = useState({ height: 0, offset: 0, resultY: 0 });
   const milestoneFocus = useTeachingFocus();
+  useEffect(() => {
+    if (!milestoneFocus.isFocused) setCompletionExited(true);
+  }, [milestoneFocus.isFocused]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') setCompletionExited(true);
+    });
+    return () => subscription.remove();
+  }, []);
   const milestoneFocused = useRef(milestoneFocus.isFocused);
   const milestoneReturn = useRef<() => void>(() => undefined);
   milestoneFocused.current = milestoneFocus.isFocused;
@@ -160,7 +181,7 @@ export function V2FocusCompleteScreen({
 
   // Authoritative thread strength resolution:
   const hasAuthoritativeMovement =
-    typeof propBefore === 'number' && typeof propAfter === 'number';
+    typeof propBefore === 'number' && Number.isFinite(propBefore) && typeof propAfter === 'number' && Number.isFinite(propAfter);
   const baselineStored = typeof anchor.threadStrength === 'number';
 
   const isUnmeasured = !hasAuthoritativeMovement && !baselineStored;
@@ -175,7 +196,20 @@ export function V2FocusCompleteScreen({
     ? Math.max(0, Math.min(100, propAfter!))
     : fromVal;
 
-  const delta = hasAuthoritativeMovement ? toVal - fromVal : 0;
+  const delta = hasAuthoritativeMovement ? Math.round((toVal - fromVal) * 100) / 100 : 0;
+
+  const needsDecimal =
+    delta > 0 &&
+    (Math.round(fromVal) === Math.round(toVal) ||
+      (!Number.isInteger(fromVal) && !Number.isInteger(toVal) && delta < 1));
+
+  const fromFormatted = needsDecimal
+    ? (Math.round(fromVal * 10) / 10).toFixed(1)
+    : String(Math.round(fromVal));
+
+  const toFormatted = needsDecimal
+    ? (Math.round(toVal * 10) / 10).toFixed(1)
+    : String(Math.round(toVal));
 
   // The Thread scene (first practice, repeat practice, or nothing) is decided and played by the shared hook.
   const scene = usePracticeCompletionScene({
@@ -186,6 +220,7 @@ export function V2FocusCompleteScreen({
     eligible: sessionSaved && hasAuthoritativeMovement,
     reduceMotion,
   });
+  const glowVariant = threadGlowVariant({ sessionId, saved: sessionSaved && strengthResultVerified && scene.educationReady, before: propBefore, after: propAfter, kind: scene.kind, phase: scene.phase });
   const fromStruck = scene.kind === 'repeat' && scene.phase !== 'idle';
   const noteText = sceneNoteText(scene.kind, toVal);
 
@@ -267,12 +302,13 @@ export function V2FocusCompleteScreen({
     }
     return {
       fromRect,
-      number: valueRect ? { text: `${toVal}%`, rect: valueRect } : null,
+      number: valueRect ? { text: `${toFormatted}%`, rect: valueRect } : null,
       glow: { color: categoryPalette.soft, opacity: glowOpacity, scale: (circle.width * ATMOSPHERE_SHARE) / side },
     };
-  }, [anchor.enhancedImageUrl, categoryPalette.soft, fromVal, scene.glowOpacity, scene.kind, showsNewValue, toVal]);
+  }, [anchor.enhancedImageUrl, categoryPalette.soft, fromFormatted, scene.glowOpacity, scene.kind, showsNewValue, toFormatted]);
 
   const handleContinue = useCallback(() => {
+    setCompletionExited(true);
     if (sessionSaved) {
       if (!reduceMotion) {
         // The app decides Reduce Motion; the OS animator scale must not collapse the fade into a jump.
@@ -305,7 +341,11 @@ export function V2FocusCompleteScreen({
   return (
     <V2Screen testID="v2-focus-complete-screen" style={styles.screen}>
       <StatusBar barStyle="dark-content" animated />
-      <Animated.View style={[styles.content, contentStyle]}>
+      <ScrollView testID="focus-complete-scroll" style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}
+        onLayout={event => { const height = event.nativeEvent.layout.height; setLessonViewport(previous => ({ ...previous, height })); }}
+        onScroll={event => { const offset = event.nativeEvent.contentOffset.y; setLessonViewport(previous => ({ ...previous, offset })); }} scrollEventThrottle={16}>
+      <Animated.View testID="focus-complete-result" style={[styles.resultContent, contentStyle]}
+        onLayout={event => { const resultY = event.nativeEvent.layout.y; setLessonViewport(previous => ({ ...previous, resultY })); }}>
         <Animated.View
           ref={artworkRef}
           onLayout={recordMilestoneOrigin}
@@ -391,7 +431,7 @@ export function V2FocusCompleteScreen({
                     oldValueStyle,
                   ]}
                   >
-                    {fromVal}%
+                    {fromFormatted}%
                   </Animated.Text>
                   <Animated.View style={[styles.valuesRowTo, valueStyle]}>
                     <Animated.Text style={[styles.arrow, oldValueStyle]}>→</Animated.Text>
@@ -400,12 +440,12 @@ export function V2FocusCompleteScreen({
                       testID="focus-complete-new-value"
                       style={[styles.strengthValue, { color: colors.text.primary }]}
                     >
-                      {toVal}%
+                      {toFormatted}%
                     </Text>
                   </Animated.View>
                 </View>
               ) : (
-                <Animated.Text style={[styles.currentStrengthLabel, chromeStyle]}>{toVal}%</Animated.Text>
+                <Animated.Text style={[styles.currentStrengthLabel, chromeStyle]}>{toFormatted}%</Animated.Text>
               )}
 
               <Animated.View style={[styles.progressBarTrack, chromeStyle]}>
@@ -424,7 +464,7 @@ export function V2FocusCompleteScreen({
             <View style={styles.measuredCard}>
               <Animated.View style={[styles.threadHeader, chromeStyle]}>
                 <Text style={styles.threadTitle}>THREAD STRENGTH</Text>
-                <Text style={styles.currentStrengthLabel}>{toVal}%</Text>
+                <Text style={styles.currentStrengthLabel}>{toFormatted}%</Text>
               </Animated.View>
               <Animated.View style={[styles.progressBarTrack, chromeStyle]}>
                 <Animated.View
@@ -476,6 +516,8 @@ export function V2FocusCompleteScreen({
             {COPY.fullStrengthSubline}
           </Animated.Text>
         ) : null}
+        {glowVariant && sessionId ? <ThreadGlowLesson account={guidanceAccount} anchorId={anchor.id} sessionId={sessionId}
+          variant={glowVariant} strength={toVal} viewport={lessonViewport} active={!completionExited && !leaving && milestoneFocus.isFocused && !milestoneFocus.transitioning && completionAccount.current === guidanceAccount} /> : null}
         </> : (
           <View style={styles.unmeasuredContainer}>
             <Text style={styles.unmeasuredHint}>
@@ -503,6 +545,7 @@ export function V2FocusCompleteScreen({
           </View>
         )}
       </Animated.View>
+      </ScrollView>
       {/* Only while the Thread scene is the active skippable one. Sits under the footer, so Continue and the link stay usable. */}
       {scene.canSkip ? (
         <Pressable
@@ -536,7 +579,7 @@ export function V2FocusCompleteScreen({
           accessibilityRole="button"
           accessibilityLabel={`${practiceTitle ?? 'Focus'} again`}
           testID="focus-complete-again-button"
-          onPress={onAgain}
+          onPress={() => { setCompletionExited(true); onAgain(); }}
           style={styles.againLink}
         >
           <Text style={styles.againText}>{practiceTitle ?? 'Focus'} again</Text>
@@ -556,8 +599,10 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     backgroundColor: '#0B0F18',
   },
+  scroll: { flex: 1 },
+  resultContent: { alignSelf: 'stretch', alignItems: 'center' },
   content: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing[6],

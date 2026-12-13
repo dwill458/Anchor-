@@ -1,8 +1,19 @@
 import { z } from 'zod';
+import { cleanProposedPlan, isCalendarDate, type ProposedPlan } from '../movePlan';
 
 /** Preferences Ask Chart may retain, per Anchor. Anything else the model proposes is dropped. */
-export const MEMORY_KEYS = ['availability', 'hoursPerWeek', 'constraints', 'approach', 'resources'] as const;
+export const MEMORY_KEYS = [
+  'availability',
+  'hoursPerWeek',
+  'constraints',
+  'approach',
+  'resources',
+] as const;
 export type MemoryKey = (typeof MEMORY_KEYS)[number];
+
+/** The smallest level a fix works at: a move, then one waypoint, then the whole route. */
+export const ASK_SCOPES = ['MOVE', 'WAYPOINT', 'ROUTE'] as const;
+export type AskScope = (typeof ASK_SCOPES)[number];
 
 export const REVISE_REASONS = [
   'SMALLER_STEPS',
@@ -23,7 +34,16 @@ export type ReviseReason = (typeof REVISE_REASONS)[number];
 export const ASK_TURN_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'suggestions', 'requestPhoto', 'readyToPlan', 'startingPoint', 'context', 'action', 'remember'],
+  required: [
+    'reply',
+    'suggestions',
+    'requestPhoto',
+    'readyToPlan',
+    'startingPoint',
+    'context',
+    'action',
+    'remember',
+  ],
   properties: {
     reply: { type: 'string' },
     suggestions: { type: 'array', items: { type: 'string' } },
@@ -39,20 +59,67 @@ export const ASK_TURN_JSON_SCHEMA = {
     action: {
       type: ['object', 'null'],
       additionalProperties: false,
-      required: ['type', 'waypointId', 'moves', 'reason', 'detail', 'summary'],
+      required: [
+        'type',
+        'scope',
+        'waypointId',
+        'moves',
+        'moveEdit',
+        'plans',
+        'reason',
+        'routeReason',
+        'detail',
+        'summary',
+      ],
       properties: {
-        type: { type: 'string', enum: ['ADD_MOVES', 'REVISE_ROUTE'] },
+        type: { type: 'string', enum: ['ADD_MOVES', 'REVISE_ROUTE', 'PLAN_MOVES'] },
+        scope: { type: 'string', enum: [...ASK_SCOPES] },
         waypointId: { type: ['string', 'null'] },
         moves: {
           type: 'array',
           items: {
             type: 'object',
             additionalProperties: false,
-            required: ['title', 'rationale'],
-            properties: { title: { type: 'string' }, rationale: { type: ['string', 'null'] } },
+            required: ['title', 'detail', 'cue', 'date', 'time'],
+            properties: {
+              title: { type: 'string' },
+              detail: { type: ['string', 'null'] },
+              cue: { type: ['string', 'null'] },
+              date: { type: ['string', 'null'] },
+              time: { type: ['string', 'null'] },
+            },
+          },
+        },
+        // PLAN_MOVES only (empty otherwise): when existing moves on the current waypoint will happen.
+        plans: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['moveId', 'cue', 'date', 'time'],
+            properties: {
+              moveId: { type: 'string' },
+              cue: { type: ['string', 'null'] },
+              date: { type: ['string', 'null'] },
+              time: { type: ['string', 'null'] },
+            },
           },
         },
         reason: { type: ['string', 'null'], enum: [...REVISE_REASONS, null] },
+        routeReason: { type: ['string', 'null'] },
+        // The move-level fix for the same ask. Sent with every route change so a dropped route card still leaves a move edit.
+        moveEdit: {
+          type: ['object', 'null'],
+          additionalProperties: false,
+          required: ['title', 'detail', 'cue', 'date', 'time'],
+          properties: {
+            title: { type: 'string' },
+            detail: { type: ['string', 'null'] },
+            cue: { type: ['string', 'null'] },
+            date: { type: ['string', 'null'] },
+            time: { type: ['string', 'null'] },
+          },
+        },
         detail: { type: ['string', 'null'] },
         summary: { type: 'string' },
       },
@@ -66,7 +133,8 @@ export const ASK_TURN_JSON_SCHEMA = {
   },
 } as const;
 
-const text = (max: number) => z.string().transform(value => value.replace(/\s+/g, ' ').trim().slice(0, max));
+const text = (max: number) =>
+  z.string().transform(value => value.replace(/\s+/g, ' ').trim().slice(0, max));
 
 const RawTurn = z.object({
   reply: z.string().transform(value => value.trim()),
@@ -77,10 +145,44 @@ const RawTurn = z.object({
   context: text(500).nullish(),
   action: z
     .object({
-      type: z.enum(['ADD_MOVES', 'REVISE_ROUTE']),
+      type: z.enum(['ADD_MOVES', 'REVISE_ROUTE', 'PLAN_MOVES']),
+      scope: z.enum(ASK_SCOPES).nullish(),
       waypointId: z.string().nullish(),
-      moves: z.array(z.object({ title: text(120), rationale: text(280).nullish() })).default([]),
+      moves: z
+        .array(
+          z.object({
+            title: text(120),
+            detail: text(280).nullish(),
+            rationale: text(280).nullish(),
+            cue: z.string().nullish(),
+            date: z.string().nullish(),
+            time: z.string().nullish(),
+          })
+        )
+        .max(5)
+        .default([]),
+      plans: z
+        .array(
+          z.object({
+            moveId: z.string(),
+            cue: z.string().nullish(),
+            date: z.string().nullish(),
+            time: z.string().nullish(),
+          })
+        )
+        .max(10)
+        .default([]),
       reason: z.enum(REVISE_REASONS).nullish(),
+      routeReason: text(160).nullish(),
+      moveEdit: z
+        .object({
+          title: text(120),
+          detail: text(280).nullish(),
+          cue: z.string().nullish(),
+          date: z.string().nullish(),
+          time: z.string().nullish(),
+        })
+        .nullish(),
       detail: text(500).nullish(),
       summary: text(200),
     })
@@ -89,13 +191,52 @@ const RawTurn = z.object({
 });
 
 export type AskTurnAction = {
-  type: 'ADD_MOVES' | 'REVISE_ROUTE';
+  type: 'ADD_MOVES' | 'REVISE_ROUTE' | 'PLAN_MOVES';
+  /** Always present after normalisation: a move edit is MOVE, a route revision is WAYPOINT or ROUTE. */
+  scope: AskScope;
   waypointId: string | null;
-  moves: Array<{ title: string; rationale: string | null }>;
+  moves: Array<{ title: string; rationale: string | null; detail?: string | null } & ProposedPlan>;
+  /** PLAN_MOVES only: when existing ACTIVE moves on the current waypoint will happen (1 to 3). */
+  plans: Array<{ moveId: string } & ProposedPlan>;
   reason: ReviseReason | null;
+  /** One line saying what new fact makes a route change necessary. */
+  routeReason: string | null;
+  /** A replacement or edited next move inside the current waypoint, offered when a route change is not needed. */
+  moveEdit: ({ title: string; detail: string | null } & ProposedPlan) | null;
   detail: string | null;
   summary: string;
 };
+
+/** What the normaliser needs to clean plans: the person's local today, and which moves can be planned. */
+export type AskTurnNormalizeOptions = {
+  /** `YYYY-MM-DD` on the person's device. Without it, every proposed date is dropped. */
+  clientToday?: string | null;
+  /** ACTIVE moves on the current waypoint. PLAN_MOVES items for anything else are dropped. */
+  plannableMoveIds?: ReadonlySet<string>;
+};
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export type ClientWeekday = (typeof WEEKDAYS)[number];
+
+/** The weekday of a calendar date (`YYYY-MM-DD`), independent of the server's time zone. */
+export function weekdayOf(date: string): ClientWeekday {
+  const [y, m, d] = date.split('-').map(Number);
+  return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+/**
+ * The person's local today, as sent by the device. A bad date is dropped (not an error). A weekday that is not
+ * Mon to Sun, or that disagrees with the date, is replaced by the date's own weekday.
+ */
+export function cleanClientToday(
+  date: unknown,
+  weekday: unknown
+): { date: string; weekday: ClientWeekday } | null {
+  if (typeof date !== 'string' || !isCalendarDate(date)) return null;
+  const own = weekdayOf(date);
+  const sent = WEEKDAYS.find(day => day === weekday);
+  return { date, weekday: sent === own ? sent : own };
+}
 
 export type AskTurn = {
   reply: string;
@@ -115,8 +256,20 @@ export class AskTurnInvalidError extends Error {
   }
 }
 
+const NOT_SURE = /(not sure|unsure|don'?t know|no idea)/i;
+const NOT_SURE_REPLY = 'Not sure yet';
+
+/** A move edit or a plan can only be MOVE; a route revision is never MOVE. Missing scope means the widest level that type allows. */
+export function normalizeScope(
+  type: 'ADD_MOVES' | 'REVISE_ROUTE' | 'PLAN_MOVES',
+  scope: AskScope | null | undefined
+): AskScope {
+  if (type === 'ADD_MOVES' || type === 'PLAN_MOVES') return 'MOVE';
+  return scope === 'WAYPOINT' ? 'WAYPOINT' : 'ROUTE';
+}
+
 /** Validates and cleans a model response. Anything that cannot be made safe is rejected, never patched up. */
-export function normalizeAskTurn(raw: unknown): AskTurn {
+export function normalizeAskTurn(raw: unknown, options: AskTurnNormalizeOptions = {}): AskTurn {
   const parsed = RawTurn.safeParse(raw);
   if (!parsed.success) throw new AskTurnInvalidError('schema');
   const turn = parsed.data;
@@ -131,19 +284,52 @@ export function normalizeAskTurn(raw: unknown): AskTurn {
     suggestions.push(value);
     if (suggestions.length === 4) break;
   }
-  const action = turn.action
+  // Every set of quick replies leaves room for "I'm not sure": the person is never forced to pick something untrue.
+  if (suggestions.length > 0 && !suggestions.some(value => NOT_SURE.test(value))) {
+    if (suggestions.length === 4) suggestions.pop();
+    suggestions.push(NOT_SURE_REPLY);
+  }
+  // Plans are cleaned, never a reason to reject a turn: a bad plan is stripped and the move kept.
+  const today = options.clientToday ?? null;
+  let action: AskTurnAction | null = turn.action
     ? {
         type: turn.action.type,
+        scope: normalizeScope(turn.action.type, turn.action.scope),
         waypointId: turn.action.waypointId?.trim() || null,
         moves: turn.action.moves
           .filter(move => move.title)
-          .slice(0, 3)
-          .map(move => ({ title: move.title, rationale: move.rationale || null })),
+          .map(move => ({
+            title: move.title,
+            rationale: move.detail ?? move.rationale ?? null,
+            ...(move.detail !== undefined ? { detail: move.detail ?? null } : {}),
+            ...cleanProposedPlan(move, today),
+          })),
+        plans: [],
         reason: turn.action.reason ?? null,
+        routeReason: turn.action.routeReason || null,
+        moveEdit: turn.action.moveEdit?.title
+          ? {
+              title: turn.action.moveEdit.title,
+              detail: turn.action.moveEdit.detail || null,
+              ...cleanProposedPlan(turn.action.moveEdit, today),
+            }
+          : null,
         detail: turn.action.detail || null,
         summary: turn.action.summary,
       }
     : null;
+  if (action && turn.action?.type === 'PLAN_MOVES') {
+    const seen = new Set<string>();
+    const plans: AskTurnAction['plans'] = [];
+    for (const item of turn.action.plans) {
+      const moveId = item.moveId.trim();
+      if (!moveId || seen.has(moveId) || !options.plannableMoveIds?.has(moveId)) continue;
+      seen.add(moveId);
+      plans.push({ moveId, ...cleanProposedPlan(item, today) });
+      if (plans.length === 3) break;
+    }
+    action = plans.length ? { ...action, moves: [], moveEdit: null, plans } : null;
+  }
   return {
     reply: turn.reply.slice(0, 1600),
     suggestions,
@@ -182,7 +368,16 @@ export function extractStreamingReply(accumulated: string): { text: string; comp
       i += 6;
       continue;
     }
-    const simple: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', '"': '"', '\\': '\\', '/': '/' };
+    const simple: Record<string, string> = {
+      n: '\n',
+      t: '\t',
+      r: '\r',
+      b: '\b',
+      f: '\f',
+      '"': '"',
+      '\\': '\\',
+      '/': '/',
+    };
     out += simple[next] ?? next;
     i += 2;
   }

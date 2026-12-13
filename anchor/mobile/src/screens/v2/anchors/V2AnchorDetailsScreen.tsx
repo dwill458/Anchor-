@@ -27,7 +27,7 @@ import { useAnchorExportActions, useV2AnchorDetail } from '@/hooks/v2/anchors';
 import { useV2Vision } from '@/hooks/v2/vision';
 import { resolveAnchorChartState, type HomeChartState } from '@/adapters/v2/home/chartAdapter';
 import { useAnchorChart } from '@/hooks/v2/chart/useAnchorChart';
-import { resolveEvolutionStage } from '@/adapters/v2/progress/progressAdapter';
+import { getThreadStrengthLevel } from '@/constants/v2/threadEvents';
 import { fetchV2RecommendationContext, type V2RecommendationContext } from '@/adapters/v2/practice';
 import { isV2RecommendationContextFresh, peekV2RecommendationContext } from '@/adapters/v2/practice/recommendationCache';
 import { V2_RECOMMENDATION_ACTION_TO_MODE, V2_PRACTICE_MODE_BY_ID, type V2PracticeMode } from '@/constants/v2/practice';
@@ -36,6 +36,7 @@ import { spacing, colors, getCategoryColor, getCategoryTextColor, getPracticeCol
 import { useV2DailyShellIntents, type V2DailyShellParamList } from '@/screens/v2/home/dailyShell';
 import { useAnchorStore } from '@/stores/anchorStore';
 import { detailsFonts, detailsPalette, withAlpha } from '@/components/v2/anchors/anchorDetailsTokens';
+import { ThreadStrengthExplainerSheet } from '@/components/v2/thread/ThreadStrengthExplainerSheet';
 import {
   PRACTICE_CARD_HEIGHT,
   SHEET_HANDLE_HEIGHT,
@@ -57,21 +58,23 @@ import { predictPracticeSetupAnchorRect } from '@/navigation/v2/anchorHeroGeomet
 import { useV2Responsive, useV2ReduceMotion } from '@/hooks/v2';
 import { VisualProfiler } from '@/utils/visualProfiler';
 import { useAuthStore } from '@/stores/authStore';
+import { beginGuidanceAction } from '@/hooks/v2/guidance/guidanceActions';
+import { discoverGuidance, guidanceCoordinator, requestGuidance } from '@/hooks/v2/guidance/guidanceRuntime';
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
 import { DETAILS_BEATS_PER_VISIT, detailsTeachingBeats } from '@/hooks/v2/teaching/detailsTeaching';
-import { ScreenTeaching } from '@/components/v2/teaching/ScreenTeaching';
-import { useDevThreadStrengthStore } from '@/stores/devThreadStrengthStore';
-import { measureTeachingTarget, scrollToTarget } from '@/components/v2/teaching/scrollToTarget';
+import { InlineTeaching } from '@/components/v2/teaching/InlineTeaching';
+import { useDevThreadStrengthStore, useThreadStrengthPreview } from '@/stores/devThreadStrengthStore';
+import { measureTeachingTarget, scrollToTarget, waitForScrollSettle } from '@/components/v2/teaching/scrollToTarget';
 
 type Nav = NativeStackNavigationProp<V2DailyShellParamList, 'V2AnchorDetails'>;
 type Route = RouteProp<V2DailyShellParamList, 'V2AnchorDetails'>;
 
 const DETAIL_ACTION_COPY = {
   visionTitle: 'Add Vision',
-  visionPayoff: 'See where this leads.',
+  visionPayoff: 'Picture where this leads.',
   chartTitle: 'Create Chart',
-  chartPayoff: 'Map the path from here.',
+  chartPayoff: 'Turn this into waypoints and a next move.',
 };
 
 const SNAP_MS = 420;
@@ -257,6 +260,7 @@ function ThreadRow({
   size,
   active,
   onPress,
+  onExplain,
 }: {
   value: number | null;
   delta: number | null;
@@ -264,29 +268,41 @@ function ThreadRow({
   size: 'centered' | 'header';
   active: boolean;
   onPress: () => void;
+  onExplain: () => void;
 }) {
   const centered = size === 'centered';
   const accent = getCategoryColor(category);
   const isEstablished = value !== null && typeof value === 'number' && Number.isFinite(value);
   const numeric = isEstablished ? Math.min(100, Math.max(0, Math.round(value))) : 0;
-  const level = isEstablished ? resolveEvolutionStage(numeric).toUpperCase() : 'NOT ESTABLISHED';
+  const level = isEstablished ? getThreadStrengthLevel(numeric).toUpperCase() : 'NOT ESTABLISHED';
   const deltaPhrase = typeof delta === 'number' && delta !== 0 ? `, ${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)} percent this week` : '';
   const label = `Thread Strength ${!isEstablished ? 'not established' : `${numeric} percent, ${level.toLowerCase()}`}${deltaPhrase}. Open progress.`;
 
   return (
+    <View style={styles.threadRow}>
+    <Pressable
+      testID="v2-anchor-thread-explain"
+      accessibilityRole="button"
+      accessibilityLabel={`Thread Strength ${!isEstablished ? 'not established' : `${numeric} percent`}. Explain Thread Strength.`}
+      onPress={onExplain}
+      disabled={!active}
+      hitSlop={{ top: 12, bottom: 12, left: 8, right: 4 }}
+      style={styles.threadGroup}
+    >
+      <Text style={[styles.metaNumeral, { fontSize: centered ? 15 : 14, color: isEstablished ? detailsPalette.ink : withAlpha(detailsPalette.ink, 0.5) }]}>
+        {!isEstablished ? '—' : `${numeric}%`}
+      </Text>
+      <Text style={[styles.metaStatus, styles.threadStrengthLabel]}>Thread Strength</Text>
+    </Pressable>
     <Pressable
       testID="v2-anchor-thread"
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
       disabled={!active}
-      hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
-      style={styles.threadRow}
+      hitSlop={{ top: 12, bottom: 12, left: 4, right: 8 }}
+      style={styles.threadGroup}
     >
-      <Text style={[styles.metaNumeral, { fontSize: centered ? 15 : 14, color: isEstablished ? detailsPalette.ink : withAlpha(detailsPalette.ink, 0.5) }]}>
-        {!isEstablished ? '—' : `${numeric}%`}
-      </Text>
-      <Text style={[styles.metaStatus, styles.threadStrengthLabel]}>Thread Strength</Text>
       <HandDrawnThreadLine
         percent={numeric}
         color={accent}
@@ -310,6 +326,7 @@ function ThreadRow({
         {level}
       </Text>
     </Pressable>
+    </View>
   );
 }
 
@@ -501,7 +518,7 @@ function ChartCreateRow({ onPress }: { onPress: () => void }) {
       payoff={DETAIL_ACTION_COPY.chartPayoff}
       onPress={onPress}
       onPressIn={prefetch}
-      accessibilityLabel="Create Chart. Map the path from here."
+      accessibilityLabel={`${DETAIL_ACTION_COPY.chartTitle}. ${DETAIL_ACTION_COPY.chartPayoff}`}
     />
   );
 }
@@ -593,6 +610,7 @@ function useRecommendation(anchorId: string) {
 export function V2AnchorDetailsScreen() {
   const teachingFocus = useTeachingFocus();
   const teachingAccountId = useAuthStore(state => state.user?.id ?? null);
+  useEffect(() => { discoverGuidance(teachingAccountId ?? 'guest', 'home.open_anchor'); }, [teachingAccountId]);
   const visionTeachingRef = useRef<ViewInstance>(null);
   const chartTeachingRef = useRef<ViewInstance>(null);
   const teachingScrollRef = useRef<Animated.ScrollView>(null);
@@ -621,6 +639,7 @@ export function V2AnchorDetailsScreen() {
   const anchorChart = useAnchorChart(serverId);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [explainerOpen, setExplainerOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -709,6 +728,8 @@ export function V2AnchorDetailsScreen() {
   const exportActions = useAnchorExportActions(anchor, {
     visionImageUrl: visionTile?.imageUrl ?? null,
     visionTiles: vision.tiles,
+    visionBoardLayout: vision.vision?.boardLayout ?? undefined,
+    visionLayoutWidth: width - 24,
     visionNotes: vision.state.state === 'ready' ? vision.state.raw.notes ?? [] : [],
     visionAnnotation: vision.vision?.title ?? null,
     stateLabel: typeof shareStateValue === 'number' ? threadQualitativeLabel(shareStateValue, false) : null,
@@ -732,9 +753,12 @@ export function V2AnchorDetailsScreen() {
   const [barOn, setBarOn] = useState(false);
   const [blockMode, setBlockMode] = useState<'centered' | 'header'>('centered');
 
+  const sheetSettledWaitersRef = useRef<Array<() => void>>([]);
   const onSettled = useCallback((target: number) => {
     sheetTeachingMoving.value = false;
     settledSnapRef.current = target === snaps.full ? 'full' : target === snaps.half ? 'half' : 'rest';
+    const waiters = sheetSettledWaitersRef.current.splice(0);
+    for (const resolve of waiters) resolve();
   }, [snaps, sheetTeachingMoving]);
 
   useEffect(() => { sheetY.value = snaps[settledSnapRef.current]; }, [snaps, sheetY]);
@@ -902,8 +926,39 @@ export function V2AnchorDetailsScreen() {
 
   useAnimatedReaction(() => sheetTeachingMoving.value && !teachingPreparing.value,
     (moving, previous) => { if (moving !== previous) runOnJS(setDetailsMoving)(moving); });
-  const teachingQueue = useTeachingQueue({ screenId: 'details', accountId: teachingAccountId,
-    eligible: detailsTeachingBeats(!hasVisionContent && vision.state.state !== 'loading' && vision.state.state !== 'error', chart.state === 'none'), cap: DETAILS_BEATS_PER_VISIT,
+  const prevHasVisionRef = useRef(hasVisionContent);
+  useEffect(() => {
+    const account = teachingAccountId ?? 'guest';
+    if (teachingFocus.isFocused) {
+      const pending = guidanceCoordinator.consumePending();
+      if (pending === 'vision') requestGuidance(account, 'details.vision_chart');
+      else if (pending === 'chart') requestGuidance(account, 'details.chart_next');
+    }
+  }, [teachingAccountId, teachingFocus.isFocused]);
+  useEffect(() => {
+    const account = teachingAccountId ?? 'guest';
+    if (!prevHasVisionRef.current && hasVisionContent) {
+      discoverGuidance(account, 'details.vision_chart');
+      if (chart.state === 'none') {
+        requestGuidance(account, 'details.chart_next');
+      }
+    }
+    prevHasVisionRef.current = hasVisionContent;
+  }, [chart.state, hasVisionContent, teachingAccountId]);
+  useEffect(() => {
+    if (chart.state === 'ready') {
+      discoverGuidance(teachingAccountId ?? 'guest', 'details.chart_next');
+    }
+  }, [chart.state, teachingAccountId]);
+  const requestedDetailsId = guidanceCoordinator.requested() ?? guidanceCoordinator.snapshot()?.id ?? null;
+  const detailsEligible = useMemo(() => {
+    const base = detailsTeachingBeats(!hasVisionContent && vision.state.state !== 'loading' && vision.state.state !== 'error', chart.state === 'none');
+    if (requestedDetailsId === 'details.chart_next' && chart.state === 'none') return ['details.chart' as const, ...base.filter(b => b !== 'details.chart')];
+    if (requestedDetailsId === 'details.vision_chart' && !hasVisionContent) return ['details.vision' as const, ...base.filter(b => b !== 'details.vision')];
+    return base;
+  }, [chart.state, hasVisionContent, requestedDetailsId, vision.state.state]);
+  const teachingQueue = useTeachingQueue({ screenId: 'details', accountId: teachingAccountId, contextKey: anchor?.id ? `${anchor.id}:${hasVisionContent ? 'v1' : 'v0'}` : undefined,
+    eligible: detailsEligible, cap: DETAILS_BEATS_PER_VISIT,
     blocked: !anchor || teachingFocus.transitioning || focusTransition.active || detailsMoving || menuOpen || shareOpen || exportActions.isDownloading || exportActions.isSavingWallpaper || vision.loading || chart.state === 'loading' || chart.state === 'resolving',
     isFocused: teachingFocus.isFocused });
   const getTeachingRect = useCallback(async (target: React.RefObject<ViewInstance | null>) => {
@@ -911,13 +966,26 @@ export function V2AnchorDetailsScreen() {
     try {
       // Open the existing sheet before measuring its scroll content, without changing its gestures.
       if (sheetY.value > snaps.full + SHEET_SCROLL_TOLERANCE) {
+        // DEFERRED: Fixed SNAP_MS + 40 wait replaced by sheet snap callback + waitForScrollSettle.
+        const waitSheet = new Promise<void>(resolve => {
+          const timeout = setTimeout(resolve, reduceMotion ? 0 : 2000);
+          sheetSettledWaitersRef.current.push(() => { clearTimeout(timeout); resolve(); });
+        });
         settleTo(snaps.full);
-        await new Promise(resolve => setTimeout(resolve, reduceMotion ? 0 : SNAP_MS + 40));
+        await waitSheet;
+        if (!reduceMotion) await waitForScrollSettle(sheetY);
       }
       const viewport = await measureTeachingTarget(teachingViewportRef.current);
-      return await scrollToTarget(target, teachingScrollRef, () => ({ y: scrollOffset.value, max: Math.max(0, teachingScrollSize.current.content - teachingScrollSize.current.viewport), viewportTop: viewport?.y ?? 0 }), reduceMotion);
+      await scrollToTarget(target, teachingScrollRef, () => ({ y: scrollOffset.value, max: Math.max(0, teachingScrollSize.current.content - teachingScrollSize.current.viewport), viewportTop: viewport?.y ?? 0 }), reduceMotion);
+      if (!reduceMotion) await waitForScrollSettle(scrollOffset);
+      return await measureTeachingTarget(target.current);
     } finally { teachingPreparing.value = false; }
   }, [reduceMotion, scrollOffset, settleTo, sheetY, snaps.full, teachingPreparing]);
+
+  const realThreadValue = recommendation.value?.strength ?? detail.thread?.value ?? null;
+  const devStrength = useDevThreadStrengthStore();
+  const threadValue = useThreadStrengthPreview(realThreadValue);
+
 
   if (!anchor) {
     return (
@@ -928,11 +996,8 @@ export function V2AnchorDetailsScreen() {
     );
   }
 
-  const threadValue = recommendation.value?.strength ?? detail.thread?.value ?? null;
-  // Dev-only glow simulator (affects the aura only, not the displayed number); inert outside __DEV__.
-  const devStrength = useDevThreadStrengthStore();
-  const auraStrength = __DEV__ && devStrength.value !== null ? devStrength.value : threadValue;
-  const threadDelta = recommendation.value?.delta ?? null;
+  const auraStrength = threadValue;
+  const threadDelta = __DEV__ && devStrength.value !== null ? null : recommendation.value?.delta ?? null;
 
   const openProgress = () => {
     if (!serverId) return;
@@ -951,12 +1016,16 @@ export function V2AnchorDetailsScreen() {
   };
 
   const openVision = (options?: { edit?: boolean }) => {
+    const confirmVision = beginGuidanceAction(teachingAccountId ?? 'guest', 'details.vision_chart', 'target:vision');
     if (options) intents.onOpenVision(serverId, options);
     else intents.onOpenVision(serverId);
+    confirmVision(true);
   };
 
   const openChart = (courseId?: string) => {
+    const confirmChart = beginGuidanceAction(teachingAccountId ?? 'guest', 'details.chart_next', 'target:chart');
     intents.onOpenChart(serverId, courseId);
+    confirmChart(true);
   };
 
   const openRelease = () => {
@@ -1068,6 +1137,7 @@ export function V2AnchorDetailsScreen() {
             category={anchor.category}
             active={blockMode === 'centered'}
             onPress={openProgress}
+            onExplain={() => setExplainerOpen(true)}
           />
         </Animated.View>
 
@@ -1091,6 +1161,7 @@ export function V2AnchorDetailsScreen() {
             category={anchor.category}
             active={blockMode === 'header'}
             onPress={openProgress}
+            onExplain={() => setExplainerOpen(true)}
           />
         </Animated.View>
 
@@ -1175,6 +1246,8 @@ export function V2AnchorDetailsScreen() {
                   onEditVision={() => openVision({ edit: true })}
                   onRetry={vision.refresh}
                 />
+                {teachingQueue.ready && teachingQueue.steps[0] === 'details.vision' && <InlineTeaching
+                  beat="details.vision" queue={teachingQueue} reveal={() => getTeachingRect(visionTeachingRef)} />}
                 </View>
 
                 <View ref={chartTeachingRef} collapsable={false}>
@@ -1186,6 +1259,8 @@ export function V2AnchorDetailsScreen() {
                   onRetry={anchorChart.refresh}
                   onOpenChart={openChart}
                 />
+                {teachingQueue.ready && teachingQueue.steps[0] === 'details.chart' && <InlineTeaching
+                  beat="details.chart" queue={teachingQueue} reveal={() => getTeachingRect(chartTeachingRef)} />}
                 </View>
 
                 <RecentPractice entries={detail.recentPractice} onViewAll={openProgress} />
@@ -1230,10 +1305,7 @@ export function V2AnchorDetailsScreen() {
           </Pressable>
         </Animated.View>
 
-        <ScreenTeaching screen="details" queue={teachingQueue} reducedMotion={reduceMotion} targets={{
-          'details.vision': { getRect: () => getTeachingRect(visionTeachingRef) },
-          'details.chart': { getRect: () => getTeachingRect(chartTeachingRef) },
-        }} />
+        <ThreadStrengthExplainerSheet visible={explainerOpen} onClose={() => setExplainerOpen(false)} strength={threadValue} accentColor={accent} />
         <AnchorOptionsMenu
           visible={menuOpen}
           onClose={() => setMenuOpen(false)}
@@ -1323,6 +1395,7 @@ const styles = StyleSheet.create({
     marginTop: 5,
     minHeight: 20,
   },
+  threadGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   metaNumeral: {
     fontFamily: detailsFonts.serif,
   },

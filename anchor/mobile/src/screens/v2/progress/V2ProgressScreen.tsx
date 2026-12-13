@@ -1,3 +1,4 @@
+import { useCelebrationActive } from '@/hooks/v2/teaching/useCelebrationActive';
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
 
 import React from 'react';
@@ -28,7 +29,6 @@ import {
   V2JourneySection,
   V2CommitmentSection,
   V2MilestoneShelf,
-  V2ProgressWeeklyInsight,
   V2ProgressAnchorSheet,
   V2ThreadEventTimeline,
   V2ThreadEventDetailSheet,
@@ -37,6 +37,7 @@ import { progressTokens } from '@/components/v2/progress/progressTokens';
 import { useAnchorTransitionDeparture, useAnchorTransitionReveal } from '@/navigation/v2/ProgressiveFocusTransition';
 import { useV2ReduceMotion } from '@/hooks/v2';
 import { useTeachingFocus } from '@/hooks/v2/teaching/useTeachingFocus';
+import { discoverGuidance } from '@/hooks/v2/guidance/guidanceRuntime';
 import { useAuthStore } from '@/stores/authStore';
 import { useTeachingQueue } from '@/hooks/v2/teaching/useTeachingQueue';
 import { progressTeachingBeats } from '@/hooks/v2/teaching/progressTeaching';
@@ -57,7 +58,7 @@ export interface V2ProgressScreenProps {
   onNavigateToMilestones?: (anchorId: string) => void;
   /** Opens one milestone's detail (and its replay). */
   onNavigateToMilestone?: (anchorId: string, definitionId: string) => void;
-  /** Opens the full Weekly Insight. Without it the insight card is read-only. */
+  /** Retained host contract; account-level Weekly Insight is no longer presented here. */
   onNavigateToWeeklyInsight?: (anchorId: string) => void;
   testID?: string;
 }
@@ -70,7 +71,6 @@ export const V2ProgressScreen: React.FC<V2ProgressScreenProps> = ({
   onNavigateToVision,
   onNavigateToMilestones,
   onNavigateToMilestone,
-  onNavigateToWeeklyInsight,
   testID = 'v2-progress-screen',
 }) => {
   const insets = useSafeAreaInsets();
@@ -102,7 +102,13 @@ export const V2ProgressScreen: React.FC<V2ProgressScreenProps> = ({
   const [refreshing, setRefreshing] = React.useState(false);
   const [switcherOpen, setSwitcherOpen] = React.useState(false);
   const teachingFocus = useTeachingFocus();
+  const celebrationActive = useCelebrationActive();
   const teachingAccountId = useAuthStore(state => state.user?.id ?? null);
+  React.useEffect(() => {
+    if (teachingFocus.isFocused) {
+      discoverGuidance(teachingAccountId ?? 'guest', 'progress.opened');
+    }
+  }, [teachingAccountId, teachingFocus.isFocused]);
   const reducedMotion = useV2ReduceMotion();
   const scrollRef = React.useRef<ScrollViewInstance>(null);
   const threadTeachingRef = React.useRef<ViewInstance>(null);
@@ -113,10 +119,10 @@ export const V2ProgressScreen: React.FC<V2ProgressScreenProps> = ({
   const controlledScroll = React.useRef(false);
   const [scrolling, setScrolling] = React.useState(false);
   const [rangeMoving, setRangeMoving] = React.useState(false);
-  const teachingQueue = useTeachingQueue({ screenId: 'progress', accountId: teachingAccountId,
+  const teachingQueue = useTeachingQueue({ screenId: 'progress', accountId: teachingAccountId, contextKey: model?.anchorId,
     eligible: model ? progressTeachingBeats({ unmeasured: model.unmeasured, hasWeek: Boolean(model.week), hasRhythm: model.unmeasured || Boolean(model.rhythm && model.heatmap), hasRoute: Boolean(model.route) }) : [],
     cap: 2, isFocused: teachingFocus.isFocused,
-    blocked: teachingFocus.transitioning || !model || loading || refreshing || switcherOpen || Boolean(selectedEvent) || rangeMoving || scrolling });
+    blocked: celebrationActive || teachingFocus.transitioning || !model || loading || refreshing || switcherOpen || Boolean(selectedEvent) || rangeMoving || scrolling });
   const getTeachingRect = React.useCallback(async (target: React.RefObject<ViewInstance | null>) => {
     controlledScroll.current = true;
     try {
@@ -197,7 +203,7 @@ export const V2ProgressScreen: React.FC<V2ProgressScreenProps> = ({
         onScrollEndDrag={() => setScrolling(false)}
         onMomentumScrollBegin={() => { if (!controlledScroll.current) setScrolling(true); }}
         onMomentumScrollEnd={() => setScrolling(false)}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, spacing.xxl) }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -303,22 +309,12 @@ export const V2ProgressScreen: React.FC<V2ProgressScreenProps> = ({
           {/* Course log */}
           <View style={styles.section}>
             <V2ThreadEventTimeline
+              key={model.anchorId}
               events={historyEvents}
               onSelectEvent={handleSelectEvent}
               testID={`${testID}-timeline`}
             />
           </View>
-
-          {/* Weekly Insight: an interpretation of this week; it opens the full view when the host can. */}
-          {model.insight ? (
-            <View style={styles.section}>
-              <V2ProgressWeeklyInsight
-                insight={model.insight}
-                onPress={onNavigateToWeeklyInsight ? () => onNavigateToWeeklyInsight(model.anchorId) : undefined}
-                testID={`${testID}-weekly-insight`}
-              />
-            </View>
-          ) : null}
 
           {/* DEFERRED: Vision/Chart "triangle" shortcut pills. Chart is reached from the route card; the Vision pill is not part of the redesign.
           {onNavigateToVision && (
@@ -404,7 +400,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 22,
     paddingTop: spacing.sm,
-    paddingBottom: 18,
+    paddingBottom: 8,
   },
   iconButton: {
     width: 36,
@@ -416,7 +412,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerSpacer: { width: 36 },
-  titleColumn: { alignItems: 'center', gap: 8 },
+  titleColumn: { alignItems: 'center', gap: 4 },
   screenTitle: { ...typography.labelSM, fontSize: 11, letterSpacing: 3, color: progressTokens.heroText },
   switcher: {
     flexDirection: 'row',
@@ -431,6 +427,6 @@ const styles = StyleSheet.create({
     borderColor: progressTokens.heroHairline,
   },
   switcherText: { ...typography.labelMD, color: progressTokens.heroText, flexShrink: 1 },
-  body: { paddingHorizontal: 18, paddingTop: 22 },
-  section: { marginBottom: 26 },
+  body: { paddingHorizontal: 18, paddingTop: 12 },
+  section: { marginBottom: 12 },
 });

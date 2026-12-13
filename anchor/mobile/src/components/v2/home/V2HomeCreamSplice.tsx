@@ -3,7 +3,7 @@ import { StyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'r
 import Svg, { Path } from 'react-native-svg';
 import { colors } from '@/theme/v2';
 
-export const V2_HOME_SPLICE_HEIGHT = 46;
+export const V2_HOME_SPLICE_HEIGHT = 36;
 /** Where the keel point sits horizontally: exactly the centre axis. */
 export const V2_HOME_SPLICE_KEEL_RATIO = 0.5;
 

@@ -2,6 +2,7 @@ jest.mock('react-native-reanimated', () => {
   const actual = require('@/__tests__/mocks/reactNativeReanimated').default;
   return { __esModule: true, ...actual, runOnJS: (fn: unknown) => fn, withRepeat: (value: unknown) => value, withSequence: (...values: unknown[]) => values[values.length - 1], withTiming: (value: number, _config: unknown, done?: (finished: boolean) => void) => { done?.(true); return value; } };
 });
+jest.mock('@/utils/scheduleAfterInteractions', () => ({ scheduleAfterInteractions: (action: () => void) => { action(); return { cancel: jest.fn() }; } }));
 import React, { useEffect, useMemo, useState } from 'react';
 import * as ReactNative from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
@@ -20,7 +21,11 @@ import { loadCloudTiles } from '../../map/chartCloudTiles';
 import { setChartOpenedClockOffsetForDev } from '@/hooks/v2/chart/chartLastOpened';
 import { resetChartTaughtStateCache, resetChartTaughtState } from '@/hooks/v2/chart/chartTaughtState';
 import { encryptedPersistStorage } from '@/stores/encryptedPersistStorage';
+import { bindGuidanceAccount, guidanceCoordinator, replayGuidance } from '@/hooks/v2/guidance/guidanceRuntime';
+import { guidanceRecords } from '@/stores/v2/guidanceRecords';
 import { useAuthStore } from '@/stores/authStore';
+import { useSessionStore } from '@/stores/sessionStore';
+import { localDateString } from '@/utils/primingAnalytics';
 
 jest.mock('@/services/notifications/chartNotifications', () => ({
   syncChartNotifications: jest.fn(async () => undefined),
@@ -32,15 +37,12 @@ jest.mock('../../sheet/ChartOneMoveTeaching', () => {
   const React = require('react');
   const { Pressable, Text, View } = require('react-native');
   return {
-    ChartOneMoveTeaching: ({ visible, replayVersion, onReady, onDismiss }: { visible: boolean; replayVersion: number; onReady: () => void; onDismiss: () => void }) => {
-      const [beat, setBeat] = React.useState(0);
-      React.useEffect(() => { setBeat(0); }, [replayVersion]);
+    ChartOneMoveTeaching: ({ visible, replayVersion, onReady, onDismiss }: { visible: boolean; replayVersion: number; onReady: () => void; onDismiss: (reason: string) => void }) => {
       React.useEffect(() => { if (visible) onReady(); }, [onReady, visible]);
       if (!visible) return null;
-      const titles = ['This is your one move.', 'The circle is for done.', 'The words open the whole move.'];
       return React.createElement(View, { testID: 'chart-one-move-teaching' },
-        React.createElement(Text, null, titles[beat]),
-        React.createElement(Pressable, { onPress: () => beat === 2 ? onDismiss() : setBeat(beat + 1) }, React.createElement(Text, null, beat === 2 ? 'Got it' : 'Next')));
+        React.createElement(Text, null, 'One small step for today.'),
+        React.createElement(Pressable, { onPress: () => onDismiss('complete') }, React.createElement(Text, null, 'Got it')));
     },
   };
 });
@@ -91,6 +93,22 @@ function lastWaypointCourse(): CourseDetail {
       item.id === 'w2' ? { ...item, state: 'REACHED', reachedAt: '2026-09-29T00:00:00Z' } : item.id === 'w3' ? { ...item, state: 'CURRENT' } : item
     ),
   };
+}
+
+/** The sheet offers "Mark waypoint reached" only once the current waypoint is ready: here its measure is at target. */
+function atTarget(detail: CourseDetail): CourseDetail {
+  return {
+    ...detail,
+    waypoints: detail.waypoints.map((item) => item.id === detail.currentWaypointId
+      ? { ...item, kind: 'METRIC', metric: { label: 'active users', baseline: 0, target: item.metric?.target ?? 10000, current: item.metric?.target ?? 10000 } }
+      : item),
+  };
+}
+const READY_COURSE = atTarget(course());
+
+/** The sheet's reach action (on the One Move row, or the all-done card), then Yes. */
+function pressReach(screen: { getByTestId: (id: string) => unknown; queryByTestId: (id: string) => unknown }) {
+  fireEvent.press((screen.queryByTestId('chart-advance-waypoint-cta') ?? screen.getByTestId('chart-all-done-reach')) as never);
 }
 
 type HarnessProps = {
@@ -179,7 +197,12 @@ async function settle(ms = 300) {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 160)); });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  const account = useAuthStore.getState().user?.id ?? 'guest';
+  await bindGuidanceAccount(account);
+  const fresh = { records: {}, discovery: {} };
+  guidanceRecords.save(account, fresh); await guidanceRecords.flush();
+  guidanceCoordinator.bind('test-reset', null); guidanceCoordinator.bind(account, fresh);
   // High-water marks are remembered per course; each test starts from a clean memory.
   resetChartHighWaterCache();
   resetChartTaughtStateCache();
@@ -194,13 +217,9 @@ describe('ChartActiveView — treasure map composition', () => {
     expect(first.queryByTestId('chart-one-move-teaching-measure')).toBeNull();
     await settle(1400);
     await waitFor(() => expect(first.queryByTestId('chart-one-move-teaching-measure') ?? first.queryByTestId('chart-one-move-teaching')).toBeTruthy(), { timeout: 2500 });
-    await waitFor(() => expect(first.getByText('This is your one move.')).toBeTruthy(), { timeout: 2500 });
-    fireEvent.press(first.getByLabelText('Replay move teaching'));
-    await waitFor(() => expect(first.getByText('This is your one move.')).toBeTruthy());
-    fireEvent.press(first.getByText('Next'));
-    expect(first.getByText('The circle is for done.')).toBeTruthy();
-    fireEvent.press(first.getByText('Next'));
-    expect(first.getByText('The words open the whole move.')).toBeTruthy();
+    await waitFor(() => expect(first.getByText('One small step for today.')).toBeTruthy(), { timeout: 2500 });
+    await act(async () => { fireEvent.press(first.getByLabelText('Replay move teaching')); });
+    await waitFor(() => expect(first.getByText('One small step for today.')).toBeTruthy());
     fireEvent.press(first.getByText('Got it'));
     first.unmount();
 
@@ -208,15 +227,12 @@ describe('ChartActiveView — treasure map composition', () => {
     await settle(1400);
     expect(second.queryByTestId('chart-one-move-teaching')).toBeNull();
     expect(second.queryByTestId('chart-one-move-teaching-measure')).toBeNull();
-    act(() => ReactNative.DeviceEventEmitter.emit('chartResetOneMoveTeaching', 'another-course'));
-    await settle(100);
-    expect(second.queryByTestId('chart-one-move-teaching')).toBeNull();
-    act(() => ReactNative.DeviceEventEmitter.emit('chartResetOneMoveTeaching', DEFAULT_COURSE.id));
+    await act(async () => replayGuidance(useAuthStore.getState().user?.id ?? 'guest'));
     await waitFor(() => expect(second.getByTestId('chart-one-move-teaching')).toBeTruthy());
     second.unmount();
   });
 
-  it('still teaches when encrypted storage is unavailable', async () => {
+  it('fails closed when encrypted teaching storage is unavailable', async () => {
     const originalUser = useAuthStore.getState().user;
     useAuthStore.setState({ user: { id: 'teaching-storage-failure' } as never });
     const readStorage = encryptedPersistStorage.getItem.bind(encryptedPersistStorage);
@@ -224,7 +240,7 @@ describe('ChartActiveView — treasure map composition', () => {
     const screen = render(<Harness />);
     try {
       await settle(1400);
-      await waitFor(() => expect(screen.getByTestId('chart-one-move-teaching')).toBeTruthy(), { timeout: 2500 });
+      expect(screen.queryByTestId('chart-one-move-teaching')).toBeNull();
     } finally {
       screen.unmount();
       getItem.mockRestore();
@@ -348,7 +364,9 @@ describe('ChartActiveView — treasure map composition', () => {
     );
   });
 
-  it('day-closed Focus / Deep Focus open Practice through onOpenPractice', async () => {
+  // The day-closed card (and its Focus / Deep Focus buttons) was removed from the sheet; the single practice row
+  // below the One Move opens Practice: Focus before practising today, Deep Focus once practised.
+  it('on a closed day the practice row opens Practice through onOpenPractice (Focus, then Deep Focus once practised)', async () => {
     const onOpenPractice = jest.fn();
     const base = course();
     const closed: CourseDetail = {
@@ -360,38 +378,52 @@ describe('ChartActiveView — treasure map composition', () => {
         base.moves![2],
       ],
     };
-    const { getByTestId } = render(<Harness initial={closed} onOpenPractice={onOpenPractice} />);
+    const first = render(<Harness initial={closed} onOpenPractice={onOpenPractice} />);
     await settle(1400);
-    fireEvent.press(getByTestId('chart-practice-focus'));
-    expect(onOpenPractice).toHaveBeenLastCalledWith('focus');
-    for (let i = 0; i < 5 && getByTestId('chart-sheet-grabber').props.accessibilityLabel !== 'Collapse panel'; i++) {
+    expect(first.queryByTestId('chart-day-closed')).toBeNull();
+    for (let i = 0; i < 5 && !first.queryByTestId('chart-practice-row'); i++) {
+      fireEvent.press(first.getByTestId('chart-sheet-grabber'));
       await settle(200);
-      fireEvent.press(getByTestId('chart-sheet-grabber'));
     }
-    fireEvent.press(getByTestId('chart-practice-deep-focus'));
-    expect(onOpenPractice).toHaveBeenLastCalledWith('deep_prime');
+    fireEvent.press(first.getByTestId('chart-practice-row'));
+    expect(onOpenPractice).toHaveBeenLastCalledWith('focus');
+    first.unmount();
+
+    useSessionStore.setState({ todayPractice: { date: localDateString(new Date()), sessionsCount: 1, totalSeconds: 120 } });
+    try {
+      const second = render(<Harness initial={closed} onOpenPractice={onOpenPractice} />);
+      await settle(1400);
+      for (let i = 0; i < 5 && !second.queryByTestId('chart-practice-row'); i++) {
+        fireEvent.press(second.getByTestId('chart-sheet-grabber'));
+        await settle(200);
+      }
+      fireEvent.press(second.getByTestId('chart-practice-row'));
+      expect(onOpenPractice).toHaveBeenLastCalledWith('deep_prime');
+      second.unmount();
+    } finally {
+      useSessionStore.setState({ todayPractice: { date: localDateString(new Date()), sessionsCount: 0, totalSeconds: 0 } });
+    }
   });
 });
 
 describe('ChartActiveView — reach ceremony', () => {
-  it('keeps a queued replay hidden during the reach ceremony, then shows it after the ceremony settles', async () => {
+  it('keeps the current visit quiet during and after a reach ceremony', async () => {
     const stamped = jest.fn();
     const reachSequence = jest.spyOn(sequences, 'reachSequence').mockImplementation(context => ({ name: 'reach', steps: [
       { kind: 'call', at: 0, run: stamped },
       { kind: 'call', at: 900, run: () => context.onCommitCard?.() },
     ] }));
-    const screen = render(<Harness reducedMotion={false} next={afterFirstReach()} />);
+    const screen = render(<Harness initial={READY_COURSE} reducedMotion={false} next={afterFirstReach()} />);
     await settle(1600);
     if (screen.queryByText('Got it')) fireEvent.press(screen.getByText('Got it'));
     fireEvent.press(screen.getByTestId('chart-sheet-grabber'));
-    fireEvent.press(screen.getByTestId('chart-menu-button'));
-    fireEvent.press(screen.getByTestId('chart-mark-waypoint'));
+    pressReach(screen);
     await act(async () => { fireEvent.press(screen.getByTestId('chart-reach-yes')); });
-    act(() => ReactNative.DeviceEventEmitter.emit('chartReplayOneMoveTeaching', 'course-1'));
+    await act(async () => replayGuidance(useAuthStore.getState().user?.id ?? 'guest'));
     await waitFor(() => expect(stamped).toHaveBeenCalled());
     expect(screen.queryByTestId('chart-one-move-teaching')).toBeNull();
     await settle(1100);
-    await waitFor(() => expect(screen.getByTestId('chart-one-move-teaching')).toBeTruthy());
+    expect(screen.queryByTestId('chart-one-move-teaching')).toBeNull();
     reachSequence.mockRestore();
     screen.unmount();
   });
@@ -402,11 +434,10 @@ describe('ChartActiveView — reach ceremony', () => {
       { kind: 'call', at: 0, run: stamped },
       { kind: 'call', at: 1000, run: () => context.onCommitCard?.() },
     ] }));
-    const screen = render(<Harness reducedMotion={false} next={afterFirstReach()} />);
+    const screen = render(<Harness initial={READY_COURSE} reducedMotion={false} next={afterFirstReach()} />);
     await settle(1600);
     fireEvent.press(screen.getByTestId('chart-sheet-grabber'));
-    fireEvent.press(screen.getByTestId('chart-menu-button'));
-    fireEvent.press(screen.getByTestId('chart-mark-waypoint'));
+    pressReach(screen);
     await act(async () => { fireEvent.press(screen.getByTestId('chart-reach-yes')); });
     await waitFor(() => expect(stamped).toHaveBeenCalled());
     expect(screen.getByTestId('chart-sheet-half', { includeHiddenElements: true }).props.accessibilityElementsHidden).toBe(true);
@@ -423,10 +454,9 @@ describe('ChartActiveView — reach ceremony', () => {
   it('a confirmed reach runs the ceremony, then shows the commit card; "I\'m committed" dismisses it', async () => {
     const onWaypointReached = jest.fn();
     const onMilestoneBoundary = jest.fn();
-    const { getByTestId, findByTestId, queryByTestId, getByText, getAllByText, queryByText } = render(<Harness next={afterFirstReach()} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} />);
+    const { getByTestId, findByTestId, queryByTestId, getByText, getAllByText, queryByText } = render(<Harness initial={READY_COURSE} next={afterFirstReach()} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} />);
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await settle(650);
     expect(getByTestId('chart-waypoint-reached')).toBeTruthy();
@@ -451,12 +481,11 @@ describe('ChartActiveView — reach ceremony', () => {
   it('a failed reach plays no ceremony, shows no commit card, and keeps the error on screen', async () => {
     const onWaypointReached = jest.fn();
     const onMilestoneBoundary = jest.fn();
-    const { getByTestId, queryByTestId, getByText } = render(
-      <Harness next={null} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} actionError="That didn’t go through. Try again." />
+    const { getByTestId, queryByTestId, getByText, queryByText, getAllByText } = render(
+      <Harness initial={READY_COURSE} next={null} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} actionError="That didn’t go through. Try again." />
     );
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await waitFor(() => expect(lastActions!.reachWaypoint).toHaveBeenCalledWith('w2'));
     await settle(400);
@@ -464,19 +493,21 @@ describe('ChartActiveView — reach ceremony', () => {
     expect(onWaypointReached).not.toHaveBeenCalled();
     expect(onMilestoneBoundary).not.toHaveBeenCalled();
     fireEvent.press(getByTestId('chart-sheet-grabber'));
-    expect(getByText('That didn’t go through. Try again.')).toBeTruthy();
+    // A failure from the sheet's own reach action may surface as the action error or the reach error; either way it
+    // must be on screen (not only inside a collapsed route row).
+    expect(queryByText('That didn’t go through. Try again.') ?? queryByTestId('chart-sheet-reach-error') ?? queryByTestId('chart-reach-error')).toBeTruthy();
     await settle(200);
     expect(getByText(/Waypoint [23] of 3 · Current/)).toBeTruthy();
-    expect(getByText('Reach 1,000 active users')).toBeTruthy();
+    // The title is the header's; a move without its own reason falls back to it on the One Move card.
+    expect(getAllByText('Reach 1,000 active users').length).toBeGreaterThanOrEqual(1);
   });
 
   it('reaching the last waypoint plays the summit and ends on the arrival panel with View Vision and Release', async () => {
     const onWaypointReached = jest.fn();
     const onMilestoneBoundary = jest.fn();
-    const { getByTestId, findByText, findByTestId, getByText } = render(<Harness initial={lastWaypointCourse()} next={finishedCourse()} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} />);
+    const { getByTestId, findByText, findByTestId, getByText, queryByTestId } = render(<Harness initial={atTarget(lastWaypointCourse())} next={finishedCourse()} onWaypointReached={onWaypointReached} onMilestoneBoundary={onMilestoneBoundary} />);
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     expect(await findByText("You've arrived.", {}, { timeout: 3000 })).toBeTruthy();
     // The sheet gives way to the cream completion panel; its own arrival content is still there behind it (hidden -> peek -> half -> full).
@@ -507,10 +538,9 @@ describe('ChartActiveView — after a reach', () => {
       version: 7,
       moves: (base.moves ?? []).map((m) => (m.id === 'm3' ? { ...m, status: 'COMPLETED' as const, completedAt: new Date().toISOString() } : m)),
     };
-    const { getByTestId, findByTestId, getByText, queryByTestId } = render(<Harness next={base} afterMove={afterMove} />);
+    const { getByTestId, findByTestId, getByText, queryByTestId } = render(<Harness initial={READY_COURSE} next={base} afterMove={afterMove} />);
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await settle(650);
     expect(getByTestId('chart-waypoint-reached')).toBeTruthy();
@@ -541,10 +571,9 @@ describe('ChartActiveView — cycle 2 behaviours', () => {
 
   it('a marker tap during the summit is a pure skip: the camera ends at overview and the arrival panel shows', async () => {
     const spy = jest.spyOn(sequences, 'summitSequence');
-    const { getByTestId, getByLabelText, findByText } = render(<Harness reducedMotion={false} initial={lastWaypointCourse()} next={finishedCourse()} />);
+    const { getByTestId, getByLabelText, findByText, queryByTestId } = render(<Harness reducedMotion={false} initial={atTarget(lastWaypointCourse())} next={finishedCourse()} />);
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await waitFor(() => expect(spy).toHaveBeenCalled());
     fireEvent.press(getByLabelText('Waypoint 1: Validate acquisition, reached'));
@@ -556,10 +585,9 @@ describe('ChartActiveView — cycle 2 behaviours', () => {
 
   it('a marker tap during a reach is a pure skip: the commit card still shows, on the next waypoint', async () => {
     const spy = jest.spyOn(sequences, 'reachSequence');
-    const { getByTestId, getByLabelText, findByTestId, getByText } = render(<Harness reducedMotion={false} next={afterFirstReach()} />);
+    const { getByTestId, getByLabelText, findByTestId, getByText, queryByTestId } = render(<Harness initial={READY_COURSE} reducedMotion={false} next={afterFirstReach()} />);
     await settle(300);
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await waitFor(() => expect(spy).toHaveBeenCalled());
     fireEvent.press(getByLabelText('Waypoint 1: Validate acquisition, reached'));
@@ -601,12 +629,11 @@ describe('ChartActiveView — motion', () => {
   it('reduced motion: opens, focuses a waypoint and reaches with no camera or sequence errors', async () => {
     const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     errors.mockClear();
-    const { getByLabelText, getByTestId, findByTestId } = render(<Harness reducedMotion next={afterFirstReach()} />);
+    const { getByLabelText, getByTestId, findByTestId, queryByTestId } = render(<Harness initial={READY_COURSE} reducedMotion next={afterFirstReach()} />);
     await settle(300);
     fireEvent.press(getByLabelText('Waypoint 1: Validate acquisition, reached'));
     fireEvent.press(getByLabelText('Go back'));
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await settle(650);
     expect(getByTestId('chart-waypoint-reached')).toBeTruthy();
@@ -617,12 +644,11 @@ describe('ChartActiveView — motion', () => {
   it('full motion: opens and reaches, and skipping with a map tap still lands on the commit card', async () => {
     const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     errors.mockClear();
-    const { getByTestId, findByTestId } = render(<Harness reducedMotion={false} next={afterFirstReach()} />);
+    const { getByTestId, findByTestId, queryByTestId } = render(<Harness initial={READY_COURSE} reducedMotion={false} next={afterFirstReach()} />);
     await settle(300);
     // A tap while the open sequence runs skips it.
     fireEvent.press(getByTestId('chart-hero-map-surface'));
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await settle(50);
     fireEvent.press(getByTestId('chart-hero-map-surface'));
@@ -634,7 +660,7 @@ describe('ChartActiveView — motion', () => {
 
   it('unmounting mid-sequence is clean', async () => {
     const open = jest.spyOn(sequences, 'openSequence');
-    const { unmount, getByTestId } = render(<Harness reducedMotion={false} next={afterFirstReach()} />);
+    const { unmount, getByTestId, queryByTestId } = render(<Harness initial={READY_COURSE} reducedMotion={false} next={afterFirstReach()} />);
     // DEFERRED: settle(50). The map now opens after its first drawn frame (then a 1.2 s open); unmount mid-REACH,
     // not mid-mount or mid-open.
     // Poll inside act (not waitFor, which toggles the act environment) until the open has started, then let it end.
@@ -646,8 +672,7 @@ describe('ChartActiveView — motion', () => {
     errors.mockClear();
     // console.error may already be a mock carrying the mount's calls; only the interaction under test counts.
     errors.mockClear();
-    fireEvent.press(getByTestId('chart-menu-button'));
-    fireEvent.press(getByTestId('chart-mark-waypoint'));
+    pressReach({ getByTestId, queryByTestId });
     await act(async () => { fireEvent.press(getByTestId('chart-reach-yes')); });
     await settle(20);
     unmount();

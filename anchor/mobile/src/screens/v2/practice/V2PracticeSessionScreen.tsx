@@ -9,6 +9,7 @@ import { useAnchorStore } from '@/stores/anchorStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { PracticeCompletionService } from '@/services/PracticeCompletionService';
+import { AnalyticsEvents, AnalyticsService } from '@/services/AnalyticsService';
 import { isBackendAnchorId } from '@/services/BackendAnchorService';
 import { markStabilizationStage, traceStabilizationStage } from '@/utils/stabilizationDiagnostics';
 import { useV2Vision } from '@/hooks/v2/vision';
@@ -20,8 +21,10 @@ import { V2DeepFocusActiveScreen } from './deepFocus/V2DeepFocusActiveScreen';
 import { isDeepFocusDuration } from './deepFocus/deepFocusTimeline';
 import { V2CinematicSessionScreen, type PreparedCinematicSession, type CinematicCompletion } from './visualize/V2CinematicSessionScreen';
 import { isV2VisualizeDuration } from './visualize/visualizeVisionPlan';
+import { guideForVoice, loadBeatMap, trackForDuration } from './visualize/guided/visualizeBeatMap';
 import type { V2PracticeCompletionResult } from './practiceRoutes';
 import { useMilestonePresentationHold } from '@/hooks/v2/milestones/useMilestonePresentationHold';
+import { calculateOptimisticPracticeGain } from '@/utils/threadStrength';
 
 type Props = {
   anchorId: string;
@@ -96,12 +99,16 @@ export function V2PracticeSessionScreen({
     void recordVisionView();
   }, [mode, recordVisionView, visionIdForView]);
   const [visualizeCompletion, setVisualizeCompletion] = useState<CinematicCompletion | null>(null);
+  const visualizePlaybackSeconds = mode === 'visualize' && isV2VisualizeDuration(durationSeconds)
+    ? Math.round(loadBeatMap(trackForDuration(durationSeconds), guideForVoice(voice ?? defaultVisualizeSettings?.guidanceVoice ?? 'female')).durationMs / 1000)
+    : durationSeconds;
+  const completedVisualizeSeconds = visualizeCompletion?.record?.completedDurationSeconds ?? visualizePlaybackSeconds;
   const visualizeReturned = useRef(false);
   const finishVisualize = useCallback(() => {
     if (!visualizeCompletion || visualizeReturned.current) return;
     visualizeReturned.current = true;
-    onCompleted({ mode: 'visualize', durationSeconds, saved: visualizeCompletion.saved });
-  }, [durationSeconds, onCompleted, visualizeCompletion]);
+    onCompleted({ mode: 'visualize', durationSeconds: completedVisualizeSeconds, saved: visualizeCompletion.saved });
+  }, [completedVisualizeSeconds, onCompleted, visualizeCompletion]);
   const visualizeRecord = useSessionStore(state => visualizeCompletion?.record?.id
     ? state.practiceHistory.find(record => record.id === visualizeCompletion.record!.id) : undefined);
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
@@ -119,6 +126,15 @@ export function V2PracticeSessionScreen({
   const [focusPhase, setFocusPhase] = useState<'active' | 'complete'>('active');
   useMilestonePresentationHold(mode === 'visualize' ? !visualizeCompletion : focusPhase !== 'complete');
   const [focusSaveState, setFocusSaveState] = useState<'saving' | FocusSaveWaitResult>('saving');
+
+  // Auto-reconciliation: if the session completes while the UI is showing the delayed/unknown state,
+  // reconcile immediately to 'saved' so the user doesn't stay stranded on the timeout message.
+  useEffect(() => {
+    if (focusSaveState !== 'unknown' || !focusSessionId) return;
+    if (focusSessionRecord) {
+      setFocusSaveState('saved');
+    }
+  }, [focusSaveState, focusSessionId, focusSessionRecord]);
   const focusCompletionStartedRef = useRef(false);
   const focusSessionRequestRef = useRef<{ sessionId: string; sessionData: FocusSessionData } | null>(null);
   const [strengthSnapshot, setStrengthSnapshot] = useState<{
@@ -212,6 +228,14 @@ export function V2PracticeSessionScreen({
         } catch {
           // A rejection is a confirmed failure. Retry reuses this same session ID.
           setFocusSaveState('failed');
+          AnalyticsService.track(AnalyticsEvents.PRACTICE_FAILED, {
+            practice_mode: mode,
+            session_id: sessionId,
+            anchor_id: anchor?.id,
+            planned_duration_ms: sessionData.plannedDurationSeconds * 1000,
+            actual_duration_ms: sessionData.actualDurationSeconds * 1000,
+            error_code: 'focus_durable_receipt_failed',
+          });
           throw new Error('Focus session durable receipt failed');
         }
 
@@ -227,15 +251,27 @@ export function V2PracticeSessionScreen({
         const resolvedBefore =
           sessionRecord?.threadStrengthBefore ??
           (typeof beforeStrength === 'number' ? beforeStrength : null);
-        const resolvedAfter =
+        let resolvedAfter =
           sessionRecord?.threadStrengthAfter ??
           (typeof freshAnchor?.threadStrength === 'number'
             ? freshAnchor.threadStrength
-            : resolvedBefore);
+            : undefined);
+
+        if (typeof resolvedAfter !== 'number' && anchor) {
+          const optimistic = calculateOptimisticPracticeGain({
+            currentStrength: resolvedBefore,
+            practiceType: mode,
+            durationSeconds: sessionData.actualDurationSeconds,
+            isFirstPracticeEver: typeof resolvedBefore !== 'number' || resolvedBefore === 0,
+            isFirstSessionToday: true,
+            priorEligibleSecondsToday: 0,
+          });
+          resolvedAfter = optimistic.afterStrength;
+        }
 
         setStrengthSnapshot({
           before: resolvedBefore,
-          after: resolvedAfter,
+          after: resolvedAfter ?? resolvedBefore,
         });
       })();
 
@@ -280,7 +316,7 @@ export function V2PracticeSessionScreen({
       const result = persistence
         ? await traceStabilizationStage('focus.receipt', () => waitForFocusSave(persistence, FOCUS_SAVE_UI_WAIT_MS))
         : 'failed';
-      setFocusSaveState(result);
+      setFocusSaveState((current) => (current === 'saved' ? 'saved' : result));
       markStabilizationStage('focus.complete-state');
       setFocusPhase('complete');
     },
@@ -290,6 +326,15 @@ export function V2PracticeSessionScreen({
   const retryFocusPersistence = useCallback(async () => {
     const request = focusSessionRequestRef.current;
     if (!request || focusSaveState === 'saved' || focusSaveState === 'saving') return;
+    const resolvedAccountId = accountId ?? anchor?.userId ?? 'local-user';
+    const sessionSavedLocally = focusSessionId
+      ? useSessionStore.getState().practiceHistory.some((p) => p.id === focusSessionId)
+      : false;
+    if (sessionSavedLocally) {
+      void PracticeCompletionService.flush(resolvedAccountId).catch(() => undefined);
+      setFocusSaveState('saved');
+      return;
+    }
     let receipt = focusEndingPromiseRef.current;
     if (focusSaveState === 'failed') {
       // The canonical service is idempotent by account + this stable session ID.
@@ -297,8 +342,8 @@ export function V2PracticeSessionScreen({
     }
     if (!receipt) return;
     const result = await waitForFocusSave(receipt, FOCUS_SAVE_UI_WAIT_MS);
-    setFocusSaveState(result);
-  }, [focusSaveState, startFocusPersistence]);
+    setFocusSaveState((current) => (current === 'saved' ? 'saved' : result));
+  }, [accountId, anchor?.userId, focusSaveState, focusSessionId, startFocusPersistence]);
 
   const handleDone = useCallback(() => {
     // Continue has a semantic destination: the Practice hub. The parent clears
@@ -357,9 +402,12 @@ export function V2PracticeSessionScreen({
   // when the full duration has run, through the Visualize completion contract.
   if (mode === 'visualize') {
     if (visualizeCompletion) return <V2FocusCompleteScreen
-      anchor={preparedVisualize?.anchor ?? anchor} practiceTitle="Visualize" enterFrom="cream" durationSeconds={durationSeconds}
+      anchor={preparedVisualize?.anchor ?? anchor} practiceTitle="Visualize" enterFrom="cream" durationSeconds={completedVisualizeSeconds}
       beforeStrength={visualizeRecord?.threadStrengthBefore ?? visualizeCompletion.record?.threadStrengthBefore}
       afterStrength={visualizeRecord?.threadStrengthAfter ?? visualizeCompletion.record?.threadStrengthAfter}
+      strengthResultVerified={Boolean((visualizeRecord ?? visualizeCompletion.record)?.syncState === 'synced'
+        && Number.isFinite((visualizeRecord ?? visualizeCompletion.record)?.threadStrengthBefore)
+        && Number.isFinite((visualizeRecord ?? visualizeCompletion.record)?.threadStrengthAfter))}
       sessionSaved={visualizeCompletion.saved}
       sessionId={visualizeCompletion.record?.id ?? null}
       onDone={finishVisualize}
@@ -432,6 +480,7 @@ export function V2PracticeSessionScreen({
         durationSeconds={durationSeconds}
         beforeStrength={currentBeforeStrength}
         afterStrength={currentAfterStrength}
+        strengthResultVerified={Boolean(focusSessionRecord?.syncState === 'synced' && Number.isFinite(focusSessionRecord.threadStrengthBefore) && Number.isFinite(focusSessionRecord.threadStrengthAfter))}
         sessionSaved={focusSaveState === 'saved'}
         sessionSaveState={focusSaveState}
         onRetrySave={() => void retryFocusPersistence()}

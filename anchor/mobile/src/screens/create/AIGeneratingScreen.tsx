@@ -17,15 +17,16 @@ import { type StackNavigationProp } from '@react-navigation/stack';
 import { Clock3 } from 'lucide-react-native';
 
 import { SigilSvg } from '@/components/common/SigilSvg';
-import { API_URL } from '@/config';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotionEnabled';
 import { useTrialStatus } from '@/hooks/useTrialStatus';
 import { ErrorTrackingService } from '@/services/ErrorTrackingService';
 import { PerformanceMonitoring } from '@/services/PerformanceMonitoring';
-import { AuthService } from '@/services/AuthService';
+import { AUTH_RECOVERY, CreationAuthError } from '@/services/CreationAuthError';
+import { generateAuthorizedAnchor } from '@/services/AnchorCreationSession';
 import { FrictionAnalytics } from '@/services/FrictionAnalytics';
 import { useAuthStore } from '@/stores/authStore';
-import { useFirstAnchorFlowStore } from '@/stores/firstAnchorFlowStore';
+import { useFirstAnchorFlowStore, flushFirstAnchorFlowDraft } from '@/stores/firstAnchorFlowStore';
+import { captureCreationAuthContext } from '@/services/CreationAuthContext';
 import { colors, typography } from '@/theme';
 import type { RootStackParamList } from '@/types';
 import { isCompactPhoneViewport } from '@/utils/layout';
@@ -33,7 +34,7 @@ import { logger } from '@/utils/logger';
 
 type AIGeneratingRouteProp = RouteProp<RootStackParamList, 'AIGenerating'>;
 type AIGeneratingNavigationProp = StackNavigationProp<RootStackParamList, 'AIGenerating'>;
-type GenerationFailure = 'connection' | 'generic' | null;
+type GenerationFailure = 'auth' | 'connection' | 'generic' | null;
 
 const GENERATION_TIMEOUT_MS = 180_000;
 const ESTIMATED_PROGRESS_CAP = 94;
@@ -202,30 +203,21 @@ export default function AIGeneratingScreen() {
     }, 800);
 
     try {
-      const token = await AuthService.getIdToken();
-      const response = await fetch(`${API_URL}/api/ai/enhance`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      const context = captureCreationAuthContext();
+      let requestKey = useFirstAnchorFlowStore.getState().draft?.generationRequestKey;
+      if (!requestKey) {
+        requestKey = `generation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        useFirstAnchorFlowStore.getState().updateDraft({ generationRequestKey: requestKey });
+      }
+      await flushFirstAnchorFlowDraft();
+      context.assertCurrent();
+      if (useFirstAnchorFlowStore.getState().draft?.generationRequestKey !== requestKey) throw new Error('Creation draft changed. Retry your current draft.');
+      const result = await generateAuthorizedAnchor({
           sigilSvg: actualStructure,
           styleChoice,
           intentionText,
-          anchorId: `temp-${Date.now()}`,
-          provider: 'gemini',
-          tier: 'premium',
           generationAttempt: generationAttemptRef.current,
-        }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || errorData.error || 'AI enhancement failed');
-      }
-
-      const result = await response.json();
+        }, requestKey, controller.signal);
       trace.putAttribute('variation_count', Array.isArray(result.variations) ? result.variations.length : 0);
       trace.stop({ success: true });
       FrictionAnalytics.stepCompleted('anchor_creation', 'ai_generating', {
@@ -254,7 +246,7 @@ export default function AIGeneratingScreen() {
           reinforcedSigilSvg,
           structureVariant,
           styleChoice,
-          variations: result.variations,
+          variations: result.variations ?? [],
           reinforcementMetadata,
           prompt: result.prompt || '',
           negativePrompt: result.negativePrompt || '',
@@ -270,25 +262,28 @@ export default function AIGeneratingScreen() {
       if (!isMountedRef.current) return;
 
       const connectionFailure = isConnectionError(error) && !(error instanceof Error && error.name === 'AbortError');
-      const errorCode = connectionFailure
+      const authFailure = error instanceof CreationAuthError;
+      const errorCode = authFailure ? 'firebase_auth_failed' : connectionFailure
         ? 'network_error'
         : error instanceof Error && error.name === 'AbortError'
           ? 'ai_generation_timeout'
           : 'ai_generation_failed';
       setEstimatedProgress(0);
-      setFailure(connectionFailure ? 'connection' : 'generic');
+      setFailure(authFailure ? 'auth' : connectionFailure ? 'connection' : 'generic');
       useFirstAnchorFlowStore.getState().updateDraft({ generationStatus: 'error' });
       FrictionAnalytics.flowError('anchor_creation', 'ai_generating', errorCode, {
         style_id: styleChoice,
         category,
         attempt: generationAttemptRef.current,
       });
-      ErrorTrackingService.captureException(error, {
-        screen: 'AIGeneratingScreen',
-        action: 'generate_ai_variations',
-        style_choice: styleChoice,
-      });
-      logger.error('[AIGenerating] AI generation error', error);
+      if (!authFailure) {
+        ErrorTrackingService.captureException(error, {
+          screen: 'AIGeneratingScreen',
+          action: 'generate_ai_variations',
+          style_choice: styleChoice,
+        });
+        logger.error('[AIGenerating] AI generation error', error);
+      }
     } finally {
       clearGenerationResources(true);
       isGeneratingRef.current = false;
@@ -391,10 +386,10 @@ export default function AIGeneratingScreen() {
             <View style={styles.errorState} accessibilityLiveRegion="polite">
               <Text style={styles.eyebrow}>{failure === 'connection' ? 'Connection Lost' : 'Generation paused'}</Text>
               <Text style={styles.errorTitle}>
-                {failure === 'connection' ? 'Connection Lost' : 'We couldn’t finish this generation.'}
+                {failure === 'auth' ? 'We couldn’t verify your session.' : failure === 'connection' ? 'Connection Lost' : 'We couldn’t finish this generation.'}
               </Text>
               <Text style={styles.errorBody}>
-                {failure === 'connection' ? 'Your choices are saved.' : 'Your structure and style are still here.'}
+                {failure === 'auth' ? AUTH_RECOVERY : failure === 'connection' ? 'Your choices are saved.' : 'Your structure and style are still here.'}
               </Text>
               <View style={styles.errorActions}>
                 <Pressable
@@ -405,7 +400,7 @@ export default function AIGeneratingScreen() {
                 >
                   <Text style={styles.primaryActionLabel}>{failure === 'connection' ? 'Retry' : 'Try Again'}</Text>
                 </Pressable>
-                {failure === 'generic' ? (
+                {failure !== 'connection' ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Back to style"

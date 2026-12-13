@@ -5,6 +5,7 @@ import { AuthService } from '@/services/AuthService';
 import PostAuthFlowService from '@/services/PostAuthFlowService';
 import { AnalyticsService } from '@/services/AnalyticsService';
 import { playCreationSound } from '@/services/CreationSounds';
+import * as AppleAuthentication from 'expo-apple-authentication';
 
 jest.mock('@/services/CreationSounds', () => ({ playCreationSound: jest.fn() }));
 
@@ -73,7 +74,15 @@ jest.mock('@/components/v2/anchor/CircularAnchorRenderer', () => ({
   },
 }));
 
-jest.mock('expo-apple-authentication', () => ({ isAvailableAsync: jest.fn().mockResolvedValue(true) }));
+jest.mock('expo-apple-authentication', () => ({
+  isAvailableAsync: jest.fn().mockResolvedValue(true),
+  AppleAuthenticationButtonType: { CONTINUE: 'CONTINUE' },
+  AppleAuthenticationButtonStyle: { BLACK: 'BLACK' },
+  AppleAuthenticationButton: (props: any) => {
+    const { Pressable, Text } = require('react-native');
+    return <Pressable {...props} testID="native-apple-button"><Text>Continue with Apple</Text></Pressable>;
+  },
+}));
 
 jest.mock('@/services/AuthService', () => ({
   AuthService: {
@@ -113,15 +122,35 @@ describe('V2SealedSaveScreen', () => {
     expect(playCreationSound).toHaveBeenCalledWith('onboardingSealed');
   });
 
-  it('shows the sealed Anchor, the line, and all three account options plus the skip', () => {
+  it('uses the native Apple button and completes the account save', async () => {
+    (AuthService.signInWithApple as jest.Mock).mockResolvedValue({ user: { id: 'apple-user' }, token: 'token' });
+    const props = setup();
+    const button = await screen.findByTestId('native-apple-button');
+    expect(button.props.buttonType).toBe('CONTINUE');
+    expect(button.props.buttonStyle).toBe('BLACK');
+    fireEvent.press(button);
+    await waitFor(() => expect(props.onAccountReady).toHaveBeenCalledWith({ id: 'apple-user' }));
+    expect(AuthService.signInWithApple).toHaveBeenCalledWith({ allowBackendCreate: true });
+  });
+
+  it('keeps Google and email available when Apple is unsupported on Android', async () => {
+    (AppleAuthentication.isAvailableAsync as jest.Mock).mockResolvedValueOnce(false);
     setup();
-    expect(screen.getByTestId('v2-sealed-save-coin')).toBeTruthy();
-    expect(screen.getByText(/YOUR ANCHOR/)).toBeTruthy();
-    expect(screen.getByText(/I am financially free/)).toBeTruthy();
-    expect(screen.getByText('Save your progress')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByLabelText('Continue with Apple')).toBeNull());
     expect(screen.getByLabelText('Continue with Google')).toBeTruthy();
     expect(screen.getByLabelText('Continue with email')).toBeTruthy();
-    expect(screen.getByLabelText('Continue without an account')).toBeTruthy();
+  });
+
+  it('shows the sealed Anchor, the line, and all three account options plus the skip', async () => {
+    setup();
+    expect(screen.getByTestId('v2-sealed-save-coin')).toBeTruthy();
+    expect(screen.getByText(/Your Anchor is sealed\./)).toBeTruthy();
+    expect(screen.getByText(/I am financially free/)).toBeTruthy();
+    expect(screen.getByText('Back up your Anchor')).toBeTruthy();
+    expect(screen.getByLabelText('Continue with Google')).toBeTruthy();
+    expect(await screen.findByLabelText('Continue with Apple')).toBeTruthy();
+    expect(screen.getByLabelText('Continue with email')).toBeTruthy();
+    expect(screen.getByLabelText('Continue on this device only')).toBeTruthy();
     expect(screen.getByLabelText('Already have an account? Sign in')).toBeTruthy();
   });
 
@@ -157,8 +186,8 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.press(screen.getByTestId('v2-sealed-save-skip'));
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_guest_chosen', { context: 'onboarding_save' });
     await waitFor(() => expect(props.onContinueWithout).toHaveBeenCalledTimes(1));
-    expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
-    expect(screen.getByText(/saved on this device/)).toBeTruthy();
+    expect(screen.getByText('Your Anchor is ready.')).toBeTruthy();
+    expect(screen.getByText(/Saved locally on this device/)).toBeTruthy();
     expect(AuthService.signUpWithEmail).not.toHaveBeenCalled();
     fireEvent.press(screen.getByTestId('v2-sealed-save-home'));
     expect(props.onContinue).toHaveBeenCalledWith('guest');
@@ -170,7 +199,7 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.press(screen.getByTestId('v2-sealed-save-skip'));
     await waitFor(() => expect(screen.getByText('Your Anchor could not be saved on this device. Try again.')).toBeTruthy());
     expect(props.onContinueWithout).not.toHaveBeenCalled();
-    expect(screen.queryByText('PROGRESS SAVED')).toBeNull();
+    expect(screen.queryByText('Your Anchor is ready.')).toBeNull();
   });
 
   it('creating an account saves the Anchor, then confirms with cloud copy', async () => {
@@ -180,17 +209,33 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-email'), 'me@example.com');
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
     fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
-    await waitFor(() => expect(screen.getByText('PROGRESS SAVED')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
     expect(AuthService.signUpWithEmail).toHaveBeenCalledWith('me@example.com', 'longenough1');
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_started', expect.objectContaining({ context: 'onboarding_save', method: 'email', mode: 'create' }));
     expect(AnalyticsService.track).toHaveBeenCalledWith('auth_succeeded', expect.objectContaining({ context: 'onboarding_save', method: 'email', mode: 'create' }));
     expect(AnalyticsService.track).not.toHaveBeenCalledWith('auth_failed', expect.anything());
     expect(PostAuthFlowService.run).toHaveBeenCalled();
     expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-account' }));
-    expect(screen.getByText(/saved to your account/)).toBeTruthy();
+    expect(screen.getByText(/Backed up to your account/)).toBeTruthy();
     expect(props.onContinueWithout).not.toHaveBeenCalled();
     fireEvent.press(screen.getByTestId('v2-sealed-save-home'));
     expect(props.onContinue).toHaveBeenCalledWith('account');
+  });
+
+  it('creating an account does not flash Anchor Pro required state when totalAnchorsCreated updates on save', async () => {
+    (AuthService.signUpWithEmail as jest.Mock).mockResolvedValue({ user: { id: 'new-account', totalAnchorsCreated: 0 }, token: 'token' });
+    (PostAuthFlowService.run as jest.Mock).mockImplementation(async () => {
+      mockSignedInUser = { id: 'new-account', totalAnchorsCreated: 1 };
+    });
+    setup();
+    fireEvent.press(screen.getByTestId('v2-sealed-save-email-toggle'));
+    fireEvent.changeText(screen.getByTestId('v2-sealed-save-email'), 'me@example.com');
+    fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
+    fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
+
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
+    expect(screen.queryByText('Anchor Pro required')).toBeNull();
+    expect(screen.queryByText(/Subscribe to Anchor Pro/i)).toBeNull();
   });
 
   it('validates the email form before calling the backend', () => {
@@ -264,7 +309,7 @@ describe('V2SealedSaveScreen', () => {
     fireEvent.changeText(screen.getByTestId('v2-sealed-save-password'), 'longenough1');
     fireEvent.press(screen.getByTestId('v2-sealed-save-submit'));
     await waitFor(() => expect(screen.getByText('Your first Anchor has not finished saving. Try again.')).toBeTruthy());
-    expect(screen.queryByText('PROGRESS SAVED')).toBeNull();
+    expect(screen.queryByText('Anchor saved.')).toBeNull();
   });
 
   it('with an account already created, offers Finish saving instead of a second sign up', async () => {
@@ -272,7 +317,7 @@ describe('V2SealedSaveScreen', () => {
     const props = setup();
     expect(screen.queryByLabelText('Email')).toBeNull();
     fireEvent.press(screen.getByTestId('v2-sealed-save-retry'));
-    await waitFor(() => expect(screen.getByText('PROGRESS SAVED')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Anchor saved.')).toBeTruthy());
     expect(AnalyticsService.track).toHaveBeenCalledWith('anchor_save_retry', { context: 'onboarding_save', attempt: 1 });
     expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-account' }));
     expect(AuthService.signUpWithEmail).not.toHaveBeenCalled();
@@ -280,7 +325,7 @@ describe('V2SealedSaveScreen', () => {
 
   it('can start on the confirmation after a relaunch', () => {
     setup({ initialSaved: 'account' });
-    expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
+    expect(screen.getByText('Anchor saved.')).toBeTruthy();
     expect(screen.queryByLabelText('Continue with Google')).toBeNull();
   });
 
@@ -369,7 +414,7 @@ describe('V2SealedSaveScreen', () => {
       fireEvent.press(screen.getByTestId('mock-paywall-entitle'));
 
       await waitFor(() => {
-        expect(screen.getByText('PROGRESS SAVED')).toBeTruthy();
+        expect(screen.getByText('Anchor saved.')).toBeTruthy();
       });
       expect(props.onAccountReady).toHaveBeenCalledWith(expect.objectContaining({ id: 'locked-free-user' }));
     });
@@ -383,6 +428,41 @@ describe('V2SealedSaveScreen', () => {
       expect(screen.getByTestId('v2-sealed-save-unlock-pro')).toBeTruthy();
       expect(screen.getByTestId('v2-sealed-save-discard')).toBeTruthy();
       expect(screen.queryByTestId('v2-sealed-save-retry')).toBeNull();
+    });
+  });
+
+  describe('keyboard avoidance', () => {
+    it('scrolls the email form into view on input focus and keyboard appearance', () => {
+      const { ScrollView, Keyboard } = require('react-native');
+      const { act } = require('@testing-library/react-native');
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      jest.spyOn(Keyboard, 'addListener').mockImplementation(((event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, listener);
+        return { remove: jest.fn() } as any;
+      }) as any);
+      const scrollToEnd = jest.spyOn(ScrollView.prototype, 'scrollToEnd');
+
+      setup();
+      fireEvent.press(screen.getByTestId('v2-sealed-save-email-toggle'));
+      expect(screen.getByTestId('v2-sealed-save-email-panel')).toBeTruthy();
+
+      // Focus email input
+      fireEvent(screen.getByTestId('v2-sealed-save-email'), 'focus');
+      expect(scrollToEnd).toHaveBeenCalled();
+
+      // Focus password input
+      fireEvent(screen.getByTestId('v2-sealed-save-password'), 'focus');
+      expect(scrollToEnd).toHaveBeenCalled();
+
+      scrollToEnd.mockClear();
+
+      // Keyboard appears
+      act(() => {
+        listeners.get('keyboardDidShow')?.({ endCoordinates: { height: 320 } } as any);
+      });
+
+      // Verify scrollToEnd was called when keyboard became active with email open
+      expect(scrollToEnd).toHaveBeenCalled();
     });
   });
 });

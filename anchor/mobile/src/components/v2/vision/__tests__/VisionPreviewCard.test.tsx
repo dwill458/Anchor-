@@ -57,7 +57,7 @@ describe('VisionPreviewCard: details variant', () => {
   it('shows the count in place of the caption when there is no caption', () => {
     const view = render(<VisionPreviewCard variant="details" tiles={photos.slice(0, 4)} title={null} testID="card" />);
     expect(view.getByText('4 items')).toBeTruthy();
-    expect(prints(view)).toHaveLength(3);
+    expect(prints(view)).toHaveLength(4);
   });
 });
 
@@ -129,10 +129,15 @@ describe('VisionPreviewCard: states', () => {
     expect(prints(view)).toHaveLength(count);
   });
 
-  it('caps Home at three prints for larger Visions and still counts every photograph', () => {
-    const view = render(<VisionPreviewCard variant="home" tiles={photos.slice(0, 8)} testID="card" />);
-    expect(prints(view)).toHaveLength(3);
-    expect(view.getByText('8 items')).toBeTruthy();
+  it.each(['home', 'details'] as const)('shows all photos on %s and features the selected photo', variant => {
+    for (const count of [4, 5, 6, 7, 8, 10]) {
+      const view = render(<VisionPreviewCard variant={variant} tiles={photos.slice(0, count)} featuredTileId="photo-3"
+        title={variant === 'details' ? null : undefined} imageTestID="hero" noteCount={2} testID="card" />);
+      expect(prints(view)).toHaveLength(count);
+      expect(view.getByTestId('hero').props.source.uri).toBe(photos[3].imageUrl);
+      expect(view.getByText(`${count + 2} items`)).toBeTruthy();
+      view.unmount();
+    }
   });
 
   it('falls back to the first photograph when the featured one has been deleted', () => {

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { pickVisionPhoto, uploadVisionPhoto, useV2VisionSceneGeneration, type PickedVisionPhoto } from '@/hooks/v2/vision';
+import { toJpegIfHeic } from '@/hooks/v2/vision/visionPhotoInput';
 import type { V2VisionCreationFlowProps, VisionFlowAsset } from '../V2VisionCreationFlow';
 import type { VisionStartPhoto } from '../VisionMomentInput';
 import type { VisionTwoUpSelection } from '../VisionTwoUpStage';
@@ -25,6 +26,7 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
   const generation = useV2VisionSceneGeneration(props.anchorId, props.onPremiumRequired);
   const [notice, setNotice] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [preparation, setPreparation] = useState<{ stage: 'uploading'; current: number; total: number } | { stage: 'saving' } | null>(null);
   const startingRef = useRef(false);
   // Successful uploads survive a failed scene save, so retry never uploads them twice.
   const uploaded = useRef(new Map<string, VisionFlowAsset>());
@@ -44,14 +46,16 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
     }
     if (startingRef.current) return false;
     startingRef.current = true; setStarting(true); setNotice(null);
+    setPreparation({ stage: 'saving' });
     try {
-      if (references) {
+      if (references && references.length > 0) {
         if (references.length > 5) { setNotice('Choose up to five reference photos.'); return false; }
         const uploaded: VisionReferenceAttachment[] = [];
         // Serialize uploads so only one base64 image buffer is live at a time.
         for (const reference of references) {
           let assetId = reference.assetId ?? referenceUploads.current.get(reference.uri);
           if (!assetId) {
+            if (mounted.current) setPreparation({ stage: 'uploading', current: uploaded.length + 1, total: references.length });
             const result = await uploadVisionPhoto(reference, props.onUploadAsset);
             if (!result.ok) { setNotice(result.message); return false; }
             assetId = result.assetId; referenceUploads.current.set(reference.uri, assetId);
@@ -59,11 +63,12 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
           uploaded.push({ ...reference, assetId });
           generation.conversation?.saveDraft({ references: [...uploaded, ...references.slice(uploaded.length)] });
         }
+        if (mounted.current) setPreparation({ stage: 'saving' });
         if (!generation.conversation?.session && props.mode === 'create' && props.onSaveDescription && !await props.onSaveDescription(trimmed)) {
           setNotice('Your description could not be saved. Please try again.'); return false;
         }
         generation.conversation?.saveDraft({ description: options?.operation === 'EDIT' || options?.operation === 'VARIATE' ? generation.conversation.draft.current?.description ?? '' : trimmed, references: uploaded });
-        return generation.start(trimmed, null, null, {
+        return await generation.start(trimmed, null, null, {
           operation: uploaded.length > 1 ? 'COMPOSE' : 'CREATE', ...options,
           references: uploaded.map(ref => ({ assetId: ref.assetId!, role: ref.role, ...(ref.label ? { label: ref.label } : {}) })),
         });
@@ -71,10 +76,12 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
       let startAssetId: string | null = null;
       // This is Describe's photo-to-generation input, not the direct own-photo path.
       if (photo) {
+        if (mounted.current) setPreparation({ stage: 'uploading', current: 1, total: 1 });
         const result = await uploadVisionPhoto(photo, props.onUploadAsset);
         if (!result.ok) { setNotice(result.message); return false; }
         startAssetId = result.assetId;
       }
+      if (mounted.current) setPreparation({ stage: 'saving' });
       const visionDescription = photo ? photoVisionDescription(trimmed, props.anchorIntention) : trimmed;
       if (props.onSaveDescription && !await props.onSaveDescription(visionDescription)) {
         setNotice('Your description could not be saved. Please try again.'); return false;
@@ -84,7 +91,7 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
         : await generation.start(trimmed, appearanceReferenceId);
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : 'Image creation is unavailable right now.'); return false;
-    } finally { startingRef.current = false; setStarting(false); }
+    } finally { startingRef.current = false; if (mounted.current) { setStarting(false); setPreparation(null); } }
   };
 
   const pickImages = async (multiple: boolean, source: 'library' | 'camera'): Promise<CeremonyPhoto[] | null> => {
@@ -94,8 +101,8 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
         const result = await pickVisionPhoto(source);
         if (result.status === 'cancelled') return null;
         if (result.status !== 'picked') {
+          // A refused format or failed camera explains itself in the notice; the holding screen is only for a picker that never opened.
           setNotice(result.message);
-          if (result.status === 'error') throw new Error(result.message);
           if (result.status === 'denied' && !result.canAskAgain) Alert.alert('Permission needed', result.message, [
             { text: 'Not now', style: 'cancel' }, { text: 'Open Settings', onPress: () => { void Linking.openSettings(); } },
           ]);
@@ -103,15 +110,14 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
         }
         return [{ ...result.photo, key: `${Date.now()}-0` }];
       }
-      if (Platform.OS === 'ios') {
-        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (permission.status !== 'granted') { setNotice('Allow photo library access to add your images.'); return null; }
-      }
+      // The native image picker grants access to the selected items; a broad
+      // library permission precheck can block it before it is presented.
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true, selectionLimit: VISION_BOARD_MAX_IMAGES, quality: 0.85 });
       if (result.canceled || !result.assets?.length) return null;
-      const photos = result.assets.slice(0, VISION_BOARD_MAX_IMAGES).map((asset, i): CeremonyPhoto => ({
-        key: `${Date.now()}-${i}`, uri: asset.uri, mimeType: asset.mimeType ?? 'image/jpeg', sourceType: 'USER_UPLOAD',
+      const photos: CeremonyPhoto[] = await Promise.all(result.assets.slice(0, VISION_BOARD_MAX_IMAGES).map(async (asset, i): Promise<CeremonyPhoto> => {
+        const converted = await toJpegIfHeic({ uri: asset.uri, mimeType: asset.mimeType ?? 'image/jpeg' });
+        return { key: `${Date.now()}-${i}`, uri: converted.uri, mimeType: converted.mimeType, sourceType: 'USER_UPLOAD' };
       }));
       const supported = photos.filter(item => ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(item.mimeType));
       if (supported.length !== photos.length) setNotice('Choose JPEG, PNG, WebP, or GIF images.');
@@ -157,5 +163,5 @@ export function useVisionCreationActions(props: VisionCeremonyActionsProps) {
       selectedAssets: assets.map((asset, i) => ({ ...asset, caption: photoCaptions ? photoCaptions[photos[i].key] : i === 0 ? caption : undefined })), selection });
   };
 
-  return { generation, starting, notice, setNotice, generate, pickImages, saveUploads, prepareUploads, uploadingCount };
+  return { generation, starting, preparation, notice, setNotice, generate, pickImages, saveUploads, prepareUploads, uploadingCount };
 }

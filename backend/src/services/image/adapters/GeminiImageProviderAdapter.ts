@@ -17,6 +17,7 @@ import {
 } from '../types';
 import { orderVisionReferences, visionReferenceInstructions } from '../visionReferences';
 import { buildReferenceImageWrapper } from '../../referenceImageWrappers';
+import { DEV_IMAGE_FORCED_SIZE, type DevImageModel } from '../devImageModels';
 
 export class GeminiImageProviderAdapter implements ImageProviderAdapter {
   readonly name = 'gemini' as const;
@@ -173,13 +174,15 @@ export class GeminiImageProviderAdapter implements ImageProviderAdapter {
         }
 
         const aspectRatio = request.aspectRatio || (request.type === 'vision' ? '9:16' : '1:1');
+        // Models with a forced size (Nano Banana 2 Lite: 1K only) override any default; others are untouched.
+        const forcedSize = DEV_IMAGE_FORCED_SIZE[modelId as DevImageModel];
 
         const response = await client.models.generateContent({
           model: modelId,
           contents: [{ role: 'user', parts }],
           config: {
             responseModalities: ['IMAGE'],
-            imageConfig: { aspectRatio },
+            imageConfig: { aspectRatio, ...(forcedSize ? { imageSize: forcedSize } : {}) },
             abortSignal: controller.signal,
           },
         });

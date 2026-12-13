@@ -69,7 +69,7 @@ describe('OpenAIImageProviderAdapter request shape', () => {
     expect(fetchMock.mock.calls[0][0]).toMatch(/\/images\/generations$/);
   });
 
-  it.each(['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'] as const)('pins %s for Anchor and Vision despite automatic tier configuration', async model => {
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.5-sunburst'] as const)('pins %s for Anchor and Vision despite automatic tier configuration', async model => {
     process.env.OPENAI_ANCHOR_MODEL = 'auto-model';
     process.env.OPENAI_VISION_MODEL = 'auto-model';
     const fetchMock = mockFetchOk();

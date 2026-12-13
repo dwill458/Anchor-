@@ -42,11 +42,11 @@ export function getAiDevAllowlist(): Set<string> {
  */
 export function isAiDeveloper(req: Request): boolean {
   const authReq = req as AuthRequest;
-  if (authReq.user?.uid === DEV_MASTER_UID) {
+  if (process.env.NODE_ENV !== 'production' && authReq.user?.uid === DEV_MASTER_UID) {
     return true;
   }
   const email = authReq.user?.email?.toLowerCase().trim();
-  if (!email) {
+  if (!email || authReq.user?.emailVerified !== true) {
     return false;
   }
   return getAiDevAllowlist().has(email);
@@ -59,6 +59,9 @@ export interface AiLimiterOptions {
   devLimit: number;
   keyPrefix: string;
   message: string;
+  guestOnly?: boolean;
+  /** Overrides the default AI_RATE_LIMITED code so clients can react specifically. */
+  errorCode?: string;
 }
 
 export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequestHandler {
@@ -80,11 +83,16 @@ export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequest
     standardHeaders: true,
     legacyHeaders: false,
     store,
+    skip: req =>
+      options.guestOnly === true &&
+      Boolean((req as AuthRequest).user?.uid) &&
+      (req as AuthRequest).user?.signInProvider !== 'anonymous',
     max: (req: Request) => {
       return isAiDeveloper(req) ? devLimit : prodLimit;
     },
     keyGenerator: (req: Request) => {
       const authReq = req as AuthRequest;
+      if (options.guestOnly) return `${keyPrefix}ip:${ipKeyGenerator(req.ip ?? '')}`;
       const userId = authReq.user?.uid || authReq.dbUser?.id;
       if (userId) {
         return `${keyPrefix}${userId}`;
@@ -112,7 +120,6 @@ export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequest
       logger.warn('[RateLimit] AI rate limit exceeded', {
         feature,
         userId: userId ?? 'anonymous',
-        email: authReq.user?.email,
         isDeveloper: isDev,
         limiter: `${feature}_limiter`,
         retryAfterSeconds,
@@ -122,7 +129,7 @@ export function createAiRateLimiter(options: AiLimiterOptions): RateLimitRequest
       res.status(429).json({
         success: false,
         error: {
-          code: 'AI_RATE_LIMITED',
+          code: options.errorCode ?? 'AI_RATE_LIMITED',
           message,
           feature,
           retryAfterSeconds,
@@ -144,7 +151,8 @@ export const chartPlanLimiter = createAiRateLimiter({
   prodLimit: 20,
   devLimit: 150,
   keyPrefix: 'rl:ai:chart:',
-  message: "We couldn't build your route right now. Your progress is saved, so you can try again shortly.",
+  message:
+    "We couldn't build your route right now. Your progress is saved, so you can try again shortly.",
 });
 
 // 2. Chart regeneration / adjustment / suggest-moves:
@@ -158,6 +166,20 @@ export const chartAdjustLimiter = createAiRateLimiter({
   message: 'Chart route adjustment limit reached. Please try again shortly.',
 });
 
+// 2a. Free-account daily ceiling for Route Preview (/chart/plan & draft /chart/plan/adjust):
+// Prevents free accounts from spamming LLM route calls while letting them preview real routes.
+// Prod: 5 per 24 hours per user | Dev allowlist: 100 per 24 hours
+export const freeChartPreviewDailyLimiter = createAiRateLimiter({
+  feature: 'chart',
+  windowMs: 24 * 60 * 60 * 1000,
+  prodLimit: 5,
+  devLimit: 100,
+  keyPrefix: 'rl:ai:chart_free_daily:',
+  errorCode: 'CHART_FREE_DAILY_LIMIT',
+  message:
+    "You've reached today's free Route Preview limit. Upgrade to Anchor Pro for unlimited route planning, or try again tomorrow.",
+});
+
 // 2b. Ask Chart conversation turns (short, frequent, cheaper than a route plan):
 // Prod: 40 per 10 minutes | Dev: 200 per 10 minutes
 export const chartAskLimiter = createAiRateLimiter({
@@ -166,7 +188,8 @@ export const chartAskLimiter = createAiRateLimiter({
   prodLimit: 40,
   devLimit: 200,
   keyPrefix: 'rl:ai:chart_ask:',
-  message: 'Ask Chart needs a short break. Your conversation is saved, so you can pick it up shortly.',
+  message:
+    'Ask Chart needs a short break. Your conversation is saved, so you can pick it up shortly.',
 });
 
 // 3. Vision image generation (more conservative due to cost):
@@ -200,6 +223,19 @@ export const anchorEnhanceLimiter = createAiRateLimiter({
   devLimit: 120,
   keyPrefix: 'rl:ai:anchor:',
   message: 'Anchor AI enhancement limit reached. Please try again shortly.',
+});
+
+// Separate cost ceiling for anonymous onboarding. IP addresses are not a
+// durable identity: shared networks may share this allowance and an attacker
+// can rotate addresses. Account quotas require the creation-session ledger.
+export const guestAnchorPreviewLimiter = createAiRateLimiter({
+  feature: 'anchor',
+  windowMs: 24 * 60 * 60 * 1000,
+  prodLimit: 20,
+  devLimit: 20,
+  keyPrefix: 'rl:ai:anchor:guest-daily:',
+  message: 'Guest preview limit reached. Please try again later.',
+  guestOnly: true,
 });
 
 // 6. Lightweight AI planning / text / scene planning:

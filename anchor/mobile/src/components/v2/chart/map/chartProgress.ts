@@ -5,7 +5,7 @@
  */
 import type { CourseDetail, WaypointSummary } from '@/types/chart';
 import type { ChartWaypointView } from '@/adapters/v2/chart/chartV2Model';
-import { toChartViewModel } from '@/adapters/v2/chart/chartV2Model';
+import { primaryMove, toChartViewModel } from '@/adapters/v2/chart/chartV2Model';
 import { CHART_COPY } from '@/constants/v2/chartCopy';
 import {
   METRIC_WEIGHT,
@@ -54,7 +54,10 @@ export function toProgressInput(w: ChartWaypointView, raw?: WaypointSummary['met
     metric = { baseline, current: w.metric.current === null ? baseline : w.metric.current, target };
   }
   // ChartWaypointView.moves already holds ACTIVE + COMPLETED only; filter again defensively.
-  const counted = w.moves.filter((m) => m.status === 'ACTIVE' || m.status === 'COMPLETED');
+  const activeMoves = w.moves.filter(m => m.status === 'ACTIVE' || m.status === 'COMPLETED');
+  const explicitRequired = activeMoves.filter(m => m.isPrimary === true);
+  const required = explicitRequired.length > 0 ? explicitRequired : (primaryMove(activeMoves) ? [primaryMove(activeMoves)!] : []);
+  const counted = required;
   return {
     id: w.id,
     mode: w.progress,

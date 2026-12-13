@@ -1,7 +1,7 @@
 import { memo, useRef, useState } from 'react';
 import { Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Camera, Images, MapPin, Package, Plus, Sparkles, Tag, UserRound, X } from 'lucide-react-native';
-import { pickVisionPhoto, type VisionPhotoSource } from '@/hooks/v2/vision';
+import { pickVisionPhoto, pickVisionReferences, type VisionPhotoSource } from '@/hooks/v2/vision';
 import { colors, radii, spacing, typography } from '@/theme/v2';
 import type { VisionReferenceAttachment } from '@/types/visionConversation';
 import { v2Haptics } from '@/hooks/v2';
@@ -11,7 +11,7 @@ import { VISION_GOLD, VISION_SERIF } from './VisionPaperChrome';
 
 const MAX_REFERENCES = 5;
 const ROLE_NAMES: Record<VisionReferenceAttachment['role'], string> = {
-  identity: 'Person', place: 'Place', object: 'Object', inspiration: 'Inspiration',
+  identity: 'Person', place: 'Place', object: 'Object', inspiration: 'Inspiration', world: 'Vision board',
 };
 const SOURCE_ACTIONS: ReadonlyArray<VisionChoiceAction> = [
   { key: 'library', label: 'Choose from library', detail: 'Use a photo you already have', Icon: Images },
@@ -31,6 +31,7 @@ const ROLE_ACTIONS: ReadonlyArray<VisionChoiceAction> = [
   { key: 'place', label: 'Place', Icon: MapPin },
   { key: 'object', label: 'Object', Icon: Package },
   { key: 'inspiration', label: 'Inspiration', Icon: Sparkles },
+  { key: 'world', label: 'Vision board', Icon: Images },
 ];
 
 export interface VisionReferenceStripProps {
@@ -63,8 +64,11 @@ export const VisionReferenceStrip = memo(function VisionReferenceStrip({
   const nextId = useRef(1);
   const shownReferences = references.slice(0, MAX_REFERENCES);
   const isFull = shownReferences.length >= MAX_REFERENCES;
-  const tileWidth = compact ? 48 : density === 'refine' ? 65 : shownReferences.length >= 4 ? 65 : 78;
-  const tileHeight = compact ? 48 : density === 'refine' ? 77 : shownReferences.length >= 4 ? 92 : 98;
+  // DEFERRED: the default density grew tiles to 78x98 when there were fewer than four; Describe now uses one 64x78 size.
+  // const tileWidth = compact ? 48 : density === 'refine' ? 65 : shownReferences.length >= 4 ? 65 : 78;
+  // const tileHeight = compact ? 48 : density === 'refine' ? 77 : shownReferences.length >= 4 ? 92 : 98;
+  const tileWidth = compact ? 48 : density === 'refine' ? 65 : 64;
+  const tileHeight = compact ? 48 : density === 'refine' ? 77 : 78;
 
   const openAdd = () => {
     if (disabled || isPicking || isFull) return;
@@ -91,19 +95,22 @@ export const VisionReferenceStrip = memo(function VisionReferenceStrip({
     if (disabled || isPicking) return;
     setIsPicking(true);
     try {
-      const result = await pickVisionPhoto(source, 0.6);
+      const result = source === 'library' && targetIndex === null
+        ? await pickVisionReferences(MAX_REFERENCES - shownReferences.length, 0.6)
+        : await pickVisionPhoto(source, 0.6);
       if (result.status === 'picked') {
         const existing = targetIndex === null ? undefined : shownReferences[targetIndex];
-        const attachment: VisionReferenceAttachment = {
+        const photos = 'photos' in result ? result.photos : [result.photo];
+        const attachments: VisionReferenceAttachment[] = photos.map(photo => ({
           id: existing?.id ?? `vision-reference-${Date.now()}-${nextId.current++}`,
-          uri: result.photo.uri,
-          mimeType: result.photo.mimeType,
+          uri: photo.uri,
+          mimeType: photo.mimeType,
           role: existing?.role ?? 'inspiration',
           ...(existing?.label ? { label: existing.label } : {}),
-        };
+        }));
         onChange(targetIndex === null
-          ? [...shownReferences, attachment]
-          : references.map((reference, index) => index === targetIndex ? attachment : reference));
+          ? [...shownReferences, ...attachments].slice(0, MAX_REFERENCES)
+          : references.map((reference, index) => index === targetIndex ? attachments[0] : reference));
         onNotice?.(null);
       } else if (result.status === 'denied' || result.status === 'error') {
         onNotice?.(result.message);
@@ -165,12 +172,19 @@ export const VisionReferenceStrip = memo(function VisionReferenceStrip({
   return (
     <View testID={testID}>
       {!compact ? <View style={[styles.heading, density === 'refine' && styles.refineHeading]}>
-        <Text style={styles.headingTitle}>{shownReferences.length === 0 ? 'Add reference photos' : 'Reference photos'}</Text>
+        {/* DEFERRED: {shownReferences.length === 0 ? 'Add reference photos' : 'Reference photos'} */}
+        <Text style={styles.headingTitle}>{density === 'refine' ? 'Reference photos' : 'Photos to work from'}</Text>
+        {/* DEFERRED: 'Optional · Up to 5' / `N of 5 · Maximum reached | Roles are optional` */}
         <Text style={[styles.count, isFull && styles.countFull]}>
-          {shownReferences.length === 0 ? 'Optional · Up to 5' : `${shownReferences.length} of ${MAX_REFERENCES} · ${isFull ? 'Maximum reached' : 'Roles are optional'}`}
+          {shownReferences.length === 0 ? `Optional, up to ${MAX_REFERENCES}` : `${shownReferences.length} of ${MAX_REFERENCES}`}
         </Text>
       </View> : null}
-      {!compact && shownReferences.length === 0 ? (
+      {!compact && shownReferences.length === 0 && density !== 'refine' ? (
+        <Pressable testID={`${testID}-add`} accessibilityRole="button" accessibilityLabel="Add reference photo" disabled={disabled || isPicking}
+          onPress={openAdd} style={({ pressed }) => [styles.addTile, { width: tileWidth, height: tileHeight }, pressed && styles.pressed, disabled && styles.disabled]}>
+          <Plus size={24} color={VISION_GOLD} strokeWidth={1.4} />
+        </Pressable>
+      ) : !compact && shownReferences.length === 0 ? (
         <Pressable testID={`${testID}-add`} accessibilityRole="button" accessibilityLabel="Add reference photo" disabled={disabled || isPicking}
           onPress={openAdd} style={({ pressed }) => [styles.emptyAddTile, pressed && styles.pressed, disabled && styles.disabled]}>
           <View style={styles.emptyAddIcon}>
@@ -183,7 +197,7 @@ export const VisionReferenceStrip = memo(function VisionReferenceStrip({
         </Pressable>
       ) : (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gallery}>
-        {!isFull && !compact && shownReferences.length > 0 ? (
+        {!isFull && !compact && shownReferences.length > 0 && density === 'refine' ? (
           <Pressable testID={`${testID}-add`} accessibilityRole="button" accessibilityLabel="Add reference photo" disabled={disabled || isPicking}
             onPress={openAdd} style={({ pressed }) => [styles.addTile, { width: tileWidth, height: tileHeight }, pressed && styles.pressed, disabled && styles.disabled]}>
             <Plus size={22} color={VISION_GOLD} strokeWidth={1.6} />
@@ -229,6 +243,12 @@ export const VisionReferenceStrip = memo(function VisionReferenceStrip({
             </Pressable>
           </View>
         ))}
+        {!isFull && !compact && shownReferences.length > 0 && density !== 'refine' ? (
+          <Pressable testID={`${testID}-add`} accessibilityRole="button" accessibilityLabel="Add reference photo" disabled={disabled || isPicking}
+            onPress={openAdd} style={({ pressed }) => [styles.addTile, { width: tileWidth, height: tileHeight }, pressed && styles.pressed, disabled && styles.disabled]}>
+            <Plus size={24} color={VISION_GOLD} strokeWidth={1.4} />
+          </Pressable>
+        ) : null}
         {!isFull && compact ? (
           <Pressable testID={`${testID}-add`} accessibilityRole="button" accessibilityLabel="Add reference photo" disabled={disabled || isPicking}
             onPress={openAdd} style={({ pressed }) => [styles.compactAdd, pressed && styles.pressed, disabled && styles.disabled]}>
@@ -287,13 +307,13 @@ const styles = StyleSheet.create({
   emptyAddCopy: { flex: 1, gap: spacing[1] },
   emptyAddTitle: { color: colors.text.primary, fontFamily: VISION_SERIF, fontSize: 17, lineHeight: 22 },
   emptyAddHint: { color: colors.text.secondary, fontFamily: typography.body, fontSize: 14, lineHeight: 20 },
-  inlineRoleEditor: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing[1], paddingHorizontal: spacing[2], paddingVertical: spacing[1], borderRadius: radii.lg, borderWidth: 1, borderColor: VISION_GOLD, backgroundColor: colors.surface },
+  inlineRoleEditor: { minHeight: 56, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing[1], paddingHorizontal: spacing[2], paddingVertical: spacing[1], borderRadius: radii.lg, borderWidth: 1, borderColor: VISION_GOLD, backgroundColor: colors.surface },
   inlineRoleTitle: { flexShrink: 0, color: colors.text.primary, fontFamily: typography.bodySemiBold, fontSize: 12, lineHeight: 16 },
-  inlineRoleOption: { minWidth: 44, minHeight: 44, flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing[1], borderRadius: radii.round },
+  inlineRoleOption: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing[1], borderRadius: radii.round },
   inlineRoleOptionSelected: { backgroundColor: colors.ink.deep },
   inlineRoleLabel: { color: colors.text.secondary, fontFamily: typography.body, fontSize: 12, lineHeight: 16 },
   inlineRoleLabelSelected: { color: colors.paper, fontFamily: typography.bodySemiBold },
-  addTile: { flexShrink: 0, alignItems: 'center', justifyContent: 'center', gap: 2, borderWidth: 1.5, borderStyle: 'dashed', borderColor: VISION_GOLD, borderRadius: radii.lg, backgroundColor: colors.surface },
+  addTile: { flexShrink: 0, alignItems: 'center', justifyContent: 'center', gap: 2, borderWidth: 1.5, borderStyle: 'dashed', borderColor: VISION_GOLD, borderRadius: 12, backgroundColor: colors.surface },
   addLabel: { color: colors.text.primary, fontFamily: typography.bodySemiBold, fontSize: 12, lineHeight: 15, textAlign: 'center' },
   thumbCard: { flexShrink: 0, overflow: 'hidden', position: 'relative', borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border.strong, backgroundColor: colors.grouped },
   selectedCard: { borderColor: VISION_GOLD, borderWidth: 1.5 },
